@@ -65,34 +65,6 @@ A webhook endpoint accepts `POST` only. Paths follow Go's routing patterns (`/or
 `/files/{rest...}`) in every language.
 
 <LangTabs>
-<TabItem label="TypeScript">
-```ts
-import { fn } from "@flowcatalyst/fn";
-
-const greeting = fn.config("GREETING");
-
-fn.open("GET /healthz", () => fn.json(200, { status: "ok" }));
-
-fn.platform("GET /hello/{name}", (req) =>
-  fn.json(200, {
-    message: `${greeting.get() ?? "Hello"}, ${req.params.name}`,
-    caller: req.caller.principal?.id,
-  }),
-);
-
-fn.webhook("POST /events/greeting", async (req) => {
-  const ev = req.json() as { id?: string };
-  await fn.emit({
-    type: "hello:greeting:greeting:sent",
-    dedupId: `greeting-sent-${ev.id}`,   // derived from the delivered event
-    data: { ok: true },
-  });
-  return fn.status(202);
-});
-
-fn.emits("hello:greeting:greeting:sent");
-```
-</TabItem>
 <TabItem label="Go">
 ```go
 package main
@@ -151,6 +123,61 @@ func onGreeting(w http.ResponseWriter, r *http.Request) {
 }
 ```
 </TabItem>
+<TabItem label="Java">
+```java
+public final class HelloFunction implements Function {
+
+    @Override
+    public Result handle(Request in, FunctionContext ctx) throws Exception {
+        return switch (in.route()) {                      // the pattern the describe declares
+            case "GET /healthz" -> Result.json(200, "{\"status\":\"ok\"}");
+            case "GET /hello/{name}" -> hello(in, ctx);
+            case "POST /events/greeting-requested" -> Result.ack();
+            default -> Result.fail("no handler for " + in.route());
+        };
+    }
+
+    private Result hello(Request in, FunctionContext ctx) {
+        String greeting = ctx.config().get("GREETING").orElse("Hello");
+        return Result.json(200, "{\"message\":\"" + greeting + ", " + in.pathParams().get("name") + "\"}");
+    }
+}
+```
+
+The class needs a public no-argument constructor and is declared in
+`src/main/resources/META-INF/flowcatalyst/function.json` (see
+[Declare endpoints, auth, subscriptions and schedules](/guides/functions/declare/)). `init(FunctionContext)`
+runs once before the first call and `stop()` once after the last. A Java function has no code-level
+registration: the describe document is a file you write.
+</TabItem>
+<TabItem label="TypeScript">
+```ts
+import { fn } from "@flowcatalyst/fn";
+
+const greeting = fn.config("GREETING");
+
+fn.open("GET /healthz", () => fn.json(200, { status: "ok" }));
+
+fn.platform("GET /hello/{name}", (req) =>
+  fn.json(200, {
+    message: `${greeting.get() ?? "Hello"}, ${req.params.name}`,
+    caller: req.caller.principal?.id,
+  }),
+);
+
+fn.webhook("POST /events/greeting", async (req) => {
+  const ev = req.json() as { id?: string };
+  await fn.emit({
+    type: "hello:greeting:greeting:sent",
+    dedupId: `greeting-sent-${ev.id}`,   // derived from the delivered event
+    data: { ok: true },
+  });
+  return fn.status(202);
+});
+
+fn.emits("hello:greeting:greeting:sent");
+```
+</TabItem>
 <TabItem label="Rust">
 ```rust
 use flowcatalyst_fn::{App, Context, Error, Event, Request, Response};
@@ -194,33 +221,6 @@ fn on_greeting(req: &Request, ctx: &Context) -> Result<Response, Error> {
     }
 }
 ```
-</TabItem>
-<TabItem label="Java">
-```java
-public final class HelloFunction implements Function {
-
-    @Override
-    public Result handle(Request in, FunctionContext ctx) throws Exception {
-        return switch (in.route()) {                      // the pattern the describe declares
-            case "GET /healthz" -> Result.json(200, "{\"status\":\"ok\"}");
-            case "GET /hello/{name}" -> hello(in, ctx);
-            case "POST /events/greeting-requested" -> Result.ack();
-            default -> Result.fail("no handler for " + in.route());
-        };
-    }
-
-    private Result hello(Request in, FunctionContext ctx) {
-        String greeting = ctx.config().get("GREETING").orElse("Hello");
-        return Result.json(200, "{\"message\":\"" + greeting + ", " + in.pathParams().get("name") + "\"}");
-    }
-}
-```
-
-The class needs a public no-argument constructor and is declared in
-`src/main/resources/META-INF/flowcatalyst/function.json` (see
-[Declare endpoints, auth, subscriptions and schedules](/guides/functions/declare/)). `init(FunctionContext)`
-runs once before the first call and `stop()` once after the last. A Java function has no code-level
-registration: the describe document is a file you write.
 </TabItem>
 </LangTabs>
 

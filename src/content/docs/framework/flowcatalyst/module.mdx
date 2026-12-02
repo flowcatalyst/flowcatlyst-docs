@@ -49,26 +49,6 @@ section says otherwise.
 The module is listed among the application's modules and configured under `flowcatalyst.*`.
 
 <LangTabs>
-<TabItem label="Java">
-
-```java
-switch (App.builder()
-    .module(new DatabaseModule())
-    .module(new OutboxModule())
-    .module(new UseCaseModule())
-    .module(new FlowCatalystModule())
-    .module(new OrdersModule())
-    .module(new JettyHttpModule())
-    .shutdownHook(true)
-    .launch(args)) {
-  case Launch.Ran ran -> System.exit(ran.exitCode());
-  case Launch.Started started -> { }
-}
-```
-
-`launch` (rather than `start`) is what lets the module claim the `sync` command ([below](#syncing)).
-
-</TabItem>
 <TabItem label="Go">
 
 ```go
@@ -87,6 +67,26 @@ command that `app.Launch` runs.
 
 Module path: `github.com/flowcatalyst/framework/go/flowcatalyst`. It requires
 `github.com/flowcatalyst/go-sdk` v0.1.0.
+
+</TabItem>
+<TabItem label="Java">
+
+```java
+switch (App.builder()
+    .module(new DatabaseModule())
+    .module(new OutboxModule())
+    .module(new UseCaseModule())
+    .module(new FlowCatalystModule())
+    .module(new OrdersModule())
+    .module(new JettyHttpModule())
+    .shutdownHook(true)
+    .launch(args)) {
+  case Launch.Ran ran -> System.exit(ran.exitCode());
+  case Launch.Started started -> { }
+}
+```
+
+`launch` (rather than `start`) is what lets the module claim the `sync` command ([below](#syncing)).
 
 </TabItem>
 </LangTabs>
@@ -146,6 +146,14 @@ the status and the platform's code, never a response body or a credential, becau
 unauthenticated health endpoint.
 
 <LangTabs>
+<TabItem label="Go">
+
+`Platform.Client()` returns a `*PlatformClient`: `AccessToken(ctx)` (a `config.Secret`, cached),
+`ClearToken()`, `VerifyCredentials`, `ServicePrincipal(ctx)`, `CompleteJobInstance`, `LogJobInstance`,
+`BaseURL()` and `SDK()`. It holds two SDK clients over one token source, because the SDK retries inside
+every call and the completion calls have their own bounded retry.
+
+</TabItem>
 <TabItem label="Java">
 
 `PlatformClient` offers `isEnabled()`, `application()`, `baseUrl()`, `verifyCredentials()`,
@@ -158,14 +166,6 @@ invitations, events, dispatch jobs, platform config). A failed call is a `Platfo
 `kind()` says whether the platform refused it (`FORBIDDEN`) or did not know the record (`NOT_FOUND`).
 
 </TabItem>
-<TabItem label="Go">
-
-`Platform.Client()` returns a `*PlatformClient`: `AccessToken(ctx)` (a `config.Secret`, cached),
-`ClearToken()`, `VerifyCredentials`, `ServicePrincipal(ctx)`, `CompleteJobInstance`, `LogJobInstance`,
-`BaseURL()` and `SDK()`. It holds two SDK clients over one token source, because the SDK retries inside
-every call and the completion calls have their own bounded retry.
-
-</TabItem>
 </LangTabs>
 
 ## Calling a platform API yourself
@@ -175,6 +175,26 @@ For platform APIs the client has no method for, use the SDK client it exposes, o
 authorises each call by the service account's roles.
 
 <LangTabs>
+<TabItem label="Go">
+
+`SDK()` returns a `*client.FlowCatalystClient` of `github.com/flowcatalyst/go-sdk` that calls the
+platform as the application's service account over the token `AccessToken` caches. A call the platform
+answers `401` clears that token and is sent once more with a fresh one (a second `401` is the
+answer); the SDK retries 408, 425, 429 and 5xx itself. Its errors are the SDK's: a `*client.APIError`
+carries the platform's answer, so log it and never return it to a caller. Both `SDK()` and `BaseURL()`
+fail with `ErrDisabled` while the module is disabled. From `flowcatalyst/sdk_test.go`:
+
+```go
+sdk, err := r.fc.Client().SDK()
+if err != nil {
+	t.Fatal(err)
+}
+c, err := sdk.Clients().GetByIdentifier(t.Context(), "acme")
+```
+
+`AccessToken(ctx)` can also be the credential of a named `httpclient` for routes the SDK does not cover.
+
+</TabItem>
 <TabItem label="Java">
 
 `platformClient.sdk()` is the Java SDK's `FlowCatalystClient` (`io.flowcatalyst:flowcatalyst-sdk`, the
@@ -201,26 +221,6 @@ ServiceClient api =
 
 After a `401` the client calls `clearToken()` and sends the request once more with a fresh token.
 Timeouts and retries are the HTTP client's; `flowcatalyst.timeout` covers only the module's own calls.
-
-</TabItem>
-<TabItem label="Go">
-
-`SDK()` returns a `*client.FlowCatalystClient` of `github.com/flowcatalyst/go-sdk` that calls the
-platform as the application's service account over the token `AccessToken` caches. A call the platform
-answers `401` clears that token and is sent once more with a fresh one (a second `401` is the
-answer); the SDK retries 408, 425, 429 and 5xx itself. Its errors are the SDK's: a `*client.APIError`
-carries the platform's answer, so log it and never return it to a caller. Both `SDK()` and `BaseURL()`
-fail with `ErrDisabled` while the module is disabled. From `flowcatalyst/sdk_test.go`:
-
-```go
-sdk, err := r.fc.Client().SDK()
-if err != nil {
-	t.Fatal(err)
-}
-c, err := sdk.Clients().GetByIdentifier(t.Context(), "acme")
-```
-
-`AccessToken(ctx)` can also be the credential of a named `httpclient` for routes the SDK does not cover.
 
 </TabItem>
 </LangTabs>
@@ -251,6 +251,38 @@ settings are not readable yet. Everything is validated together at start-up (Go:
 problem names the contributing module.
 
 <LangTabs>
+<TabItem label="Go">
+
+```go
+d := flowcatalyst.Declare(app)
+d.Definitions("orders").
+	EventTypeOf(orders.Placed, "Order placed", "A customer placed an order.").
+	Permission("orders:sales:order:read", "Read orders").
+	Role(flowcatalyst.NewRole("order-clerk", "orders:sales:order:read")).
+	Connection("main", "Main").
+	Subscription(flowcatalyst.NewSubscription("billing-on-placed", "Bill placed orders",
+		"/webhooks/billing", "orders:sales:order:placed").ViaConnection("main")).
+	ScheduledJob(flowcatalyst.NewScheduledJob("nightly-export", "Nightly export", "0 0 2 * * *").Tracking(true))
+```
+
+`Declared.Definitions(module)` collects event types (`EventType`, or `EventTypeOf` for a typed
+`event.Type`), permissions, roles (`NewRole`), connections, dispatch pools, subscriptions
+(`NewSubscription(...).ViaConnection(...).InPool(...)`), scheduled jobs
+(`NewScheduledJob(...).Tracking(true).Targeting(url).WithTimeout(n)`; a job's target is an absolute
+URL), processes and docs (`Docs(slug, content)`). Optional numbers (`MaxRetries`, `RateLimit`, ...) are
+0 for "the platform's default"; a negative number is a problem.
+
+A role has `WithDisplayName`, `WithDescription` and `WithClientManaged` copies. `WithClientManaged()` sets
+`Role.ClientManaged`, the platform's `clientManaged` flag: a client's own administrators may assign the role to their
+users. The sync sends `clientManaged: true` for such a role and leaves the field off for the others, which the platform
+stores as false, so a role marked client-managed on the platform but not in code loses the flag at the next sync:
+
+```go
+Role(flowcatalyst.NewRole("operator", "orders:sales:order:read").
+	WithDisplayName("Operator").WithClientManaged().WithDescription("Runs the day's orders.")).
+```
+
+</TabItem>
 <TabItem label="Java">
 
 ```java
@@ -286,38 +318,6 @@ flag at the next sync:
         .withDisplayName("Operator")
         .withClientManaged()
         .withDescription("Runs the day's orders."))
-```
-
-</TabItem>
-<TabItem label="Go">
-
-```go
-d := flowcatalyst.Declare(app)
-d.Definitions("orders").
-	EventTypeOf(orders.Placed, "Order placed", "A customer placed an order.").
-	Permission("orders:sales:order:read", "Read orders").
-	Role(flowcatalyst.NewRole("order-clerk", "orders:sales:order:read")).
-	Connection("main", "Main").
-	Subscription(flowcatalyst.NewSubscription("billing-on-placed", "Bill placed orders",
-		"/webhooks/billing", "orders:sales:order:placed").ViaConnection("main")).
-	ScheduledJob(flowcatalyst.NewScheduledJob("nightly-export", "Nightly export", "0 0 2 * * *").Tracking(true))
-```
-
-`Declared.Definitions(module)` collects event types (`EventType`, or `EventTypeOf` for a typed
-`event.Type`), permissions, roles (`NewRole`), connections, dispatch pools, subscriptions
-(`NewSubscription(...).ViaConnection(...).InPool(...)`), scheduled jobs
-(`NewScheduledJob(...).Tracking(true).Targeting(url).WithTimeout(n)`; a job's target is an absolute
-URL), processes and docs (`Docs(slug, content)`). Optional numbers (`MaxRetries`, `RateLimit`, ...) are
-0 for "the platform's default"; a negative number is a problem.
-
-A role has `WithDisplayName`, `WithDescription` and `WithClientManaged` copies. `WithClientManaged()` sets
-`Role.ClientManaged`, the platform's `clientManaged` flag: a client's own administrators may assign the role to their
-users. The sync sends `clientManaged: true` for such a role and leaves the field off for the others, which the platform
-stores as false, so a role marked client-managed on the platform but not in code loses the flag at the next sync:
-
-```go
-Role(flowcatalyst.NewRole("operator", "orders:sales:order:read").
-	WithDisplayName("Operator").WithClientManaged().WithDescription("Runs the day's orders.")).
 ```
 
 </TabItem>
@@ -357,6 +357,15 @@ refuses such a role, naming it and the permission, whether the role's definition
 grants it (`orders:admin:*:*` included):
 
 <LangTabs>
+<TabItem label="Go">
+
+```go
+fc.AdminDefinitions(adm) // at declaration time: the registry the check reads
+...
+flowcatalyst.Build(ctx, b, fc, flowcatalyst.WithPermissionMapping(mapper))
+```
+
+</TabItem>
 <TabItem label="Java">
 
 ```java
@@ -366,15 +375,6 @@ grants it (`orders:admin:*:*` included):
 The module reads the admin sections from the registry itself. The refusal is made even when `flowcatalyst.enabled` is
 false, and `DefinitionSync.run` makes it again before it sends anything (an `IllegalStateException`, "the definitions
 are not sent").
-
-</TabItem>
-<TabItem label="Go">
-
-```go
-fc.AdminDefinitions(adm) // at declaration time: the registry the check reads
-...
-flowcatalyst.Build(ctx, b, fc, flowcatalyst.WithPermissionMapping(mapper))
-```
 
 </TabItem>
 </LangTabs>
@@ -413,18 +413,18 @@ checksum mismatch fails it). If a deploy step must not touch the schema, set
 the instance must still be reachable.
 
 <LangTabs>
-<TabItem label="Java">
-
-Programmatically: `app.get(DefinitionSync.class).run(DefinitionSync.Mode.APPLY)` (or `DRY_RUN`) returns a
-`SyncReport` of `CategoryResult`s and throws `SyncException` (carrying the report) if any category
-failed, after attempting all of them.
-
-</TabItem>
 <TabItem label="Go">
 
 Programmatically: `Platform.Sync(ctx, mode)` with `flowcatalyst.SyncApply` or `flowcatalyst.SyncDryRun`
 returns a `SyncReport`, and a `*SyncError` carrying it when any category failed. The sync never sets a
 remove-unlisted flag.
+
+</TabItem>
+<TabItem label="Java">
+
+Programmatically: `app.get(DefinitionSync.class).run(DefinitionSync.Mode.APPLY)` (or `DRY_RUN`) returns a
+`SyncReport` of `CategoryResult`s and throws `SyncException` (carrying the report) if any category
+failed, after attempting all of them.
 
 </TabItem>
 </LangTabs>

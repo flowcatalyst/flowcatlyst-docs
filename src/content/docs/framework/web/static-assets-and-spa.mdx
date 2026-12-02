@@ -24,6 +24,24 @@ Behaviour is code. There is no configuration key.
 ## Mounting it
 
 <LangTabs>
+<TabItem label="Go">
+
+`spa.New(fsys, spa.Options{})` indexes a built SPA once, at start-up, from an `fs.FS`. Mount it with
+`Routes.SPA`:
+
+```go
+site, err := spa.New(web.Dist(), spa.Options{})
+if err != nil {
+	return nil, err
+}
+rt.SPA(site)
+```
+
+Embed the build in the application's own module (`//go:embed all:dist`, as the demo's `web/embed.go` does) or use
+`os.DirFS("web/dist")` in development. `Options` has `Prefix` (default `/`), `APIPrefixes` and `CSP` (a policy
+from `spa.Strict(hashes...)` or `spa.Baseline()`).
+
+</TabItem>
 <TabItem label="Java">
 
 In a module's `boot`, next to its routes:
@@ -48,24 +66,6 @@ The builder:
 
 A malformed prefix or segment is an `IllegalArgumentException` at once. A classpath root must be a `file:`
 directory or a directory inside one jar (nested "fat" jars are a start-up problem).
-
-</TabItem>
-<TabItem label="Go">
-
-`spa.New(fsys, spa.Options{})` indexes a built SPA once, at start-up, from an `fs.FS`. Mount it with
-`Routes.SPA`:
-
-```go
-site, err := spa.New(web.Dist(), spa.Options{})
-if err != nil {
-	return nil, err
-}
-rt.SPA(site)
-```
-
-Embed the build in the application's own module (`//go:embed all:dist`, as the demo's `web/embed.go` does) or use
-`os.DirFS("web/dist")` in development. `Options` has `Prefix` (default `/`), `APIPrefixes` and `CSP` (a policy
-from `spa.Strict(hashes...)` or `spa.Baseline()`).
 
 </TabItem>
 </LangTabs>
@@ -153,20 +153,20 @@ and the build writes its hash (and that of any other inline script) to `csp-hash
 SPA support reads that file for its default policy and **does not serve it**, so there is nothing to copy:
 
 <LangTabs>
+<TabItem label="Go">
+
+```go
+spa.New(web.Dist(), spa.Options{})                           // strict, with csp-hashes.json
+spa.New(web.Dist(), spa.Options{CSP: spa.Strict("sha256-AbC+/09=")}) // replaces the file
+```
+
+</TabItem>
 <TabItem label="Java">
 
 ```java
 Spa.classpath("fw-spa").build()   // strict, with the hashes of the build's csp-hashes.json
 // naming hashes yourself replaces the file:
 Spa.directory(dist).contentSecurityPolicy(Csp.strict("sha256-AbC+/09=")).build()
-```
-
-</TabItem>
-<TabItem label="Go">
-
-```go
-spa.New(web.Dist(), spa.Options{})                           // strict, with csp-hashes.json
-spa.New(web.Dist(), spa.Options{CSP: spa.Strict("sha256-AbC+/09=")}) // replaces the file
 ```
 
 </TabItem>
@@ -195,6 +195,20 @@ The SPA is built by its own toolchain (`pnpm --dir web build`, Vite writing `web
 **copies** the output; it never runs Node.
 
 <LangTabs>
+<TabItem label="Go">
+
+Embed the build in the application's own module:
+
+```go
+//go:embed all:dist
+var dist embed.FS
+```
+
+Run the web build before `go build`. A missing `dist/index.html` behaves as described under [When the build is
+missing](#when-the-build-is-missing). The conformance vector for the SPA (86 requests) passes byte for byte against
+the Java implementation.
+
+</TabItem>
 <TabItem label="Java">
 
 Maven copies the output into the jar as an ordinary resource:
@@ -216,20 +230,6 @@ by Maven and gives a jar without the SPA: it starts in `local` and `test` with t
 start-up anywhere else. CI therefore runs the web build first, then `./mvnw verify`.
 
 </TabItem>
-<TabItem label="Go">
-
-Embed the build in the application's own module:
-
-```go
-//go:embed all:dist
-var dist embed.FS
-```
-
-Run the web build before `go build`. A missing `dist/index.html` behaves as described under [When the build is
-missing](#when-the-build-is-missing). The conformance vector for the SPA (86 requests) passes byte for byte against
-the Java implementation.
-
-</TabItem>
 </LangTabs>
 
 ## Development
@@ -243,6 +243,13 @@ in Java, `os.DirFS("web/dist")` in Go).
 ## Testing
 
 <LangTabs>
+<TabItem label="Go">
+
+The package tests drive the compiled route table with `httptest`. Write the equivalent checks for your build:
+`index.html` headers, an `immutable` hashed asset, a missing asset (`404`, `no-store`) and an unknown API path (JSON
+`404`).
+
+</TabItem>
 <TabItem label="Java">
 
 `SpaTesting.assertServesBuild(client)` checks a built SPA the way the specification asks every application to:
@@ -259,13 +266,6 @@ SpaTesting.assertServesBuild(TestClient.of(routes));
 
 With a prefix, `SpaTesting.assertServesBuild(client, "/app")`. In an application, run it against the real jar's SPA
 (`Spa.classpath("fw-spa")`) in a test that runs after the web build.
-
-</TabItem>
-<TabItem label="Go">
-
-The package tests drive the compiled route table with `httptest`. Write the equivalent checks for your build:
-`index.html` headers, an `immutable` hashed asset, a missing asset (`404`, `no-store`) and an unknown API path (JSON
-`404`).
 
 </TabItem>
 </LangTabs>

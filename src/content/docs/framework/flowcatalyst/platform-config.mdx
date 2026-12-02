@@ -44,21 +44,6 @@ scope `c`. The application is the configured `flowcatalyst.application`; a refer
 one. The default section is `secrets`.
 
 <LangTabs>
-<TabItem label="Java">
-
-```java
-SecretsModule.builder()
-    .store("platform", PlatformSecrets.store())            // section "secrets", cache 5 min
-    .store("platform-ftp", PlatformSecrets.store().section("ftp").withCache(CachePolicy.of(Duration.ofMinutes(1), 1000)))
-    .defaultStore("platform")
-    .build()
-```
-
-List `FlowCatalystModule` as well; the driver takes the `PlatformClient` from it, and start-up fails if
-`flowcatalyst.enabled` is false. `SecretStores.platform()` in the core module is only a placeholder that
-fails start-up naming `PlatformSecrets.store()` (core cannot depend on the platform client).
-
-</TabItem>
 <TabItem label="Go">
 
 ```go
@@ -72,6 +57,21 @@ resolver, err := secrets.Build(ctx, b, sd,
 `PlatformSecrets(client)` reads section `secrets` with `secrets.DefaultCache()`; `.Section(name)` and
 `.WithCache(policy)` return modified copies. Building the store fails when the section is not
 `[a-z][a-z0-9-]{0,63}`, the cache policy is out of range or the module is disabled (`ErrDisabled`).
+
+</TabItem>
+<TabItem label="Java">
+
+```java
+SecretsModule.builder()
+    .store("platform", PlatformSecrets.store())            // section "secrets", cache 5 min
+    .store("platform-ftp", PlatformSecrets.store().section("ftp").withCache(CachePolicy.of(Duration.ofMinutes(1), 1000)))
+    .defaultStore("platform")
+    .build()
+```
+
+List `FlowCatalystModule` as well; the driver takes the `PlatformClient` from it, and start-up fails if
+`flowcatalyst.enabled` is false. `SecretStores.platform()` in the core module is only a placeholder that
+fails start-up naming `PlatformSecrets.store()` (core cannot depend on the platform client).
 
 </TabItem>
 </LangTabs>
@@ -119,16 +119,6 @@ See [Secrets](/framework/core/secrets/) for the resolver and the cache API.
 ### Calling the config API directly
 
 <LangTabs>
-<TabItem label="Java">
-
-`PlatformClient` has the calls behind the driver: `configProperties()`,
-`setConfigProperty(section, property, clientId, request)`, `deleteConfigProperty(...)` and
-`revealConfigSecret(...)`. Each of the last three also takes an `onBehalfOf` text, sent as
-`X-On-Behalf-Of` so the platform's audit row names the person as well as the service account. The small
-records are in `PlatformConfigData`; a secret's plaintext is in `Revealed` and `SetRequest` only, and both
-print as `value=withheld`.
-
-</TabItem>
 <TabItem label="Go">
 
 `PlatformClient.RevealConfigSecret(ctx, section, property, clientID)` calls
@@ -137,6 +127,16 @@ is a `config.Secret`. Failures are a `*PlatformError` of kind not-found, rejecte
 `CanonicalClient(client)` returns the stored client id the platform answered for an identifier earlier.
 There are no Go wrappers for list, set or delete; use the SDK client
 ([module page](/framework/flowcatalyst/module/#calling-a-platform-api-yourself)).
+
+</TabItem>
+<TabItem label="Java">
+
+`PlatformClient` has the calls behind the driver: `configProperties()`,
+`setConfigProperty(section, property, clientId, request)`, `deleteConfigProperty(...)` and
+`revealConfigSecret(...)`. Each of the last three also takes an `onBehalfOf` text, sent as
+`X-On-Behalf-Of` so the platform's audit row names the person as well as the service account. The small
+records are in `PlatformConfigData`; a secret's plaintext is in `Revealed` and `SetRequest` only, and both
+print as `value=withheld`.
 
 </TabItem>
 </LangTabs>

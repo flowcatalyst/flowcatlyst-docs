@@ -71,38 +71,6 @@ The `CHECK` constraints are the last line of defence; the use cases validate bef
 ## The domain
 
 <LangTabs>
-<TabItem label="Java">
-
-The aggregate is an immutable record. State changes return a new value; nothing mutates.
-
-```java
-public record Order(
-    OrderId id, ClientId client, long version, String customer,
-    OrderStatus status, List<OrderLine> lines)
-    implements Aggregate {
-
-  public static Order place(OrderId id, ClientId client, String customer) {
-    return new Order(id, client, 0, customer, OrderStatus.OPEN, List.of());
-  }
-
-  public boolean isOpen() { return status == OrderStatus.OPEN; }
-
-  public Order withLine(OrderLine line) {
-    List<OrderLine> more = new ArrayList<>(lines);
-    more.add(line);
-    return new Order(id, client, version, customer, status, more);
-  }
-
-  public Order cancel() {
-    return new Order(id, client, version, customer, OrderStatus.CANCELLED, lines);
-  }
-}
-```
-
-`OrderId` is a one-line record implementing `AggregateId` (`ord_` plus a TSID); `OrderStatus` is
-`OPEN` or `CANCELLED`.
-
-</TabItem>
 <TabItem label="Go">
 
 Go makes the invalid states unrepresentable instead. Ids are typed (`id.ID[OrderKind]` is not
@@ -147,6 +115,38 @@ func (o OpenOrder) Cancel() CancelledOrder              { return CancelledOrder(
 `NewCents`, `ParseCancelReason`). A command built from them is valid by construction.
 
 </TabItem>
+<TabItem label="Java">
+
+The aggregate is an immutable record. State changes return a new value; nothing mutates.
+
+```java
+public record Order(
+    OrderId id, ClientId client, long version, String customer,
+    OrderStatus status, List<OrderLine> lines)
+    implements Aggregate {
+
+  public static Order place(OrderId id, ClientId client, String customer) {
+    return new Order(id, client, 0, customer, OrderStatus.OPEN, List.of());
+  }
+
+  public boolean isOpen() { return status == OrderStatus.OPEN; }
+
+  public Order withLine(OrderLine line) {
+    List<OrderLine> more = new ArrayList<>(lines);
+    more.add(line);
+    return new Order(id, client, version, customer, status, more);
+  }
+
+  public Order cancel() {
+    return new Order(id, client, version, customer, OrderStatus.CANCELLED, lines);
+  }
+}
+```
+
+`OrderId` is a one-line record implementing `AggregateId` (`ord_` plus a TSID); `OrderStatus` is
+`OPEN` or `CANCELLED`.
+
+</TabItem>
 </LangTabs>
 
 ## Commands and events
@@ -155,26 +155,6 @@ A command says what the caller wants; it also says what goes in the **audit row*
 happened; its fields are the outbox row's `data`.
 
 <LangTabs>
-<TabItem label="Java">
-
-```java
-public record AddLine(String orderId, String sku, int quantity, long unitPriceCents)
-    implements AuditData {
-  @Override
-  public Map<String, Object> auditData() {
-    return Map.of("orderId", orderId, "sku", sku, "quantity", quantity);
-  }
-}
-
-public static final EventType LINE_ADDED = new EventType("orders", "sales", "order", "line-added");
-
-public record OrderLineAdded(
-    EventMetadata metadata, String orderId, String lineId, String sku,
-    int quantity, long unitPriceCents, int lineCount)
-    implements DomainEvent {}
-```
-
-</TabItem>
 <TabItem label="Go">
 
 ```go
@@ -207,6 +187,26 @@ type OrderLineAdded struct {
 The JSON keys are the Java record's components, so the outbox row's `data` is identical in both languages.
 
 </TabItem>
+<TabItem label="Java">
+
+```java
+public record AddLine(String orderId, String sku, int quantity, long unitPriceCents)
+    implements AuditData {
+  @Override
+  public Map<String, Object> auditData() {
+    return Map.of("orderId", orderId, "sku", sku, "quantity", quantity);
+  }
+}
+
+public static final EventType LINE_ADDED = new EventType("orders", "sales", "order", "line-added");
+
+public record OrderLineAdded(
+    EventMetadata metadata, String orderId, String lineId, String sku,
+    int quantity, long unitPriceCents, int lineCount)
+    implements DomainEvent {}
+```
+
+</TabItem>
 </LangTabs>
 
 ## The use cases
@@ -220,47 +220,6 @@ the audit row and the outbox rows. A rule that rejects returns an error with a k
 `add-line` shows all of it:
 
 <LangTabs>
-<TabItem label="Java">
-
-```java
-UseCase.named("add-line", AddLine.class, OrderLineAdded.class)
-    .validate((context, command) -> {
-      if (command.sku().isBlank()) {
-        return Optional.of(UseCaseError.validation("SKU_REQUIRED", "A sku is required."));
-      }
-      if (command.quantity() <= 0) {
-        return Optional.of(UseCaseError.validation("QUANTITY_INVALID", "The quantity must be positive."));
-      }
-      return Optional.empty();
-    })
-    .authorize(PRINCIPAL_REQUIRED)
-    .conflict(ConflictPolicy.retry(3, Duration.ofMillis(25)))
-    .execute((context, command) -> {
-      Optional<Order> found = load(context, command.orderId());
-      if (found.isEmpty()) {
-        return orderNotFound();
-      }
-      Order order = found.get();
-      if (!order.isOpen()) {
-        return orderNotOpen();
-      }
-      OrderLine line = new OrderLine(ids.generate("lin"), command.sku(), command.quantity(), command.unitPriceCents());
-      Order updated = order.withLine(line);
-      return Plan.save(
-          updated,
-          repository,
-          new OrderLineAdded(
-              events.metadata(context, OrderEvents.LINE_ADDED, order.id()),
-              order.id().value(), line.lineId(), line.sku(),
-              line.quantity(), line.unitPriceCents(), updated.lines().size()));
-    });
-```
-
-Where `PRINCIPAL_REQUIRED` is a `Check` that returns `UseCaseError.authorization("PRINCIPAL_REQUIRED", ...)`
-when `context.principal()` is null. `orderNotFound()` and `orderNotOpen()` return
-`Decision.reject(UseCaseError.notFound(...))` and `Decision.reject(UseCaseError.businessRule(...))`.
-
-</TabItem>
 <TabItem label="Go">
 
 A use case is a struct with methods `Name`, `Validate`, `Authorize` and `Execute`. Validation of the
@@ -304,6 +263,47 @@ cancel, err := usecase.Define(r, CancelOrderUseCase{Orders: store, Events: event
 ```
 
 </TabItem>
+<TabItem label="Java">
+
+```java
+UseCase.named("add-line", AddLine.class, OrderLineAdded.class)
+    .validate((context, command) -> {
+      if (command.sku().isBlank()) {
+        return Optional.of(UseCaseError.validation("SKU_REQUIRED", "A sku is required."));
+      }
+      if (command.quantity() <= 0) {
+        return Optional.of(UseCaseError.validation("QUANTITY_INVALID", "The quantity must be positive."));
+      }
+      return Optional.empty();
+    })
+    .authorize(PRINCIPAL_REQUIRED)
+    .conflict(ConflictPolicy.retry(3, Duration.ofMillis(25)))
+    .execute((context, command) -> {
+      Optional<Order> found = load(context, command.orderId());
+      if (found.isEmpty()) {
+        return orderNotFound();
+      }
+      Order order = found.get();
+      if (!order.isOpen()) {
+        return orderNotOpen();
+      }
+      OrderLine line = new OrderLine(ids.generate("lin"), command.sku(), command.quantity(), command.unitPriceCents());
+      Order updated = order.withLine(line);
+      return Plan.save(
+          updated,
+          repository,
+          new OrderLineAdded(
+              events.metadata(context, OrderEvents.LINE_ADDED, order.id()),
+              order.id().value(), line.lineId(), line.sku(),
+              line.quantity(), line.unitPriceCents(), updated.lines().size()));
+    });
+```
+
+Where `PRINCIPAL_REQUIRED` is a `Check` that returns `UseCaseError.authorization("PRINCIPAL_REQUIRED", ...)`
+when `context.principal()` is null. `orderNotFound()` and `orderNotOpen()` return
+`Decision.reject(UseCaseError.notFound(...))` and `Decision.reject(UseCaseError.businessRule(...))`.
+
+</TabItem>
 </LangTabs>
 
 ### Conflicts and the two policies
@@ -323,27 +323,6 @@ The repository is the only place that touches SQL. It reads through the database
 use case's transaction, always filtered by `client_id`, so one client can never load another's order.
 
 <LangTabs>
-<TabItem label="Java">
-
-```java
-@Override
-public int update(Tx tx, Order order) throws SQLException {
-  Connection c = tx.connection();
-  int rows =
-      OrderSql.updateOrder(c, order.version() + 1, order.customer(), order.status(),
-          order.id(), order.client(), order.version());
-  if (rows == 1) {
-    OrderSql.deleteLines(c, order.id());
-    writeLines(c, order);
-  }
-  return rows;
-}
-```
-
-`OrderSql` is generated from `OrderSql.sql` by [checked SQL](/framework/core/checked-sql/): the queries are
-checked against the migrated schema at build time.
-
-</TabItem>
 <TabItem label="Go">
 
 ```go
@@ -371,6 +350,27 @@ UPDATE orders
 ([checked SQL](/framework/core/checked-sql/)).
 
 </TabItem>
+<TabItem label="Java">
+
+```java
+@Override
+public int update(Tx tx, Order order) throws SQLException {
+  Connection c = tx.connection();
+  int rows =
+      OrderSql.updateOrder(c, order.version() + 1, order.customer(), order.status(),
+          order.id(), order.client(), order.version());
+  if (rows == 1) {
+    OrderSql.deleteLines(c, order.id());
+    writeLines(c, order);
+  }
+  return rows;
+}
+```
+
+`OrderSql` is generated from `OrderSql.sql` by [checked SQL](/framework/core/checked-sql/): the queries are
+checked against the migrated schema at build time.
+
+</TabItem>
 </LangTabs>
 
 ## Wiring
@@ -378,6 +378,35 @@ UPDATE orders
 The application's module declares its migrations and provides its use cases.
 
 <LangTabs>
+<TabItem label="Go">
+
+Go splits an application into a *declaration* step (settings, migrations, claims; before configuration is
+read) and a *build* step (connections and services):
+
+```go
+func DeclareScenario(app *fw.App) Declared {
+	d := Declared{db: database.Declare(app), outbox: usecase.Declare(app)}
+	orders.Declare(app) // app.Module("orders").Migrations(Migrations())
+	return d
+}
+
+func BuildScenario(d Declared, x Deps) fw.BuildFunc {
+	return func(ctx context.Context, b *fw.Boot) (fw.Serve, error) {
+		dbs, err := database.Connect(ctx, b, d.db)
+		if err != nil { return nil, err }
+		if err := database.Migrate(ctx, b, dbs); err != nil { return nil, err }
+		db, _ := dbs.Default()
+		runner, err := usecase.NewRunner(b, d.outbox, db)
+		if err != nil { return nil, err }
+		svc, err := orders.NewService(runner, b.Ids(), event.NewFactory(b.Clock(), b.Ids()))
+		...
+	}
+}
+```
+
+(error handling shortened). `app.Launch(ctx, args, build)` runs the result.
+
+</TabItem>
 <TabItem label="Java">
 
 ```java
@@ -411,35 +440,6 @@ public static AppBuilder builder() {
 ```
 
 </TabItem>
-<TabItem label="Go">
-
-Go splits an application into a *declaration* step (settings, migrations, claims; before configuration is
-read) and a *build* step (connections and services):
-
-```go
-func DeclareScenario(app *fw.App) Declared {
-	d := Declared{db: database.Declare(app), outbox: usecase.Declare(app)}
-	orders.Declare(app) // app.Module("orders").Migrations(Migrations())
-	return d
-}
-
-func BuildScenario(d Declared, x Deps) fw.BuildFunc {
-	return func(ctx context.Context, b *fw.Boot) (fw.Serve, error) {
-		dbs, err := database.Connect(ctx, b, d.db)
-		if err != nil { return nil, err }
-		if err := database.Migrate(ctx, b, dbs); err != nil { return nil, err }
-		db, _ := dbs.Default()
-		runner, err := usecase.NewRunner(b, d.outbox, db)
-		if err != nil { return nil, err }
-		svc, err := orders.NewService(runner, b.Ids(), event.NewFactory(b.Clock(), b.Ids()))
-		...
-	}
-}
-```
-
-(error handling shortened). `app.Launch(ctx, args, build)` runs the result.
-
-</TabItem>
 </LangTabs>
 
 Configuration is one PostgreSQL; every value can be overridden by the environment variable named after its
@@ -467,6 +467,22 @@ Both languages ship a scenario that places an order, adds two lines, cancels it,
 after the cancel, and prints the result.
 
 <LangTabs>
+<TabItem label="Go">
+
+```go
+cx := fw.ContextFor(client).WithPrincipal(fw.MustPrincipalID("usr_demo"))
+customer, _ := domain.ParseCustomerName("Ada Lovelace")
+placed, err := svc.PlaceOrder.Run(ctx, cx, orders.PlaceOrder{Customer: customer})
+orderID := placed.Event().OrderID
+
+cmd, _ := orders.ParseAddLine(orderID, "ANALYTICAL-ENGINE", 1, 120_000)
+_, err = svc.AddLine.Run(ctx, cx, cmd)
+```
+
+A failure is an error that `usecase.AsError(err)` turns into a kind and a code. Run with
+`go run . ` from `go/examples/orders-demo` (no arguments runs the scenario).
+
+</TabItem>
 <TabItem label="Java">
 
 ```java
@@ -483,22 +499,6 @@ useCases.run(orders.addLine(), context, new AddLine(orderId, "PUNCH-CARDS", 1, 3
 
 `UseCaseResult` is `Committed` (with the event) or `Failed` (with the error). Run with
 `OrdersDemo.main`.
-
-</TabItem>
-<TabItem label="Go">
-
-```go
-cx := fw.ContextFor(client).WithPrincipal(fw.MustPrincipalID("usr_demo"))
-customer, _ := domain.ParseCustomerName("Ada Lovelace")
-placed, err := svc.PlaceOrder.Run(ctx, cx, orders.PlaceOrder{Customer: customer})
-orderID := placed.Event().OrderID
-
-cmd, _ := orders.ParseAddLine(orderID, "ANALYTICAL-ENGINE", 1, 120_000)
-_, err = svc.AddLine.Run(ctx, cx, cmd)
-```
-
-A failure is an error that `usecase.AsError(err)` turns into a kind and a code. Run with
-`go run . ` from `go/examples/orders-demo` (no arguments runs the scenario).
 
 </TabItem>
 </LangTabs>
@@ -524,6 +524,14 @@ its validation rules, response type, permission and documented errors, and the f
 OpenAPI document from them ([typed operations](/framework/web/typed-operations-and-openapi/)):
 
 <LangTabs>
+<TabItem label="Go">
+
+`orders-demo serve` serves the API behind sessions and login, the embedded single-page application and
+the admin area; `orders-demo openapi --out web/openapi.json` writes the OpenAPI document with no
+configuration or database. The operations are declared in `orders/api.go` and bound to the use cases with
+`api.Bind(rt)`; the request is parsed at the edge into the validated command types shown earlier.
+
+</TabItem>
 <TabItem label="Java">
 
 ```java
@@ -547,14 +555,6 @@ public record AddLineBody(String sku, int quantity, long unitPriceCents) {
           .field("unitPriceCents", AddLineBody::unitPriceCents, range(0, 100_000_000));
 }
 ```
-
-</TabItem>
-<TabItem label="Go">
-
-`orders-demo serve` serves the API behind sessions and login, the embedded single-page application and
-the admin area; `orders-demo openapi --out web/openapi.json` writes the OpenAPI document with no
-configuration or database. The operations are declared in `orders/api.go` and bound to the use cases with
-`api.Bind(rt)`; the request is parsed at the edge into the validated command types shown earlier.
 
 </TabItem>
 </LangTabs>

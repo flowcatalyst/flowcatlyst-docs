@@ -40,14 +40,6 @@ flowchart LR
 ## Before you start
 
 <LangTabs>
-  <TabItem label="Java">
-    JDK 25 and Maven 3.9. The framework is published to GitHub Packages (`framework-bom`, current
-    release `0.2.2`; reading needs a GitHub token with `read:packages`). The FlowCatalyst module
-    also needs the platform's Java SDK, which is published from 0.0.30 to the platform repository's GitHub
-    Packages Maven registry (`https://maven.pkg.github.com/flowcatalyst/flowcatalyst`, same token): add that repository, or build the tag
-    `java-sdk/v0.0.31` into your local Maven repository. The
-    [framework's getting-started page](/framework/getting-started/) has the details.
-  </TabItem>
   <TabItem label="Go">
     Go 1.27. The core module is `github.com/flowcatalyst/framework/go` (current tag `go/v0.4.4`):
     ```sh
@@ -56,6 +48,14 @@ flowchart LR
     The FlowCatalyst module (`github.com/flowcatalyst/framework/go/flowcatalyst`, receivers and sync)
     is a separate Go module with its own tags (current `go/flowcatalyst/v0.3.5`):
     `go get github.com/flowcatalyst/framework/go/flowcatalyst@v0.3.5`.
+  </TabItem>
+  <TabItem label="Java">
+    JDK 25 and Maven 3.9. The framework is published to GitHub Packages (`framework-bom`, current
+    release `0.2.2`; reading needs a GitHub token with `read:packages`). The FlowCatalyst module
+    also needs the platform's Java SDK, which is published from 0.0.30 to the platform repository's GitHub
+    Packages Maven registry (`https://maven.pkg.github.com/flowcatalyst/flowcatalyst`, same token): add that repository, or build the tag
+    `java-sdk/v0.0.31` into your local Maven repository. The
+    [framework's getting-started page](/framework/getting-started/) has the details.
   </TabItem>
 </LangTabs>
 
@@ -68,6 +68,34 @@ An application names every module it uses, in code. There is no classpath scanni
 auto-configuration: what is not listed does not run.
 
 <LangTabs>
+  <TabItem label="Go">
+    ```go
+    func main() {
+        app := fw.New("orders-demo")
+        d := Declare(app)
+        os.Exit(app.Launch(context.Background(), os.Args[1:], BuildWeb(d)))
+    }
+
+    // Declare runs before configuration is read: what the application uses.
+    func Declare(app *fw.App) Declared {
+        d := Declared{db: database.Declare(app), outbox: usecase.Declare(app)}
+        orders.Declare(app)                 // the orders migrations
+        d.web = httpfw.Declare(app)
+        orders.DeclareAPI(d.web)            // the typed operations, for the OpenAPI document
+        authdb.Declare(app)
+        d.auth = auth.Declare(app, d.web)   // sessions and login
+        return d
+    }
+    ```
+    The build function then connects, migrates and builds the services:
+    ```go
+    dbs, err := database.Connect(ctx, b, d.db)
+    if err := database.Migrate(ctx, b, dbs); err != nil { return nil, err }
+    db, _ := dbs.Default()
+    runner, err := usecase.NewRunner(b, d.outbox, db)
+    svc, err := orders.NewService(runner, b.Ids(), event.NewFactory(b.Clock(), b.Ids()))
+    ```
+  </TabItem>
   <TabItem label="Java">
     ```java
     public static AppBuilder builder() {
@@ -100,34 +128,6 @@ auto-configuration: what is not listed does not run.
     }
     ```
   </TabItem>
-  <TabItem label="Go">
-    ```go
-    func main() {
-        app := fw.New("orders-demo")
-        d := Declare(app)
-        os.Exit(app.Launch(context.Background(), os.Args[1:], BuildWeb(d)))
-    }
-
-    // Declare runs before configuration is read: what the application uses.
-    func Declare(app *fw.App) Declared {
-        d := Declared{db: database.Declare(app), outbox: usecase.Declare(app)}
-        orders.Declare(app)                 // the orders migrations
-        d.web = httpfw.Declare(app)
-        orders.DeclareAPI(d.web)            // the typed operations, for the OpenAPI document
-        authdb.Declare(app)
-        d.auth = auth.Declare(app, d.web)   // sessions and login
-        return d
-    }
-    ```
-    The build function then connects, migrates and builds the services:
-    ```go
-    dbs, err := database.Connect(ctx, b, d.db)
-    if err := database.Migrate(ctx, b, dbs); err != nil { return nil, err }
-    db, _ := dbs.Default()
-    runner, err := usecase.NewRunner(b, d.outbox, db)
-    svc, err := orders.NewService(runner, b.Ids(), event.NewFactory(b.Clock(), b.Ids()))
-    ```
-  </TabItem>
 </LangTabs>
 
 Configuration holds only connections and secrets (database URL, credentials, ports); everything
@@ -155,27 +155,6 @@ event (an `EVENT` row in the outbox) and an audit row. A use case cannot write a
 "changed but no event" cannot happen. [The write path](/concepts/write-path/) explains why.
 
 <LangTabs>
-  <TabItem label="Java">
-    ```java
-    private UseCase<PlaceOrder, OrderPlaced> definePlaceOrder() {
-      return UseCase.named("place-order", PlaceOrder.class, OrderPlaced.class)
-          .validate((context, command) ->
-              command.customer().isBlank()
-                  ? Optional.of(UseCaseError.validation("CUSTOMER_REQUIRED", "A customer is required."))
-                  : Optional.empty())
-          .authorize(PRINCIPAL_REQUIRED)
-          .execute((context, command) -> {
-            Order order = Order.place(new OrderId(ids.generate("ord")), context.client(), command.customer().strip());
-            return Plan.save(order, repository,
-                new OrderPlaced(events.metadata(context, OrderEvents.PLACED, order.id()),
-                    order.id().value(), order.customer()));
-          });
-    }
-
-    // running it
-    UseCaseResult<OrderPlaced> placed = useCases.run(orders.placeOrder(), context, new PlaceOrder("Ada Lovelace"));
-    ```
-  </TabItem>
   <TabItem label="Go">
     ```go
     type PlaceOrderUseCase struct {
@@ -206,6 +185,27 @@ event (an `EVENT` row in the outbox) and an audit row. A use case cannot write a
     In Go the phases are typed: `Execute` can only receive a command that passed `Validate` and
     `Authorize` (`usecase.Authorized[T]`).
   </TabItem>
+  <TabItem label="Java">
+    ```java
+    private UseCase<PlaceOrder, OrderPlaced> definePlaceOrder() {
+      return UseCase.named("place-order", PlaceOrder.class, OrderPlaced.class)
+          .validate((context, command) ->
+              command.customer().isBlank()
+                  ? Optional.of(UseCaseError.validation("CUSTOMER_REQUIRED", "A customer is required."))
+                  : Optional.empty())
+          .authorize(PRINCIPAL_REQUIRED)
+          .execute((context, command) -> {
+            Order order = Order.place(new OrderId(ids.generate("ord")), context.client(), command.customer().strip());
+            return Plan.save(order, repository,
+                new OrderPlaced(events.metadata(context, OrderEvents.PLACED, order.id()),
+                    order.id().value(), order.customer()));
+          });
+    }
+
+    // running it
+    UseCaseResult<OrderPlaced> placed = useCases.run(orders.placeOrder(), context, new PlaceOrder("Ada Lovelace"));
+    ```
+  </TabItem>
 </LangTabs>
 
 The event's type is `orders:sales:order:placed`. Every use case runs in a **context**: the client
@@ -219,23 +219,6 @@ required and the errors it may answer, declared once as a value. The same value 
 and writes the service's OpenAPI document, so the document cannot drift from the code.
 
 <LangTabs>
-  <TabItem label="Java">
-    ```java
-    public static final Operation<PlaceOrderBody, OrderView> PLACE =
-        Operation.post("/api/orders", PlaceOrderBody.V, OrderView.class)
-            .id("placeOrder")
-            .summary("Place an order")
-            .tag("orders")
-            .status(201)
-            .permission(MANAGE)
-            .build();
-
-    // in the API module's boot()
-    routes.bind(OrdersApi.PLACE, r -> then(
-        useCases.run(orders.placeOrder(), r.context(), new PlaceOrder(r.body().customer())),
-        placed -> view(repository, db, r.context(), placed.orderId())));
-    ```
-  </TabItem>
   <TabItem label="Go">
     ```go
     var PlaceOrderOp = httpfw.Post[PlaceOrderBody, OrderView]("/api/orders", placeOrderRules).
@@ -259,6 +242,23 @@ and writes the service's OpenAPI document, so the document cannot drift from the
     }
     ```
   </TabItem>
+  <TabItem label="Java">
+    ```java
+    public static final Operation<PlaceOrderBody, OrderView> PLACE =
+        Operation.post("/api/orders", PlaceOrderBody.V, OrderView.class)
+            .id("placeOrder")
+            .summary("Place an order")
+            .tag("orders")
+            .status(201)
+            .permission(MANAGE)
+            .build();
+
+    // in the API module's boot()
+    routes.bind(OrdersApi.PLACE, r -> then(
+        useCases.run(orders.placeOrder(), r.context(), new PlaceOrder(r.body().customer())),
+        placed -> view(repository, db, r.context(), placed.orderId())));
+    ```
+  </TabItem>
 </LangTabs>
 
 A failed use case answers with its error kind and code (`400 CUSTOMER_REQUIRED`, `403`, `409
@@ -274,16 +274,6 @@ mounts `POST /fc/dispatch` (and `/fc/scheduled-jobs`), verifies the signature, a
 handler as the application's **service principal**, with the delivered message as the cause:
 
 <LangTabs>
-  <TabItem label="Java">
-    ```java
-    // in your module's boot(); list FlowCatalystModule in the application
-    Receivers receivers = app.get(Receivers.class);
-    receivers.onDispatch("orders:billing:invoice:paid", (Context ctx, DispatchDelivery d) -> {
-      d.once(db, "mark-paid", tx -> markPaid(tx, d.jobId()));   // at most once per job
-      return DispatchResult.ack();
-    });
-    ```
-  </TabItem>
   <TabItem label="Go">
     ```go
     fc, err := flowcatalyst.Build(ctx, b, d, flowcatalyst.WithDatabases(dbs))
@@ -295,6 +285,16 @@ handler as the application's **service principal**, with the delivered message a
             return flowcatalyst.Ack{}, err
         })
     routes, err := fc.Routes()   // add to the server
+    ```
+  </TabItem>
+  <TabItem label="Java">
+    ```java
+    // in your module's boot(); list FlowCatalystModule in the application
+    Receivers receivers = app.get(Receivers.class);
+    receivers.onDispatch("orders:billing:invoice:paid", (Context ctx, DispatchDelivery d) -> {
+      d.once(db, "mark-paid", tx -> markPaid(tx, d.jobId()));   // at most once per job
+      return DispatchResult.ack();
+    });
     ```
   </TabItem>
 </LangTabs>
@@ -314,6 +314,15 @@ with the session cookie (no token in the browser), and its API client is generat
 service's OpenAPI document.
 
 <LangTabs>
+  <TabItem label="Go">
+    ```go
+    site, err := spa.New(dist, spa.Options{})   // dist: the embedded build (an fs.FS)
+    if err != nil {
+        return nil, err
+    }
+    rt.SPA(site)
+    ```
+  </TabItem>
   <TabItem label="Java">
     ```java
     public final class OrdersSpaModule implements Module {
@@ -324,15 +333,6 @@ service's OpenAPI document.
         app.get(Routes.class).forModule("orders-spa").spa(Spa.classpath("fw-spa").build());
       }
     }
-    ```
-  </TabItem>
-  <TabItem label="Go">
-    ```go
-    site, err := spa.New(dist, spa.Options{})   // dist: the embedded build (an fs.FS)
-    if err != nil {
-        return nil, err
-    }
-    rt.SPA(site)
     ```
   </TabItem>
 </LangTabs>

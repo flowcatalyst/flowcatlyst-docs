@@ -29,6 +29,18 @@ The **platform console** administers the platform: every client, application, ro
 application's own words and permissions.
 
 <LangTabs>
+<TabItem label="Go">
+
+| Piece | Where |
+|---|---|
+| The registry, the gate, navigation, about and config sections | package `admin` |
+| Event types and roles (`Catalog`), users and invitations (`Users`), events and dispatch jobs (`Activity`) | package `platformadmin` in the `flowcatalyst` module |
+| `PlatformClient`: the methods behind the platform sections | package `flowcatalyst` |
+| `fakeplatform`: an in-process stand-in for the platform, for tests and browser launchers | `flowcatalyst/fakeplatform` |
+
+The Go framework has no platform-config admin section yet; the Java one does.
+
+</TabItem>
 <TabItem label="Java">
 
 | Piece | Artifact |
@@ -44,18 +56,6 @@ application's own words and permissions.
 module (the gate reads `Context.permissions`, which any context resolver fills).
 
 </TabItem>
-<TabItem label="Go">
-
-| Piece | Where |
-|---|---|
-| The registry, the gate, navigation, about and config sections | package `admin` |
-| Event types and roles (`Catalog`), users and invitations (`Users`), events and dispatch jobs (`Activity`) | package `platformadmin` in the `flowcatalyst` module |
-| `PlatformClient`: the methods behind the platform sections | package `flowcatalyst` |
-| `fakeplatform`: an in-process stand-in for the platform, for tests and browser launchers | `flowcatalyst/fakeplatform` |
-
-The Go framework has no platform-config admin section yet; the Java one does.
-
-</TabItem>
 </LangTabs>
 
 The shared UI pages call either server unchanged, because the wire is the specification's. The UI side is in `@flowcatalyst/ui`:
@@ -65,29 +65,6 @@ The shared UI pages call either server unchanged, because the wire is the specif
 ## Wiring it
 
 <LangTabs>
-<TabItem label="Java">
-
-```java
-.module(AdminModule.of(APPLICATION))                 // the skeleton: navigation and about
-.module(new FlowCatalystModule())                    // the platform connection the next lines read
-.module(PlatformAdminModule.of(APPLICATION))         // event types and roles, from the platform
-.module(PlatformUsersAdminModule.of(APPLICATION))    // users and invitations, through the service account
-.module(PlatformActivityAdminModule.of(APPLICATION)) // events and dispatch jobs
-.module(AdminConfigModule.of(APPLICATION))           // configuration and secret status
-.module(new OrdersAdminModule())                     // your own section(s)
-```
-
-Registration order is navigation order, with `about` first. `PlatformAdminModule` needs the `flowcatalyst` module
-enabled (it answers `503 PLATFORM_NOT_CONFIGURED` when it is not) and its `flowcatalyst.application` must equal the
-code you pass. Map a platform role to the admin permissions in the auth module's permission mapping:
-
-```java
-"orders-demo:admin", Set.of("orders-demo:admin:*:*")
-```
-
-`AdminModule.consoleView(application)` is the permission that opens the area at all: `orders-demo:admin:console:view`.
-
-</TabItem>
 <TabItem label="Go">
 
 At declaration time, next to the other operations, so the `openapi` command needs no database and no configuration:
@@ -122,6 +99,29 @@ srv, err := httpfw.NewServer(b, web, []*httpfw.Routes{mod.Routes(), skeleton, ..
 Navigation order is registration order, with `about` first.
 
 </TabItem>
+<TabItem label="Java">
+
+```java
+.module(AdminModule.of(APPLICATION))                 // the skeleton: navigation and about
+.module(new FlowCatalystModule())                    // the platform connection the next lines read
+.module(PlatformAdminModule.of(APPLICATION))         // event types and roles, from the platform
+.module(PlatformUsersAdminModule.of(APPLICATION))    // users and invitations, through the service account
+.module(PlatformActivityAdminModule.of(APPLICATION)) // events and dispatch jobs
+.module(AdminConfigModule.of(APPLICATION))           // configuration and secret status
+.module(new OrdersAdminModule())                     // your own section(s)
+```
+
+Registration order is navigation order, with `about` first. `PlatformAdminModule` needs the `flowcatalyst` module
+enabled (it answers `503 PLATFORM_NOT_CONFIGURED` when it is not) and its `flowcatalyst.application` must equal the
+code you pass. Map a platform role to the admin permissions in the auth module's permission mapping:
+
+```java
+"orders-demo:admin", Set.of("orders-demo:admin:*:*")
+```
+
+`AdminModule.consoleView(application)` is the permission that opens the area at all: `orders-demo:admin:console:view`.
+
+</TabItem>
 </LangTabs>
 
 ## Permissions
@@ -146,6 +146,25 @@ A section is a value. Its operations are ordinary [typed operations](/framework/
 that must carry a permission and live under `/api/admin/`.
 
 <LangTabs>
+<TabItem label="Go">
+
+A section is `admin.NewSection(id, title, path, permission)`, then `WithIcon`, `WithDescription` and
+`Serving(operations...)`.
+
+```go
+var overviewOp = httpfw.Get[OrdersOverview]("/api/admin/orders/overview").
+	ID("getAdminOrdersOverview").Summary("Count the client's orders by status").Tag("admin").
+	Permission(fw.MustPermission("orders-demo:admin:orders:view")).Build()
+
+var ordersSection = admin.NewSection("orders", "Orders overview", "/admin/orders", "orders-demo:admin:orders:view").
+	WithIcon("i-lucide-chart-no-axes-column").Serving(overviewOp)
+```
+
+A section that breaks a rule does not panic while package variables initialise: `Section.Problems` lists it, and
+`Declared.Build` (a `*fw.StartupError` naming every problem) and the `openapi` command report it.
+`admin.Permissions(sections)` lists every permission the registry needs.
+
+</TabItem>
 <TabItem label="Java">
 
 Register it in `register`, bind the handler in `boot`:
@@ -166,25 +185,6 @@ public void boot(App app) { app.get(Routes.class).forModule(ID).bind(OVERVIEW, r
 
 `Admin.permissions(..)` lists every permission the registry needs, for `Definitions.permission` and a role that grants
 them.
-
-</TabItem>
-<TabItem label="Go">
-
-A section is `admin.NewSection(id, title, path, permission)`, then `WithIcon`, `WithDescription` and
-`Serving(operations...)`.
-
-```go
-var overviewOp = httpfw.Get[OrdersOverview]("/api/admin/orders/overview").
-	ID("getAdminOrdersOverview").Summary("Count the client's orders by status").Tag("admin").
-	Permission(fw.MustPermission("orders-demo:admin:orders:view")).Build()
-
-var ordersSection = admin.NewSection("orders", "Orders overview", "/admin/orders", "orders-demo:admin:orders:view").
-	WithIcon("i-lucide-chart-no-axes-column").Serving(overviewOp)
-```
-
-A section that breaks a rule does not panic while package variables initialise: `Section.Problems` lists it, and
-`Declared.Build` (a `*fw.StartupError` naming every problem) and the `openapi` command report it.
-`admin.Permissions(sections)` lists every permission the registry needs.
 
 </TabItem>
 </LangTabs>
@@ -208,6 +208,19 @@ The gate is the builder's `OperatorsOnly()` (Java `operatorsOnly()`) on each ope
 problem, so none can be forgotten:
 
 <LangTabs>
+<TabItem label="Go">
+
+```go
+var vaultOp = httpfw.Get[Vault]("/api/admin/vault").ID("getAdminVault").Tag("admin").
+	Permission(fw.MustPermission("orders:admin:vault:view")).OperatorsOnly().Build()
+
+var vaultSection = admin.NewSection("vault", "Vault", "/admin/vault", "orders:admin:vault:view").
+	OperatorsOnly().Serving(vaultOp)
+```
+
+`httpfw.Handle` checks the operator after the permission.
+
+</TabItem>
 <TabItem label="Java">
 
 ```java
@@ -224,19 +237,6 @@ A section that serves an operation without `operatorsOnly()` fails with an `Ille
 so it fails in `register` and in the `openapi` command.
 
 </TabItem>
-<TabItem label="Go">
-
-```go
-var vaultOp = httpfw.Get[Vault]("/api/admin/vault").ID("getAdminVault").Tag("admin").
-	Permission(fw.MustPermission("orders:admin:vault:view")).OperatorsOnly().Build()
-
-var vaultSection = admin.NewSection("vault", "Vault", "/admin/vault", "orders:admin:vault:view").
-	OperatorsOnly().Serving(vaultOp)
-```
-
-`httpfw.Handle` checks the operator after the permission.
-
-</TabItem>
 </LangTabs>
 
 The framework's own operators-only section is the [partitions section](/framework/core/partitions/#the-admin-section-operators-only).
@@ -251,17 +251,17 @@ start-up refuses it, naming the role and the permission, and the definition sync
 An application whose whole admin area is for platform operators declares it so:
 
 <LangTabs>
-<TabItem label="Java">
-
-```java
-.module(AdminModule.of(APPLICATION, AdminModule.Option.OPERATORS_ONLY))
-```
-
-</TabItem>
 <TabItem label="Go">
 
 ```go
 adm := admin.Declare(web, app, admin.OperatorsOnly())
+```
+
+</TabItem>
+<TabItem label="Java">
+
+```java
+.module(AdminModule.of(APPLICATION, AdminModule.Option.OPERATORS_ONLY))
 ```
 
 </TabItem>
@@ -288,16 +288,6 @@ each colon-separated segment, no whitespace). Declare your own role named `admin
 The suggested role can be named or declined, for example for an operators-only area:
 
 <LangTabs>
-<TabItem label="Java">
-
-```java
-.module(new FlowCatalystModule().adminRoleName("platform-operator"))
-```
-
-`adminRoleDisplayName("...")` sets the display name, `withoutAdminRole()` adds the permissions and no role (give them to a
-role of your own; with a name it is a start-up problem).
-
-</TabItem>
 <TabItem label="Go">
 
 ```go
@@ -306,6 +296,16 @@ fc.AdminDefinitions(adm, flowcatalyst.AdminRoleName("platform-operator"))
 
 `flowcatalyst.AdminRoleDisplayName("...")` sets the display name, `flowcatalyst.WithoutAdminRole()` adds the permissions
 and no role (give them to a role of your own; with a name option it is a start-up problem).
+
+</TabItem>
+<TabItem label="Java">
+
+```java
+.module(new FlowCatalystModule().adminRoleName("platform-operator"))
+```
+
+`adminRoleDisplayName("...")` sets the display name, `withoutAdminRole()` adds the permissions and no role (give them to a
+role of your own; with a name it is a start-up problem).
 
 </TabItem>
 </LangTabs>
@@ -449,18 +449,18 @@ the client from the committed OpenAPI document; see [the UI package](/framework/
 ## Testing
 
 <LangTabs>
-<TabItem label="Java">
-
-`framework-admin`'s tests start an application with the module and a test resolver. An application can use the real
-sessions, roles and mapping with two principals (`AuthTesting.user("prn_admin", "orders-demo:admin")` and a clerk) and a
-fake platform from the flowcatalyst module's test-jar.
-
-</TabItem>
 <TabItem label="Go">
 
 `flowcatalyst/fakeplatform` is the in-process stand-in for the platform (token endpoint, canned and routed answers, every
 request recorded). The shared conformance vectors `conformance/admin/navigation.json`, `config.json`,
 `platform-reads.json`, `users.json` and `activity.json` are what both implementations are compared against.
+
+</TabItem>
+<TabItem label="Java">
+
+`framework-admin`'s tests start an application with the module and a test resolver. An application can use the real
+sessions, roles and mapping with two principals (`AuthTesting.user("prn_admin", "orders-demo:admin")` and a clerk) and a
+fake platform from the flowcatalyst module's test-jar.
 
 </TabItem>
 </LangTabs>

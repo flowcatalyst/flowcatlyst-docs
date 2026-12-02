@@ -59,6 +59,19 @@ func onCallOther(w http.ResponseWriter, r *http.Request) {
 }
 ```
 </TabItem>
+<TabItem label="Java">
+Declare `"platformToken": true` in `function.json` (and the target's host in `httpAllow`), then:
+
+```java
+try {
+    String token = ctx.platformToken();                   // ctx.platformToken(true) skips the cache
+    // send as "Authorization: Bearer " + token using ctx.http(); never log it
+    return Result.ack();
+} catch (PlatformTokenException e) {
+    return e.retryable() ? Result.retry(Duration.ofSeconds(5)) : Result.reject("platform token refused");
+}
+```
+</TabItem>
 <TabItem label="TypeScript">
 ```ts
 fn.usesPlatformToken();
@@ -92,19 +105,6 @@ fn on_call_other(_req: &Request, ctx: &Context) -> Result<Response, Error> {
         Err(e) if e.is_retryable() => Ok(Response::new(429).with_header("Retry-After", "5")),
         Err(_) => Ok(Response::new(422).with_header("FlowCatalyst-Outcome", "reject")),
     }
-}
-```
-</TabItem>
-<TabItem label="Java">
-Declare `"platformToken": true` in `function.json` (and the target's host in `httpAllow`), then:
-
-```java
-try {
-    String token = ctx.platformToken();                   // ctx.platformToken(true) skips the cache
-    // send as "Authorization: Bearer " + token using ctx.http(); never log it
-    return Result.ack();
-} catch (PlatformTokenException e) {
-    return e.retryable() ? Result.retry(Duration.ofSeconds(5)) : Result.reject("platform token refused");
 }
 ```
 </TabItem>

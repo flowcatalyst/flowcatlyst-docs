@@ -20,7 +20,7 @@ sources:
 
 ## Language tabs
 
-Samples in more than one language use synced tabs. Picking a language once selects it on every page. Use the `LangTabs` component, which is `<Tabs syncKey="lang">`. The tab labels must be exactly **Go, Java, TypeScript, PHP, Rust, Python**. A page leaves out languages it has no sample for.
+Samples in more than one language use synced tabs. Picking a language once selects it on every page. Use the `LangTabs` component, which is `<Tabs syncKey="lang">`. The tab labels must be exactly **Go, Java, TypeScript, PHP, Rust, Python**. Tabs appear in that order, so Go is the first tab wherever a page has a Go sample. A page leaves out languages it has no sample for. `pnpm check` fails on a tab out of order.
 
 ````mdx
 import { TabItem } from '@astrojs/starlight/components';
@@ -42,7 +42,7 @@ import LangTabs from '../../../components/LangTabs.astro';
 
 The calls above are illustrative, not the real API.
 
-The framework pages use the same `lang` key (Java, Go, Rust), so the choice carries over between SDK pages and framework pages.
+The framework pages use the same `lang` key (Go, Java, Rust), so the choice carries over between SDK pages and framework pages.
 
 ### Cloud tabs
 
@@ -169,7 +169,7 @@ change the generator or the source.
    case-sensitive because they collide with ordinary words. Never add a customer name to the allow-list to get past
    the check: rewrite the example. A genuine false positive goes in `scripts/name-allowlist.json` or on its line as
    `name-check-allow: <term>`.
-2. `scripts/check-tabs.mjs`: language tabs use only Go, Java, TypeScript, PHP, Rust and Python; cloud tabs only AWS,
+2. `scripts/check-tabs.mjs`: language tabs use only Go, Java, TypeScript, PHP, Rust and Python, in that order; cloud tabs only AWS,
    Google Cloud and Generic.
 3. `scripts/check-frontmatter.mjs`: `title` and `description` are required; `sources:` is recommended.
 4. `pnpm build`, which includes `starlight-links-validator`: a broken internal link or anchor fails the build.

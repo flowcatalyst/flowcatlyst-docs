@@ -48,6 +48,72 @@ code differs because the languages do.
 A command (`sync`, `openapi`, `migrate`) stops after step 3: no boot, no routes, no server.
 
 <LangTabs>
+<TabItem label="Go">
+
+### Declare, then build
+
+There is no service container and no lookup by type. Each capability package has a `Declare`
+function that registers its settings, instance sections and migration sets on the `fw.App` and
+returns a typed handle. You then build the services in one function, passing each its dependencies
+(from `go/examples/locks-demo`):
+
+```go
+func declare(app *fw.App) declared {
+	d := declared{
+		db:    database.Declare(app),
+		redis: redisfw.Declare(app),
+		locks: locks.Declare(app),
+	}
+	dblock.Declare(app) // the fw_lock migration
+	return d
+}
+```
+
+```go
+dbs, err := database.Connect(ctx, b, d.db)
+if err != nil {
+	return nil, err
+}
+if err := database.Migrate(ctx, b, dbs); err != nil {
+	return nil, err
+}
+clients, err := redisfw.Connect(ctx, b, d.redis)
+if err != nil {
+	return nil, err
+}
+all, err := locks.Build(ctx, b, d.locks,
+	locks.WithStore("main", dblock.Store(dbs)),
+	locks.WithStore("shared", redislock.Store(clients)),
+	locks.DefaultStore("main"))
+```
+
+Within a package, `Declarer` gives you `DeclareSetting`, `Instances(path, capability, keys...)`
+(and `InstancesWithoutDefault`), `ClaimComponent`, `Migrations(fs.FS)` and `DeclarationCommand`.
+
+`App.Launch(ctx, args, build)` returns the process exit code:
+
+1. **configure**: every declared setting and instance section is checked, as are removed keys and
+   claimed components; every problem is reported at once as a `*fw.StartupError` (exit 1);
+2. **build**: your `BuildFunc` constructs the services and registers lifecycle work on the `*fw.Boot`
+   (`Health`, `Loop`, `OnStarted`, `OnShutdown`, `Command`), then returns what to serve (`fw.Serve`,
+   usually the HTTP server, or a `fw.ServeFunc`);
+3. a first argument claimed with `Boot.Command` runs that command after build, with no started
+   actions, loops or serving, then shuts down;
+4. **start**: the started actions in registration order, then the loops, then serve;
+5. it runs until SIGTERM or SIGINT, or until serve returns;
+6. **shutdown**: not ready from then on; loops stop first; serve is cancelled and waited for; then
+   the shutdown actions run in reverse registration order, each bounded by `app.shutdown.drain`.
+
+`Boot` also gives you `AppName`, `Environment`, `LookupEnv`, `Clock`, `Ids`, `Metrics`,
+`Logger(module)`, `Ready` and `HealthReport`.
+
+Tests use `App.Start(ctx, build)`, which returns a `*fw.Running` (`Health`, `Ready`, `Done`,
+`Shutdown`). A build that fails runs the shutdown actions registered so far. A panic in build, a
+started action, a command or serve is recovered and treated as a failure. Declaring after `Launch` or
+`Start` began panics. Options for `fw.New`: `WithEnvironment`, `WithClock`, `WithConfigDir`,
+`WithLogger`, `WithOutput`.
+
+</TabItem>
 <TabItem label="Java">
 
 ### The `Module` interface
@@ -180,72 +246,6 @@ static final class MailModule implements Module {
 ```
 
 </TabItem>
-<TabItem label="Go">
-
-### Declare, then build
-
-There is no service container and no lookup by type. Each capability package has a `Declare`
-function that registers its settings, instance sections and migration sets on the `fw.App` and
-returns a typed handle. You then build the services in one function, passing each its dependencies
-(from `go/examples/locks-demo`):
-
-```go
-func declare(app *fw.App) declared {
-	d := declared{
-		db:    database.Declare(app),
-		redis: redisfw.Declare(app),
-		locks: locks.Declare(app),
-	}
-	dblock.Declare(app) // the fw_lock migration
-	return d
-}
-```
-
-```go
-dbs, err := database.Connect(ctx, b, d.db)
-if err != nil {
-	return nil, err
-}
-if err := database.Migrate(ctx, b, dbs); err != nil {
-	return nil, err
-}
-clients, err := redisfw.Connect(ctx, b, d.redis)
-if err != nil {
-	return nil, err
-}
-all, err := locks.Build(ctx, b, d.locks,
-	locks.WithStore("main", dblock.Store(dbs)),
-	locks.WithStore("shared", redislock.Store(clients)),
-	locks.DefaultStore("main"))
-```
-
-Within a package, `Declarer` gives you `DeclareSetting`, `Instances(path, capability, keys...)`
-(and `InstancesWithoutDefault`), `ClaimComponent`, `Migrations(fs.FS)` and `DeclarationCommand`.
-
-`App.Launch(ctx, args, build)` returns the process exit code:
-
-1. **configure**: every declared setting and instance section is checked, as are removed keys and
-   claimed components; every problem is reported at once as a `*fw.StartupError` (exit 1);
-2. **build**: your `BuildFunc` constructs the services and registers lifecycle work on the `*fw.Boot`
-   (`Health`, `Loop`, `OnStarted`, `OnShutdown`, `Command`), then returns what to serve (`fw.Serve`,
-   usually the HTTP server, or a `fw.ServeFunc`);
-3. a first argument claimed with `Boot.Command` runs that command after build, with no started
-   actions, loops or serving, then shuts down;
-4. **start**: the started actions in registration order, then the loops, then serve;
-5. it runs until SIGTERM or SIGINT, or until serve returns;
-6. **shutdown**: not ready from then on; loops stop first; serve is cancelled and waited for; then
-   the shutdown actions run in reverse registration order, each bounded by `app.shutdown.drain`.
-
-`Boot` also gives you `AppName`, `Environment`, `LookupEnv`, `Clock`, `Ids`, `Metrics`,
-`Logger(module)`, `Ready` and `HealthReport`.
-
-Tests use `App.Start(ctx, build)`, which returns a `*fw.Running` (`Health`, `Ready`, `Done`,
-`Shutdown`). A build that fails runs the shutdown actions registered so far. A panic in build, a
-started action, a command or serve is recovered and treated as a failure. Declaring after `Launch` or
-`Start` began panics. Options for `fw.New`: `WithEnvironment`, `WithClock`, `WithConfigDir`,
-`WithLogger`, `WithOutput`.
-
-</TabItem>
 </LangTabs>
 
 ## Shutdown
@@ -258,17 +258,17 @@ still running after that is logged as an overrun, interrupted (Java) or abandone
 moves on without waiting, so write shutdown work that stops promptly.
 
 <LangTabs>
+<TabItem label="Go">
+
+Loops stop **first**, then serve is cancelled and waited for, then shutdown actions run in reverse
+registration order. An overrun is logged and abandoned.
+
+</TabItem>
 <TabItem label="Java">
 
 `App.close()` is idempotent and `AutoCloseable`, so use try-with-resources in tests.
 `builder.shutdownHook(true)` also closes the app from a JVM shutdown hook; the default is off so tests
 leave no hooks behind. The steps run on virtual threads.
-
-</TabItem>
-<TabItem label="Go">
-
-Loops stop **first**, then serve is cancelled and waited for, then shutdown actions run in reverse
-registration order. An overrun is logged and abandoned.
 
 </TabItem>
 </LangTabs>
@@ -299,6 +299,19 @@ parallel, each limited by `app.health.timeout` (default `2s`), and report `Up`, 
 `TimedOut`. With the HTTP server, `/health/ready` serves the report ([HTTP](/framework/web/http/)).
 
 <LangTabs>
+<TabItem label="Go">
+
+```go
+b.Health("mail", fw.Informational, func(ctx context.Context) error {
+	return mailer.Ping(ctx)
+})
+```
+
+`b.Health(name, fw.Critical | fw.Informational, check)`. `IsReady` looks at the critical checks only.
+`database:<name>` and `redis:<name>` are critical; `background:<name>` is informational unless the
+loop's `Options.Critical` is set.
+
+</TabItem>
 <TabItem label="Java">
 
 ```java
@@ -313,19 +326,6 @@ app.health().add("flowcatalyst", client::verifyCredentials, Criticality.INFORMAT
 
 `app.health().check()` returns a `HealthReport`: `isUp()` is true when every check is up,
 `isReady()` when every critical one is, `criticality(name)` says how a check ran.
-
-</TabItem>
-<TabItem label="Go">
-
-```go
-b.Health("mail", fw.Informational, func(ctx context.Context) error {
-	return mailer.Ping(ctx)
-})
-```
-
-`b.Health(name, fw.Critical | fw.Informational, check)`. `IsReady` looks at the critical checks only.
-`database:<name>` and `redis:<name>` are critical; `background:<name>` is informational unless the
-loop's `Options.Critical` is set.
 
 </TabItem>
 </LangTabs>
@@ -353,6 +353,19 @@ configuration and building and **before** boot, so it has no routes, no health c
 Anything not claimed starts the application normally; an unknown argument is not an error.
 
 <LangTabs>
+<TabItem label="Go">
+
+```go
+b.Command("mail-test", func(ctx context.Context, args []string, out io.Writer) int {
+	fmt.Fprintln(out, "host", host)
+	return 0
+})
+```
+
+A first argument claimed with `Boot.Command` runs that command after build; `Launch` returns its
+exit code. A panic in a command is recovered and treated as a failure.
+
+</TabItem>
 <TabItem label="Java">
 
 ```java
@@ -381,19 +394,6 @@ Anything thrown out of a command, an `Error` included, is logged and `launch` re
 `Error` from a provider, `boot` or `started` closes the services built so far and propagates.
 
 </TabItem>
-<TabItem label="Go">
-
-```go
-b.Command("mail-test", func(ctx context.Context, args []string, out io.Writer) int {
-	fmt.Fprintln(out, "host", host)
-	return 0
-})
-```
-
-A first argument claimed with `Boot.Command` runs that command after build; `Launch` returns its
-exit code. A panic in a command is recovered and treated as a failure.
-
-</TabItem>
 </LangTabs>
 
 **Declaration-phase commands** need only what modules declared, not configuration or services. Writing
@@ -417,6 +417,14 @@ typo cannot pass silently; with exactly one instance `default` may be omitted, w
 name one; a capability with no configured instances is valid.
 
 <LangTabs>
+<TabItem label="Go">
+
+A capability declares the keys of its instances once with `Declarer.Instances` (there is no driver
+registry: one schema for every instance), so unknown or malformed keys are reported with the other
+configuration problems at configure time. An instance exists only when a file names it; its values may
+then come from the environment (`DATABASE_INSTANCES_MAIN_URL`).
+
+</TabItem>
 <TabItem label="Java">
 
 An `InstanceFactory<T>` receives the instance name, its `InstanceConfig` section, a `Lookup` and the
@@ -425,14 +433,6 @@ instances built so far, and reads its keys through typed getters (`string`, `int
 factory)` returns a registry with `get(name)`, `defaultInstance()`, `names()` and `all()`. The shipped
 registries (`Locks`, `Databases`, `RedisConnections`) have package-private constructors; a capability
 of your own writes a registry around `Instances`.
-
-</TabItem>
-<TabItem label="Go">
-
-A capability declares the keys of its instances once with `Declarer.Instances` (there is no driver
-registry: one schema for every instance), so unknown or malformed keys are reported with the other
-configuration problems at configure time. An instance exists only when a file names it; its values may
-then come from the environment (`DATABASE_INSTANCES_MAIN_URL`).
 
 </TabItem>
 </LangTabs>

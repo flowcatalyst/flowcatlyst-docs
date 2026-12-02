@@ -33,6 +33,27 @@ code](/framework/core/config/#configuration-or-code)). The database and Redis in
 configuration. All three drivers, as in the `locks-demo` example:
 
 <LangTabs>
+<TabItem label="Go">
+
+```go
+d := declared{locks: locks.Declare(app)}
+dblock.Declare(app) // the fw_lock migration
+```
+
+```go
+all, err := locks.Build(ctx, b, d.locks,
+	locks.WithStore("main", dblock.Store(dbs)),
+	locks.WithStore("shared", redislock.Store(clients, redislock.Connection("default"), redislock.Prefix("fw:lock:"))),
+	locks.WithStore("local", locks.Memory()),
+	locks.DefaultStore("main"))
+```
+
+The drivers are packages compiled only when imported: the memory driver in `locks`, `locks/dblock`
+(PostgreSQL) and `locks/redislock` (Redis). The Redis prefix defaults to `fw:lock:`, is not blank and
+has at most 100 characters. `dblock.Declare` also contributes the lock table's migration set (the Java
+file byte for byte). A database instance other than the default is checked for `fw_lock` at start-up.
+
+</TabItem>
 <TabItem label="Java">
 
 ```java
@@ -63,27 +84,6 @@ App.builder()
 the lookup's `Config`.
 
 </TabItem>
-<TabItem label="Go">
-
-```go
-d := declared{locks: locks.Declare(app)}
-dblock.Declare(app) // the fw_lock migration
-```
-
-```go
-all, err := locks.Build(ctx, b, d.locks,
-	locks.WithStore("main", dblock.Store(dbs)),
-	locks.WithStore("shared", redislock.Store(clients, redislock.Connection("default"), redislock.Prefix("fw:lock:"))),
-	locks.WithStore("local", locks.Memory()),
-	locks.DefaultStore("main"))
-```
-
-The drivers are packages compiled only when imported: the memory driver in `locks`, `locks/dblock`
-(PostgreSQL) and `locks/redislock` (Redis). The Redis prefix defaults to `fw:lock:`, is not blank and
-has at most 100 characters. `dblock.Declare` also contributes the lock table's migration set (the Java
-file byte for byte). A database instance other than the default is checked for `fw_lock` at start-up.
-
-</TabItem>
 </LangTabs>
 
 Store names match `[a-z][a-z0-9-]*` and are unique. With one store it is the default; with several, you
@@ -96,6 +96,22 @@ The usual call acquires, runs your action while the lease is refreshed every thi
 releases.
 
 <LangTabs>
+<TabItem label="Go">
+
+```go
+res, err := locks.With(ctx, lock, key, 10*time.Second, 5*time.Second,
+	func(_ context.Context, lease locks.Lease) (string, error) {
+		return fmt.Sprintf("token %d", lease.Fence()), nil
+	})
+```
+
+`With` acquires (retrying with backoff until `maxWait`), runs the action, refreshes the lease every
+`lease / 3`, and releases it afterwards. The action's context is **cancelled when the lease is lost**;
+the result's `Outcome` is `Completed`, `NotAcquired` or `Lost`. An error from the action is returned
+beside the outcome; the context error caused by a loss is not. An action that ignores its context keeps
+running, as a Java thread that ignores interrupts does.
+
+</TabItem>
 <TabItem label="Java">
 
 ```java
@@ -119,22 +135,6 @@ types: handle them with an exhaustive `switch`. An exception from the action is 
 is released: unchecked ones unchanged, checked ones wrapped in `LockedActionException`.
 
 </TabItem>
-<TabItem label="Go">
-
-```go
-res, err := locks.With(ctx, lock, key, 10*time.Second, 5*time.Second,
-	func(_ context.Context, lease locks.Lease) (string, error) {
-		return fmt.Sprintf("token %d", lease.Fence()), nil
-	})
-```
-
-`With` acquires (retrying with backoff until `maxWait`), runs the action, refreshes the lease every
-`lease / 3`, and releases it afterwards. The action's context is **cancelled when the lease is lost**;
-the result's `Outcome` is `Completed`, `NotAcquired` or `Lost`. An error from the action is returned
-beside the outcome; the context error caused by a loss is not. An action that ignores its context keeps
-running, as a Java thread that ignores interrupts does.
-
-</TabItem>
 </LangTabs>
 
 | Result | Meaning |
@@ -146,6 +146,14 @@ running, as a Java thread that ignores interrupts does.
 ### The lower-level operations
 
 <LangTabs>
+<TabItem label="Go">
+
+`Lock.TryAcquire` and `Lock.Acquire` return an `Acquisition` (`Acquired` with the `Lease`, or `Busy`);
+`Refresh` returns the refreshed lease and whether it was still held; `Release` whether it was.
+`locks.NewGate` and `locks.ServiceGate` (Java: `LockGate.of` and `LockGate.service`) gate a background loop: a run happens only on the holder of the
+lock (no wait), with the fencing token in its tick.
+
+</TabItem>
 <TabItem label="Java">
 
 `LockStore` has `tryAcquire(key, lease)` (`Acquired(Lease)` or `Busy`), `acquire(key, lease, maxWait)`
@@ -153,14 +161,6 @@ running, as a Java thread that ignores interrupts does.
 `Lost`) and `release(lease)` (`Released` or `NotHeld`). `Lease` has `key()`, `ownerToken()`,
 `fencingToken()`, `remaining()` and `expiredLocally()`; its local deadline is computed from the holder's
 monotonic clock reading taken before the request, so it is never later than the store's own expiry.
-
-</TabItem>
-<TabItem label="Go">
-
-`Lock.TryAcquire` and `Lock.Acquire` return an `Acquisition` (`Acquired` with the `Lease`, or `Busy`);
-`Refresh` returns the refreshed lease and whether it was still held; `Release` whether it was.
-`locks.NewGate` and `locks.ServiceGate` (Java: `LockGate.of` and `LockGate.service`) gate a background loop: a run happens only on the holder of the
-lock (no wait), with the fencing token in its tick.
 
 </TabItem>
 </LangTabs>
@@ -197,14 +197,6 @@ immediate.
 ## Testing
 
 <LangTabs>
-<TabItem label="Java">
-
-`MemoryLockDriver` takes a clock supplier, so a test can move time without sleeping. The
-`framework-locks` test-jar publishes `LockStoreContract`, an abstract JUnit class every driver's test
-extends, and `AdjustableClock`. Tests of your own code can configure a `memory` store and use
-`builder.monotonicClock(...)`.
-
-</TabItem>
 <TabItem label="Go">
 
 `lockstest.Run(t, harness)` is the contract's suite, one subtest per case (50 racing acquirers,
@@ -223,6 +215,14 @@ lockstest.Run(t, lockstest.Harness{New: func(t *testing.T) lockstest.Env {
 	}
 }})
 ```
+
+</TabItem>
+<TabItem label="Java">
+
+`MemoryLockDriver` takes a clock supplier, so a test can move time without sleeping. The
+`framework-locks` test-jar publishes `LockStoreContract`, an abstract JUnit class every driver's test
+extends, and `AdjustableClock`. Tests of your own code can configure a `memory` store and use
+`builder.monotonicClock(...)`.
 
 </TabItem>
 </LangTabs>

@@ -53,6 +53,32 @@ Register handlers when the application starts; registration closes once start-up
 duplicate or malformed registration is an error at once, which fails start-up.
 
 <LangTabs>
+<TabItem label="Go">
+
+Registration is by function, with an explicit pattern, because a Go type cannot carry its event type. The
+typed handler receives its data decoded into `T`:
+
+```go
+flowcatalyst.OnDispatch(fc.Receivers(), "billing:invoices:invoice:paid",
+	func(ctx context.Context, cx fw.Context, d flowcatalyst.Delivery[InvoicePaid]) (flowcatalyst.DispatchResult, error) {
+		res, err := flowcatalyst.Once(ctx, d.Meta, db, "mark-paid", func(ctx context.Context, tx *database.Tx) (struct{}, error) {
+			return struct{}{}, markPaid(ctx, tx.Conn(), d.Data.OrderID)
+		})
+		...
+		return flowcatalyst.Ack{}, err
+	})
+
+err := fc.Receivers().OnScheduledJob("nightly-export", flowcatalyst.JobOptions{},
+	func(ctx context.Context, cx fw.Context, f *flowcatalyst.Firing) (flowcatalyst.JobResult, error) {
+		return flowcatalyst.Success{}, nil
+	})
+```
+
+Register before `fc.Routes()`: the routes seal the registry, and registering afterwards is an error.
+Data that does not decode into `T` answers `Reject`. `OnDispatchRaw` and `Delivery[jsontext.Value]`
+give the raw JSON.
+
+</TabItem>
 <TabItem label="Java">
 
 `Receivers` is a service the module provides. Register in your module's `boot`:
@@ -84,32 +110,6 @@ public final class BillingModule implements Module {
 against your module does not matter, because handlers are looked up per request.
 
 </TabItem>
-<TabItem label="Go">
-
-Registration is by function, with an explicit pattern, because a Go type cannot carry its event type. The
-typed handler receives its data decoded into `T`:
-
-```go
-flowcatalyst.OnDispatch(fc.Receivers(), "billing:invoices:invoice:paid",
-	func(ctx context.Context, cx fw.Context, d flowcatalyst.Delivery[InvoicePaid]) (flowcatalyst.DispatchResult, error) {
-		res, err := flowcatalyst.Once(ctx, d.Meta, db, "mark-paid", func(ctx context.Context, tx *database.Tx) (struct{}, error) {
-			return struct{}{}, markPaid(ctx, tx.Conn(), d.Data.OrderID)
-		})
-		...
-		return flowcatalyst.Ack{}, err
-	})
-
-err := fc.Receivers().OnScheduledJob("nightly-export", flowcatalyst.JobOptions{},
-	func(ctx context.Context, cx fw.Context, f *flowcatalyst.Firing) (flowcatalyst.JobResult, error) {
-		return flowcatalyst.Success{}, nil
-	})
-```
-
-Register before `fc.Routes()`: the routes seal the registry, and registering afterwards is an error.
-Data that does not decode into `T` answers `Reject`. `OnDispatchRaw` and `Delivery[jsontext.Value]`
-give the raw JSON.
-
-</TabItem>
 </LangTabs>
 
 ### Independent subscribers on named endpoints
@@ -123,17 +123,6 @@ same event type — each with its own platform subscription, dispatch pool, retr
 register them on **named dispatch endpoints** (`POST /fc/dispatch/{endpoint}`):
 
 <LangTabs>
-<TabItem label="Java">
-
-```java
-receivers.onDispatch("billing", "orders:sales:order:placed", (ctx, d) -> ...);
-receivers.onDispatch("audit-notice", "orders:sales:order:placed", (ctx, d) -> ...);
-```
-
-Each named endpoint mounts its own `POST /fc/dispatch/{endpoint}` route (unregistered endpoints
-answer `404` before signature verification).
-
-</TabItem>
 <TabItem label="Go">
 
 ```go
@@ -149,6 +138,17 @@ flowcatalyst.OnDispatchNamed(fc.Receivers(), "audit-notice", "orders:sales:order
 
 Point each platform subscription's `target` URL at `/fc/dispatch/<endpoint>` so failures in one
 subscriber never delay or block another. Endpoint names match `[a-z0-9][a-z0-9._-]{0,63}`.
+
+</TabItem>
+<TabItem label="Java">
+
+```java
+receivers.onDispatch("billing", "orders:sales:order:placed", (ctx, d) -> ...);
+receivers.onDispatch("audit-notice", "orders:sales:order:placed", (ctx, d) -> ...);
+```
+
+Each named endpoint mounts its own `POST /fc/dispatch/{endpoint}` route (unregistered endpoints
+answer `404` before signature verification).
 
 </TabItem>
 </LangTabs>
@@ -213,6 +213,11 @@ The token came straight from the platform's token endpoint, so its signature is 
 A use case can admit receiver runs by the kind of principal:
 
 <LangTabs>
+<TabItem label="Go">
+
+In an `Authorize` method, `usecase.RequireService(cx)` admits only the service principal.
+
+</TabItem>
 <TabItem label="Java">
 
 ```java
@@ -223,11 +228,6 @@ UseCase.named("send-invoice", SendInvoice.class, InvoiceSent.class)
                 ? Optional.empty()
                 : Optional.of(UseCaseError.authorization("NOT_A_SERVICE", "only the service sends invoices")))
 ```
-
-</TabItem>
-<TabItem label="Go">
-
-In an `Authorize` method, `usecase.RequireService(cx)` admits only the service principal.
 
 </TabItem>
 </LangTabs>
@@ -326,18 +326,6 @@ bookkeeping: it runs the work at most once per (handler name, job id), in one tr
 record in table `fw_dispatch_once`.
 
 <LangTabs>
-<TabItem label="Java">
-
-```java
-OnceResult<Integer> first = d.once(db, "send-invoice", tx -> send(tx, "dj_1"));
-OnceResult<Integer> second = d.once(db, "send-invoice", tx -> send(tx, "dj_1"));
-// first is Ran(1), second is AlreadyDone
-```
-
-`work` receives the open `java.sql.Connection` (READ COMMITTED, not auto-commit; it must not commit).
-The handler name is `[A-Za-z0-9._:-]{1,200}`.
-
-</TabItem>
 <TabItem label="Go">
 
 ```go
@@ -348,6 +336,18 @@ res, err := flowcatalyst.Once(ctx, d.Meta, db, "send-invoice", func(ctx context.
 ```
 
 `work` gets the framework's `*database.Tx` and uses `tx.Conn()`.
+
+</TabItem>
+<TabItem label="Java">
+
+```java
+OnceResult<Integer> first = d.once(db, "send-invoice", tx -> send(tx, "dj_1"));
+OnceResult<Integer> second = d.once(db, "send-invoice", tx -> send(tx, "dj_1"));
+// first is Ran(1), second is AlreadyDone
+```
+
+`work` receives the open `java.sql.Connection` (READ COMMITTED, not auto-commit; it must not commit).
+The handler name is `[A-Za-z0-9._:-]{1,200}`.
 
 </TabItem>
 </LangTabs>
@@ -398,17 +398,17 @@ A handler that is safe to overlap with itself (or protects itself, say with the 
 database constraint) can be registered without the lock:
 
 <LangTabs>
-<TabItem label="Java">
-
-```java
-receivers.onScheduledJob(CODE, (ctx, firing) -> JobResult.success(), JobOptions.alwaysConcurrent());
-```
-
-</TabItem>
 <TabItem label="Go">
 
 ```go
 err := fc.Receivers().OnScheduledJob(code, flowcatalyst.JobOptions{AlwaysConcurrent: true}, handler)
+```
+
+</TabItem>
+<TabItem label="Java">
+
+```java
+receivers.onScheduledJob(CODE, (ctx, firing) -> JobResult.success(), JobOptions.alwaysConcurrent());
 ```
 
 </TabItem>
@@ -487,6 +487,29 @@ the body, keyed with the secret, with the timestamp taken from the clock you gav
 the application must be built with an injected clock for the timestamp to be inside the tolerance.
 
 <LangTabs>
+<TabItem label="Go">
+
+Package `fakeplatform` serves the token endpoint (`Start()`) and builds the requests the platform sends,
+signed as it signs (`fakeplatform.Signature`). The helpers return an `*http.Request`; the test sends it.
+
+- `Deliver(ctx, receivers, signing, job)` posts a `Job` to `{receivers}/dispatch`: the envelope,
+  `X-Dispatch-Job-Id`, `X-Event-Type`, and for a job with a client `X-FlowCatalyst-Client: {clientId}:{client}`
+  (the client id defaults to `clt_` plus the client). `JobFromOutbox(payload)` is the job the platform
+  delivers for a `DISPATCH_JOB` outbox row; `JobFromEvent(jobID, payload)` the one it delivers to a
+  subscription for an `EVENT` row.
+- `Fire(ctx, receivers, signing, firing)` posts a `Firing` to `{receivers}/scheduled-jobs`.
+
+```go
+job, err := fakeplatform.JobFromOutbox(payload)
+if err != nil {
+	t.Fatal(err)
+}
+req, err := fakeplatform.Deliver(t.Context(), receivers, signing, job)
+```
+
+(from `flowcatalyst/deliver_test.go`; `signing` is `fakeplatform.Signing{Secret: testSecret, At: testNow}`.)
+
+</TabItem>
 <TabItem label="Java">
 
 `FakePlatform` (the module's test-jar) serves the token endpoint; `ReceiverTesting` signs and sends. The
@@ -517,29 +540,6 @@ The fake resolves a client the way the platform does, with one stand-in: the pla
 `acme` is `clt_acme`, so the client header is `clt_acme:acme`. A job or event without a client code (or with
 `_platform`) gets no client header. `ReceiverTesting.signature`, `timestamp`, `headers` and
 `Delivery.headers` are there when a test sends the request some other way, such as a real socket.
-
-</TabItem>
-<TabItem label="Go">
-
-Package `fakeplatform` serves the token endpoint (`Start()`) and builds the requests the platform sends,
-signed as it signs (`fakeplatform.Signature`). The helpers return an `*http.Request`; the test sends it.
-
-- `Deliver(ctx, receivers, signing, job)` posts a `Job` to `{receivers}/dispatch`: the envelope,
-  `X-Dispatch-Job-Id`, `X-Event-Type`, and for a job with a client `X-FlowCatalyst-Client: {clientId}:{client}`
-  (the client id defaults to `clt_` plus the client). `JobFromOutbox(payload)` is the job the platform
-  delivers for a `DISPATCH_JOB` outbox row; `JobFromEvent(jobID, payload)` the one it delivers to a
-  subscription for an `EVENT` row.
-- `Fire(ctx, receivers, signing, firing)` posts a `Firing` to `{receivers}/scheduled-jobs`.
-
-```go
-job, err := fakeplatform.JobFromOutbox(payload)
-if err != nil {
-	t.Fatal(err)
-}
-req, err := fakeplatform.Deliver(t.Context(), receivers, signing, job)
-```
-
-(from `flowcatalyst/deliver_test.go`; `signing` is `fakeplatform.Signing{Secret: testSecret, At: testNow}`.)
 
 </TabItem>
 </LangTabs>

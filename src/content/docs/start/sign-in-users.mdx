@@ -54,6 +54,23 @@ Roles belong to your application and are declared in code, with the permissions 
 `clerk` role to the definitions you sync (the platform names it `orders:clerk`):
 
 <LangTabs>
+  <TabItem label="Go">
+    ```go
+    set := sync.ForApplication("orders").
+        AddRole(sync.MakeRole("clerk").WithDisplayName("Clerk").
+            WithPermissions("orders:sales:order:view", "orders:sales:order:create"))
+    res := sync.NewSynchronizer(c).Sync(ctx, set, sync.DefaultOptions())
+    ```
+  </TabItem>
+  <TabItem label="Java">
+    ```java
+    var set = Definitions.DefinitionSet.define("orders")
+            .withRoles(List.of(Definitions.Role.of("clerk").withPermissions(List.of(
+                    Definitions.Permission.of("sales", "order", "view"),
+                    Definitions.Permission.of("sales", "order", "create")))));
+    client.definitions().sync(set);
+    ```
+  </TabItem>
   <TabItem label="TypeScript">
     ```ts
     const definitions = sync
@@ -73,23 +90,6 @@ Roles belong to your application and are declared in code, with the permissions 
     final class ClerkRole {}
     ```
     Then `php artisan flowcatalyst:scan && php artisan flowcatalyst:sync`.
-  </TabItem>
-  <TabItem label="Go">
-    ```go
-    set := sync.ForApplication("orders").
-        AddRole(sync.MakeRole("clerk").WithDisplayName("Clerk").
-            WithPermissions("orders:sales:order:view", "orders:sales:order:create"))
-    res := sync.NewSynchronizer(c).Sync(ctx, set, sync.DefaultOptions())
-    ```
-  </TabItem>
-  <TabItem label="Java">
-    ```java
-    var set = Definitions.DefinitionSet.define("orders")
-            .withRoles(List.of(Definitions.Role.of("clerk").withPermissions(List.of(
-                    Definitions.Permission.of("sales", "order", "view"),
-                    Definitions.Permission.of("sales", "order", "create")))));
-    client.definitions().sync(set);
-    ```
   </TabItem>
 </LangTabs>
 
@@ -135,6 +135,47 @@ their profile; your application would see an empty role list. The bootstrap admi
 ## 4. Wire the login
 
 <LangTabs>
+  <TabItem label="Go">
+    In Go, use the [application framework](/framework/)'s `auth` module (`go/v0.2.1`): it is the
+    relying party, keeps the session, and gives every route a context with the principal, client and
+    permissions.
+    ```go
+    web := httpfw.Declare(app)
+    authd := auth.Declare(app, web)
+    // in the build function:
+    mod, err := authd.Build(ctx, b,
+        auth.SessionStore(auth.MemoryStoreFactory()), // database or Redis stores for real use
+        auth.Application(fw.MustApplicationCode("orders")),
+        auth.Permissions(auth.ScopesMapper().And(auth.ByRole(map[string][]string{
+            "orders:clerk": {"orders:sales:order:view", "orders:sales:order:create"},
+        }))))
+    srv, err := httpfw.NewServer(b, web, []*httpfw.Routes{mod.Routes(), mine}, httpfw.WithResolver(mod.Resolver()))
+    ```
+    Configuration: `AUTH_ISSUER=http://localhost:8080`, `AUTH_CLIENT_ID`, `AUTH_CLIENT_SECRET`
+    (confidential clients only) and `AUTH_PUBLIC_BASE_URL=http://localhost:3000`, with `APP_ENV=local`
+    to allow plain `http`. The module serves `/auth/login`, `/auth/callback`, `/auth/session` and
+    `/auth/logout`.
+  </TabItem>
+  <TabItem label="Java">
+    In Java, use the [application framework](/framework/)'s `AuthModule` (`framework-auth`, v0.1.7):
+    ```java
+    App.builder()
+        .module(new JettyHttpModule())
+        .module(new DatabaseModule())
+        .module(new AuthDatabaseModule())     // sessions in fw_session
+        .module(AuthModule.builder()
+            .application(new ApplicationCode("orders"))
+            .permissions(PermissionMapper.scopes().and(PermissionMapper.byRole(Map.of(
+                "orders:clerk", Set.of("orders:sales:order:view", "orders:sales:order:create")))))
+            .build())
+        .module(new OrdersModule())
+        .start();
+    ```
+    Configuration: `AUTH_ISSUER=http://localhost:8080`, `AUTH_CLIENT_ID`, `AUTH_CLIENT_SECRET`
+    (confidential clients only) and `AUTH_PUBLIC_BASE_URL=http://localhost:3000`, with `APP_ENV=local`
+    to allow plain `http`. Routes declared with `RouteOptions.requiresContext()` now require a
+    signed-in user or a valid bearer token.
+  </TabItem>
   <TabItem label="TypeScript">
     The Fastify plugin runs the whole flow: `/auth/login`, `/auth/callback`, `/auth/logout`, an
     encrypted session cookie, and Bearer-token checks for API callers.
@@ -197,47 +238,6 @@ their profile; your application would see an empty role list. The bootstrap admi
     permissions into Spatie's tables, so `can()`, `@can` and policies work against a real record.
     `offline_access` adds a refresh token, which `POST /flowcatalyst/refresh` uses to pick up role
     changes.
-  </TabItem>
-  <TabItem label="Go">
-    In Go, use the [application framework](/framework/)'s `auth` module (`go/v0.2.1`): it is the
-    relying party, keeps the session, and gives every route a context with the principal, client and
-    permissions.
-    ```go
-    web := httpfw.Declare(app)
-    authd := auth.Declare(app, web)
-    // in the build function:
-    mod, err := authd.Build(ctx, b,
-        auth.SessionStore(auth.MemoryStoreFactory()), // database or Redis stores for real use
-        auth.Application(fw.MustApplicationCode("orders")),
-        auth.Permissions(auth.ScopesMapper().And(auth.ByRole(map[string][]string{
-            "orders:clerk": {"orders:sales:order:view", "orders:sales:order:create"},
-        }))))
-    srv, err := httpfw.NewServer(b, web, []*httpfw.Routes{mod.Routes(), mine}, httpfw.WithResolver(mod.Resolver()))
-    ```
-    Configuration: `AUTH_ISSUER=http://localhost:8080`, `AUTH_CLIENT_ID`, `AUTH_CLIENT_SECRET`
-    (confidential clients only) and `AUTH_PUBLIC_BASE_URL=http://localhost:3000`, with `APP_ENV=local`
-    to allow plain `http`. The module serves `/auth/login`, `/auth/callback`, `/auth/session` and
-    `/auth/logout`.
-  </TabItem>
-  <TabItem label="Java">
-    In Java, use the [application framework](/framework/)'s `AuthModule` (`framework-auth`, v0.1.7):
-    ```java
-    App.builder()
-        .module(new JettyHttpModule())
-        .module(new DatabaseModule())
-        .module(new AuthDatabaseModule())     // sessions in fw_session
-        .module(AuthModule.builder()
-            .application(new ApplicationCode("orders"))
-            .permissions(PermissionMapper.scopes().and(PermissionMapper.byRole(Map.of(
-                "orders:clerk", Set.of("orders:sales:order:view", "orders:sales:order:create")))))
-            .build())
-        .module(new OrdersModule())
-        .start();
-    ```
-    Configuration: `AUTH_ISSUER=http://localhost:8080`, `AUTH_CLIENT_ID`, `AUTH_CLIENT_SECRET`
-    (confidential clients only) and `AUTH_PUBLIC_BASE_URL=http://localhost:3000`, with `APP_ENV=local`
-    to allow plain `http`. Routes declared with `RouteOptions.requiresContext()` now require a
-    signed-in user or a valid bearer token.
   </TabItem>
 </LangTabs>
 

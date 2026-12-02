@@ -26,27 +26,6 @@ A loop is a named task the framework runs on a schedule, with health, metrics, g
 optional lock so that only one replica does each run.
 
 <LangTabs>
-<TabItem label="Java">
-
-Register a loop in `boot` (or later) through `app.get(Background.class)`:
-
-```java
-app.get(Background.class)
-    .loop(
-        "flaky",
-        LoopOptions.every(FAST).downAfterFailures(3),
-        tick -> {
-          if (fail.get()) {
-            throw new IllegalStateException("secret detail: password=hunter2");
-          }
-        });
-```
-
-The task gets a `LoopTick`: `loop()`, `run()` (1, 2, ...), `fencingToken()` (present when a lock gate
-admitted the run) and `stopping()`, which turns true when shutdown begins; a long run should check it
-and return.
-
-</TabItem>
 <TabItem label="Go">
 
 Register a loop on the `Boot` with `b.Loop(name, background.Options, func)`:
@@ -71,6 +50,27 @@ gate admitted the run). A long task checks the context and returns. The options 
 | `Critical` | makes the `background:<name>` health check critical |
 | `DownAfter` | consecutive failed runs that make the check down: 1 to 1000, zero means 3 |
 | `StuckAfter` | makes the check down while one run lasts longer than this |
+
+</TabItem>
+<TabItem label="Java">
+
+Register a loop in `boot` (or later) through `app.get(Background.class)`:
+
+```java
+app.get(Background.class)
+    .loop(
+        "flaky",
+        LoopOptions.every(FAST).downAfterFailures(3),
+        tick -> {
+          if (fail.get()) {
+            throw new IllegalStateException("secret detail: password=hunter2");
+          }
+        });
+```
+
+The task gets a `LoopTick`: `loop()`, `run()` (1, 2, ...), `fencingToken()` (present when a lock gate
+admitted the run) and `stopping()`, which turns true when shutdown begins; a long run should check it
+and return.
 
 </TabItem>
 </LangTabs>
@@ -106,6 +106,17 @@ With several replicas, each runs every loop. To have only one do each run, gate 
 (see [Locks](/framework/core/locks/)).
 
 <LangTabs>
+<TabItem label="Go">
+
+```go
+gate, err := locks.ServiceGate(all, "sweeper", 5*time.Second)
+```
+
+`locks.ServiceGate(all, name, lease)` gates on the default lock store with the service key `name`;
+`locks.NewGate(lock, key, lease)` takes any lock and key. A gate implements `background.Gate` and
+decides each run: `Ran`, `Skipped` or `Lost`.
+
+</TabItem>
 <TabItem label="Java">
 
 ```java
@@ -121,17 +132,6 @@ bg.loop(
 
 `LockGate.of(store, key, lease)` takes any store and key. A gate is a `LoopGate`: `enter(loop, work)`
 returns `Ran`, `Skipped(reason)` or `Lost`.
-
-</TabItem>
-<TabItem label="Go">
-
-```go
-gate, err := locks.ServiceGate(all, "sweeper", 5*time.Second)
-```
-
-`locks.ServiceGate(all, name, lease)` gates on the default lock store with the service key `name`;
-`locks.NewGate(lock, key, lease)` takes any lock and key. A gate implements `background.Gate` and
-decides each run: `Ran`, `Skipped` or `Lost`.
 
 </TabItem>
 </LangTabs>
@@ -151,6 +151,25 @@ An instrument is a **family** with fixed label names; you ask for the series for
 and record on it, and may keep the series for hot paths. A family without labels records directly.
 
 <LangTabs>
+<TabItem label="Go">
+
+`b.Metrics()` is the application's `*metrics.Registry` (never global):
+
+```go
+orders, err := reg.Counter("app_orders_total", "Orders placed.", "kind")
+orders.With("web").Inc()
+
+jobs, err := reg.TimerWithBuckets("app_job_seconds", "Job time.", []float64{0.1, 1.0}, "job")
+jobs.With("export").Record(50 * time.Millisecond)
+
+err = reg.GaugeFunc("app_pool_size", "Pool size.", func() float64 { return float64(depth.Load()) })
+```
+
+The instruments are `Counter` (`Inc`, `Add`), `Gauge` (`Set`, `Add`), `GaugeFunc` (read when exported)
+and `Timer` (`Record`); each family has `With(values...)` for a series. Go has no `removeSeries`
+equivalent.
+
+</TabItem>
 <TabItem label="Java">
 
 ```java
@@ -170,25 +189,6 @@ A label value that will never be recorded again (a closed client, a finished ten
 `counter.removeSeries("label", "value")` (also on `Timer`), which returns how many series it removed
 and frees their share of `app.metrics.max-series`. A series handle kept from before is detached: ask
 `labels(...)` again to start a new series.
-
-</TabItem>
-<TabItem label="Go">
-
-`b.Metrics()` is the application's `*metrics.Registry` (never global):
-
-```go
-orders, err := reg.Counter("app_orders_total", "Orders placed.", "kind")
-orders.With("web").Inc()
-
-jobs, err := reg.TimerWithBuckets("app_job_seconds", "Job time.", []float64{0.1, 1.0}, "job")
-jobs.With("export").Record(50 * time.Millisecond)
-
-err = reg.GaugeFunc("app_pool_size", "Pool size.", func() float64 { return float64(depth.Load()) })
-```
-
-The instruments are `Counter` (`Inc`, `Add`), `Gauge` (`Set`, `Add`), `GaugeFunc` (read when exported)
-and `Timer` (`Record`); each family has `With(values...)` for a series. Go has no `removeSeries`
-equivalent.
 
 </TabItem>
 </LangTabs>
@@ -270,6 +270,13 @@ Without the HTTP module, serve it yourself: `MetricsEndpoint.handler(metrics, to
 ## Testing
 
 <LangTabs>
+<TabItem label="Go">
+
+`metrics.NewRegistry(metrics.WithMaxSeries(n))` is a plain registry for a unit test; read it with
+`Snapshot()`. For loops, build the loops with `background.NewLoops(logger, registry, clock)`, or start a
+real application and wait for a condition.
+
+</TabItem>
 <TabItem label="Java">
 
 `Metrics.memory(maxSeries, clock)` is a plain registry you can create in a unit test and read with
@@ -277,13 +284,6 @@ Without the HTTP module, serve it yourself: `MetricsEndpoint.handler(metrics, to
 replace the registry in an application test use `AppBuilder.override(Metrics.class, ...)` (see
 [Testing](/framework/testing/testing/)). For loops, start a real `App` and wait for a condition (the
 loop runs on real time).
-
-</TabItem>
-<TabItem label="Go">
-
-`metrics.NewRegistry(metrics.WithMaxSeries(n))` is a plain registry for a unit test; read it with
-`Snapshot()`. For loops, build the loops with `background.NewLoops(logger, registry, clock)`, or start a
-real application and wait for a condition.
 
 </TabItem>
 </LangTabs>

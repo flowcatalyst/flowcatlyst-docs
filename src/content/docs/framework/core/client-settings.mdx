@@ -36,6 +36,19 @@ safe to show a person, or nothing when the value is fine; the default must satis
 with the same key would share a value, so keep each key in one place.
 
 <LangTabs>
+<TabItem label="Go">
+
+```go
+var SLA = clientsettings.MustSetting("tickets.sla", Sla{2880, 1440, 480, 60})
+```
+
+`NewSetting(key, default)` (or `MustSetting` for a package-level value) takes the key and a default;
+the type is anything `encoding/json/v2` reads and writes (a struct, an enum type with its own
+`UnmarshalJSON`, a string, a number, a slice). `WithRule(func(T) string)` adds a rule: `""` is
+acceptable, anything else is a message. It runs on every `With`, can be called alone
+(`Setting.Check`, in a use case's `Validate`), and a default that breaks its own rule is refused.
+
+</TabItem>
 <TabItem label="Java">
 
 From the tickets example (`TicketSettings`); the value is any type Jackson reads and writes:
@@ -50,19 +63,6 @@ public static final ClientSetting<SlaMinutes> SLA =
 The rule returns `Optional<String>`.
 
 </TabItem>
-<TabItem label="Go">
-
-```go
-var SLA = clientsettings.MustSetting("tickets.sla", Sla{2880, 1440, 480, 60})
-```
-
-`NewSetting(key, default)` (or `MustSetting` for a package-level value) takes the key and a default;
-the type is anything `encoding/json/v2` reads and writes (a struct, an enum type with its own
-`UnmarshalJSON`, a string, a number, a slice). `WithRule(func(T) string)` adds a rule: `""` is
-acceptable, anything else is a message. It runs on every `With`, can be called alone
-(`Setting.Check`, in a use case's `Validate`), and a default that breaks its own rule is refused.
-
-</TabItem>
 </LangTabs>
 
 ## Wire it
@@ -70,6 +70,16 @@ acceptable, anything else is a message. It runs on every `With`, can be called a
 List the module after the database module. It adds the migration and provides the repository and store.
 
 <LangTabs>
+<TabItem label="Go">
+
+```go
+clientsettings.Declare(app) // after the database module, before Start
+```
+
+`Declare` adds the migration set (module id `client-settings`) to the default database instance. Make
+the store with `clientsettings.NewStore(db)`.
+
+</TabItem>
 <TabItem label="Java">
 
 Add the `framework-client-settings` artifact (it is in the BOM), then:
@@ -84,32 +94,11 @@ Add the `framework-client-settings` artifact (it is in the BOM), then:
 `ClientSettingsModule` provides `ClientSettingsRepository` and `ClientSettingsStore`.
 
 </TabItem>
-<TabItem label="Go">
-
-```go
-clientsettings.Declare(app) // after the database module, before Start
-```
-
-`Declare` adds the migration set (module id `client-settings`) to the default database instance. Make
-the store with `clientsettings.NewStore(db)`.
-
-</TabItem>
 </LangTabs>
 
 ## Read
 
 <LangTabs>
-<TabItem label="Java">
-
-```java
-SlaMinutes sla = store.get(context.client(), TicketSettings.SLA);        // the client's, or the default
-int minutes = settings.forClient(database, client).get(TicketSettings.SLA).minutesFor(priority);
-```
-
-A stored value that no longer decodes as the setting's type is an `IllegalStateException` naming the
-key and the client.
-
-</TabItem>
 <TabItem label="Go">
 
 ```go
@@ -119,6 +108,17 @@ sla, err := clientsettings.Read(ctx, store, client, SLA)    // the default when 
 
 A stored value that does not decode as the type is an error wrapping `clientsettings.ErrDecode` that
 names the key and the client. A stored JSON `null` reads as the default.
+
+</TabItem>
+<TabItem label="Java">
+
+```java
+SlaMinutes sla = store.get(context.client(), TicketSettings.SLA);        // the client's, or the default
+int minutes = settings.forClient(database, client).get(TicketSettings.SLA).minutesFor(priority);
+```
+
+A stored value that no longer decodes as the setting's type is an `IllegalStateException` naming the
+key and the client.
 
 </TabItem>
 </LangTabs>
@@ -135,6 +135,22 @@ which setting, what event it raises and what the form looks like are yours. The 
 client's row, or an empty aggregate at version 0 that the plan inserts.
 
 <LangTabs>
+<TabItem label="Go">
+
+```go
+cur, err := repo.ForClient(ctx, db, cx.Client())                    // the stored row, or an empty version-0 aggregate
+changed, err := clientsettings.With(cur.Settings(), SLA, newSLA)    // runs the rule; or clientsettings.Without(...)
+plan := usecase.NewPlan(event, repo.Step(cx, cur, changed))         // insert at version 1, else version-checked update
+```
+
+`With` returns an error `client setting <key>: <message>` when the rule refuses. `Without` removes the
+client's value. The functions are generic (`Read`, `Get`, `With`, `Without`, `IsSet`) because Go
+methods cannot have type parameters; `Current` carries the version that Java keeps on the aggregate.
+`Repository` is a `usecase.Repository[Settings, string]` (id = the client's code; a find of another
+client's id is a miss). A `Settings` of another client than the Context's is refused by the runner as
+`CROSS_CLIENT_WRITE`.
+
+</TabItem>
 <TabItem label="Java">
 
 From `TicketUseCases`:
@@ -151,22 +167,6 @@ From `TicketUseCases`:
 `with(setting, value)` runs the rule and throws `IllegalArgumentException` if it fails; check first
 (`setting.check(value)`, or your own `validate`) so that a person gets a `VALIDATION` error.
 `without(setting)` removes the client's value and the default applies again.
-
-</TabItem>
-<TabItem label="Go">
-
-```go
-cur, err := repo.ForClient(ctx, db, cx.Client())                    // the stored row, or an empty version-0 aggregate
-changed, err := clientsettings.With(cur.Settings(), SLA, newSLA)    // runs the rule; or clientsettings.Without(...)
-plan := usecase.NewPlan(event, repo.Step(cx, cur, changed))         // insert at version 1, else version-checked update
-```
-
-`With` returns an error `client setting <key>: <message>` when the rule refuses. `Without` removes the
-client's value. The functions are generic (`Read`, `Get`, `With`, `Without`, `IsSet`) because Go
-methods cannot have type parameters; `Current` carries the version that Java keeps on the aggregate.
-`Repository` is a `usecase.Repository[Settings, string]` (id = the client's code; a find of another
-client's id is a miss). A `Settings` of another client than the Context's is refused by the runner as
-`CROSS_CLIENT_WRITE`.
 
 </TabItem>
 </LangTabs>

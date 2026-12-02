@@ -57,20 +57,6 @@ The transition table is a single method, so an illegal move is one `Optional.emp
 (Go) away from a business-rule rejection:
 
 <LangTabs>
-<TabItem label="Java">
-
-```java
-public Optional<TicketStatus> after(TicketAction action) {
-  return switch (action) {
-    case START -> this == OPEN ? Optional.of(IN_PROGRESS) : Optional.empty();
-    case RESOLVE -> this == IN_PROGRESS ? Optional.of(RESOLVED) : Optional.empty();
-    case REOPEN -> this == RESOLVED ? Optional.of(OPEN) : Optional.empty();
-    case CLOSE -> this == RESOLVED ? Optional.of(CLOSED) : Optional.empty();
-  };
-}
-```
-
-</TabItem>
 <TabItem label="Go">
 
 ```go
@@ -84,6 +70,20 @@ func (s Status) After(a Action) (Status, bool) {
 		return Open, s == Resolved
 	// ...
 	}
+}
+```
+
+</TabItem>
+<TabItem label="Java">
+
+```java
+public Optional<TicketStatus> after(TicketAction action) {
+  return switch (action) {
+    case START -> this == OPEN ? Optional.of(IN_PROGRESS) : Optional.empty();
+    case RESOLVE -> this == IN_PROGRESS ? Optional.of(RESOLVED) : Optional.empty();
+    case REOPEN -> this == RESOLVED ? Optional.of(OPEN) : Optional.empty();
+    case CLOSE -> this == RESOLVED ? Optional.of(CLOSED) : Optional.empty();
+  };
 }
 ```
 
@@ -102,6 +102,17 @@ The HTTP operation, the dispatch handler and the scheduled job all run a use cas
 permission is checked **inside the use case**, and a receiver is held to the same rules as a person:
 
 <LangTabs>
+<TabItem label="Go">
+
+```go
+func (assignTicket) Authorize(_ context.Context, cx fw.Context, _ usecase.Valid[AssignTicketCmd]) (usecase.Grant, error) {
+	return requires(cx, Work)
+}
+```
+
+and the sweep's use case admits only the service principal with `usecase.RequireService(cx)`.
+
+</TabItem>
 <TabItem label="Java">
 
 ```java
@@ -126,17 +137,6 @@ private static final Check<Object> SERVICE_ONLY =
 `.authorize(requires(Permissions.WORK))` on `assign-ticket`; `.authorize(SERVICE_ONLY)` on `flag-sla-breach`.
 
 </TabItem>
-<TabItem label="Go">
-
-```go
-func (assignTicket) Authorize(_ context.Context, cx fw.Context, _ usecase.Valid[AssignTicketCmd]) (usecase.Grant, error) {
-	return requires(cx, Work)
-}
-```
-
-and the sweep's use case admits only the service principal with `usecase.RequireService(cx)`.
-
-</TabItem>
 </LangTabs>
 
 ### A rule that needs the record
@@ -145,6 +145,18 @@ and the sweep's use case admits only the service principal with `usecase.Require
 case has an extra phase, after the load and before the execute:
 
 <LangTabs>
+<TabItem label="Go">
+
+```go
+func (addComment) AuthorizeLoaded(_ context.Context, cx fw.Context, _ usecase.Authorized[AddCommentCmd], loaded usecase.Loaded[domain.Ticket]) error {
+	if cx.HasPermission(Work) || actor(cx) == loaded.Get().RequesterID {
+		return nil
+	}
+	return usecase.Authorization(NotYourTicket, "You may comment only on tickets you opened.")
+}
+```
+
+</TabItem>
 <TabItem label="Java">
 
 ```java
@@ -159,18 +171,6 @@ UseCase.named("add-comment", AddComment.class, TicketCommented.class)
                 ? Optional.empty()
                 : Optional.of(UseCaseError.authorization("NOT_YOUR_TICKET", "You may comment only on tickets you opened.")))
     .execute((context, command, ticket) -> { /* ... */ });
-```
-
-</TabItem>
-<TabItem label="Go">
-
-```go
-func (addComment) AuthorizeLoaded(_ context.Context, cx fw.Context, _ usecase.Authorized[AddCommentCmd], loaded usecase.Loaded[domain.Ticket]) error {
-	if cx.HasPermission(Work) || actor(cx) == loaded.Get().RequesterID {
-		return nil
-	}
-	return usecase.Authorization(NotYourTicket, "You may comment only on tickets you opened.")
-}
 ```
 
 </TabItem>
@@ -189,21 +189,6 @@ table, repository and aggregate written by hand; it is one **client setting** de
 default and a validation rule, and the framework stores it:
 
 <LangTabs>
-<TabItem label="Java">
-
-```java
-public record SlaMinutes(int low, int normal, int high, int urgent) { /* minutesFor(priority) */ }
-
-public static final SlaMinutes DEFAULT_SLA = new SlaMinutes(2880, 1440, 480, 60);
-
-public static final ClientSetting<SlaMinutes> SLA =
-    ClientSetting.of("tickets.sla", SlaMinutes.class, DEFAULT_SLA).rule(m -> problem(m).map(Problem::message));
-```
-
-`open-ticket` reads it once, in `execute`:
-`settings.forClient(database, context.client()).get(TicketSettings.SLA).minutesFor(command.priority())`.
-
-</TabItem>
 <TabItem label="Go">
 
 ```go
@@ -218,6 +203,21 @@ s, err := clientsettings.NewSetting("tickets.sla", DefaultSLA)
 
 `open-ticket` reads it once, in `Execute`: `u.Settings.ForClient(ctx, db, cx.Client())` then
 `clientsettings.Get(current.Settings(), SLA)`.
+
+</TabItem>
+<TabItem label="Java">
+
+```java
+public record SlaMinutes(int low, int normal, int high, int urgent) { /* minutesFor(priority) */ }
+
+public static final SlaMinutes DEFAULT_SLA = new SlaMinutes(2880, 1440, 480, 60);
+
+public static final ClientSetting<SlaMinutes> SLA =
+    ClientSetting.of("tickets.sla", SlaMinutes.class, DEFAULT_SLA).rule(m -> problem(m).map(Problem::message));
+```
+
+`open-ticket` reads it once, in `execute`:
+`settings.forClient(database, context.client()).get(TicketSettings.SLA).minutesFor(command.priority())`.
 
 </TabItem>
 </LangTabs>
@@ -240,6 +240,20 @@ Event types, a connection, a subscription to the assignment event, the roles and
 declared next to the code, then pushed with `sync`:
 
 <LangTabs>
+<TabItem label="Go">
+
+```go
+defs := d.Definitions(ModuleID).
+	EventTypeOf(Assigned, "Ticket assigned", "A ticket was given to an agent.").
+	// ... the other event types
+	Connection("main", "Tickets").
+	Subscription(flowcatalyst.NewSubscription("notify-assignee", "Notify the assignee", "/fc/dispatch", Assigned.String()).
+		ViaConnection("main").
+		WithDescription("Tells the agent a ticket was given to them.")).
+	ScheduledJob(flowcatalyst.NewScheduledJob("sla-sweep", "SLA sweep", "0 * * * * *").Tracking(true))
+```
+
+</TabItem>
 <TabItem label="Java">
 
 ```java
@@ -254,20 +268,6 @@ Definitions.in(app)
             .withDescription("Tells the agent a ticket was given to them."))
     // Every minute, seconds first (six fields). The platform reports each firing's completion.
     .scheduledJob(Definition.ScheduledJob.of("sla-sweep", "SLA sweep", "0 * * * * *").tracking(true));
-```
-
-</TabItem>
-<TabItem label="Go">
-
-```go
-defs := d.Definitions(ModuleID).
-	EventTypeOf(Assigned, "Ticket assigned", "A ticket was given to an agent.").
-	// ... the other event types
-	Connection("main", "Tickets").
-	Subscription(flowcatalyst.NewSubscription("notify-assignee", "Notify the assignee", "/fc/dispatch", Assigned.String()).
-		ViaConnection("main").
-		WithDescription("Tells the agent a ticket was given to them.")).
-	ScheduledJob(flowcatalyst.NewScheduledJob("sla-sweep", "SLA sweep", "0 * * * * *").Tracking(true))
 ```
 
 </TabItem>
@@ -289,6 +289,24 @@ never from the event's data, and answers the platform by what happened:
 | The service is unavailable (429, 5xx, no answer) | throw or return an error: a transient failure the platform retries |
 
 <LangTabs>
+<TabItem label="Go">
+
+```go
+found, err := n.Secrets.Resolve(ctx, cx.Client(), notifyKey)
+// ...
+key, ok := found.(secrets.Found)
+if !ok {
+	return flowcatalyst.Reject{Reason: "this client has no notification key"}, nil
+}
+notifier, err := n.Clients.For(NotifierClient, cx)
+response, err := notifier.Post("/notifications").
+	Header("Authorization", "Bearer "+key.Secret.Reveal()).
+	IdempotencyKey(d.Meta.JobID).
+	JSON(notification{To: data.AssigneeID, TicketID: data.TicketID, Subject: data.Subject, AssignedBy: data.AssignedBy}).
+	Send(ctx)
+```
+
+</TabItem>
 <TabItem label="Java">
 
 ```java
@@ -313,24 +331,6 @@ throw new IllegalStateException("the notification service answered " + response.
 ```
 
 </TabItem>
-<TabItem label="Go">
-
-```go
-found, err := n.Secrets.Resolve(ctx, cx.Client(), notifyKey)
-// ...
-key, ok := found.(secrets.Found)
-if !ok {
-	return flowcatalyst.Reject{Reason: "this client has no notification key"}, nil
-}
-notifier, err := n.Clients.For(NotifierClient, cx)
-response, err := notifier.Post("/notifications").
-	Header("Authorization", "Bearer "+key.Secret.Reveal()).
-	IdempotencyKey(d.Meta.JobID).
-	JSON(notification{To: data.AssigneeID, TicketID: data.TicketID, Subject: data.Subject, AssignedBy: data.AssignedBy}).
-	Send(ctx)
-```
-
-</TabItem>
 </LangTabs>
 
 The request carries the job id as its **idempotency key**, because a delivery can arrive twice and
@@ -348,14 +348,6 @@ works **one client at a time**, with that client's own context, so every other q
 use case authorizes the service principal as it does anywhere:
 
 <LangTabs>
-<TabItem label="Java">
-
-```java
-List<ClientId> clients = TicketQueries.overdueClients(database, clock.instant());
-PerClient.each(ctx, clients, this::sweepClient); // sweepClient(Context forClient) flags that client's tickets
-```
-
-</TabItem>
 <TabItem label="Go">
 
 ```go
@@ -363,6 +355,14 @@ clients, err := OverdueClients(ctx, s.DB, s.Clock.Now())
 for _, r := range fw.EachClient(ctx, s.Log, cx, clients, s.sweepClient) {
 	// r.Failed() when that client's sweep failed (EachClient logged why); r.Value otherwise
 }
+```
+
+</TabItem>
+<TabItem label="Java">
+
+```java
+List<ClientId> clients = TicketQueries.overdueClients(database, clock.instant());
+PerClient.each(ctx, clients, this::sweepClient); // sweepClient(Context forClient) flags that client's tickets
 ```
 
 </TabItem>
@@ -381,16 +381,6 @@ service lock so that one replica at a time does the work; every replica still ex
 run found:
 
 <LangTabs>
-<TabItem label="Java">
-
-```java
-app.get(Background.class)
-    .loop("ticket-gauges",
-          LoopOptions.every(gaugeInterval).gatedBy(LockGate.service(app.get(Locks.class), "ticket-gauges", Duration.ofMinutes(1))),
-          tick -> { long[] totals = TicketQueries.totals(db); active.set(totals[0]); overdue.set(totals[1]); });
-```
-
-</TabItem>
 <TabItem label="Go">
 
 ```go
@@ -400,6 +390,16 @@ b.Loop("ticket-gauges", background.Options{Interval: interval, Gate: gate}, func
 	// ... store into the gauges
 	return nil
 })
+```
+
+</TabItem>
+<TabItem label="Java">
+
+```java
+app.get(Background.class)
+    .loop("ticket-gauges",
+          LoopOptions.every(gaugeInterval).gatedBy(LockGate.service(app.get(Locks.class), "ticket-gauges", Duration.ofMinutes(1))),
+          tick -> { long[] totals = TicketQueries.totals(db); active.set(totals[0]); overdue.set(totals[1]); });
 ```
 
 </TabItem>
@@ -414,6 +414,24 @@ OpenAPI document ([Rate limiting](/framework/web/rate-limiting/)).
 ## Putting it together
 
 <LangTabs>
+<TabItem label="Go">
+
+Every module has a *declare* step before configuration is read, in the same order as the Java module list,
+and one build function that connects and wires:
+
+```go
+d := ticketsweb.Declare(app)    // every module's Declare
+app.Launch(ctx, args, ticketsweb.BuildWeb(d, ticketsweb.Deps{}))
+// BuildWeb: database + migrations, runner, use cases, locks, secrets, HTTP clients,
+// flowcatalyst.Build, RegisterReceivers (before Routes seals the registry), the gauge loop,
+// auth, routes, SPA, server
+```
+
+The command line is `tickets-trial` (serve), `tickets-trial sync [--dry-run]`, `tickets-trial openapi
+--out web/openapi.json` and `tickets-trial e2e` for the browser launcher. The Go service's OpenAPI document
+equals the Java service's byte for byte.
+
+</TabItem>
 <TabItem label="Java">
 
 The write path without a server is the same four modules as the orders example plus the tickets module.
@@ -448,24 +466,6 @@ return TicketsCore.builder()
 
 `java -jar ... openapi --out web/openapi.json` writes the OpenAPI document without a database, and a test
 fails when the committed one is stale.
-
-</TabItem>
-<TabItem label="Go">
-
-Every module has a *declare* step before configuration is read, in the same order as the Java module list,
-and one build function that connects and wires:
-
-```go
-d := ticketsweb.Declare(app)    // every module's Declare
-app.Launch(ctx, args, ticketsweb.BuildWeb(d, ticketsweb.Deps{}))
-// BuildWeb: database + migrations, runner, use cases, locks, secrets, HTTP clients,
-// flowcatalyst.Build, RegisterReceivers (before Routes seals the registry), the gauge loop,
-// auth, routes, SPA, server
-```
-
-The command line is `tickets-trial` (serve), `tickets-trial sync [--dry-run]`, `tickets-trial openapi
---out web/openapi.json` and `tickets-trial e2e` for the browser launcher. The Go service's OpenAPI document
-equals the Java service's byte for byte.
 
 </TabItem>
 </LangTabs>

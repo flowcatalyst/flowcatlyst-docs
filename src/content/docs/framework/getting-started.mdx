@@ -38,6 +38,36 @@ than skip when it is missing.
 ## Depend on the framework
 
 <LangTabs>
+<TabItem label="Go">
+
+The Go framework is a set of Go modules in the `go/` directory of the framework repository, so
+versions are tags with the directory as prefix, resolved by the Go module proxy:
+
+| Module | Tag | Released | What it is |
+|---|---|---|---|
+| `github.com/flowcatalyst/framework/go` | `go/vX.Y.Z` | **v0.4.4** | the core: `fw`, `config`, `database`, `usecase`, `httpfw`, `locks`, `push`, `auth`, `admin`, and the rest |
+| `github.com/flowcatalyst/framework/go/ui` | `go/ui/vX.Y.Z` | **v0.6.0** | the optional server-rendered UI (templ, Datastar, i18n) |
+| `github.com/flowcatalyst/framework/go/flowcatalyst` | `go/flowcatalyst/vX.Y.Z` | **v0.3.5** | the platform integration (client, definition sync, receivers). It is the only module that imports the platform SDK (`github.com/flowcatalyst/go-sdk`) |
+
+```
+go get github.com/flowcatalyst/framework/go@v0.4.4
+```
+
+There is no BOM, build tag or feature flag. A driver is a package (for example `locks/redislock`,
+`locks/dblock`) that is compiled only when you import it; the module graph may list a dependency
+a binary never builds. The core module imports the standard library, `golang.org/x/sync`, pgx v5,
+go-redis v9 and a YAML library, plus the AWS SDK for the S3 object store.
+
+**Using the platform integration in Go.** `go/flowcatalyst` is released with its own tags
+(`go/flowcatalyst/vX.Y.Z`) and requires the core module by version, so a Go service outside the repository can
+`go get github.com/flowcatalyst/framework/go/flowcatalyst@v0.3.5`. See [Framework status](/framework/status/).
+
+Go tests need no Docker. In a test package, `fwtest.Main(m, ...)` in `TestMain` starts one embedded
+PostgreSQL 18 per test binary; `fwtest.NewDatabase(t)` returns a database cloned from a template
+and dropped when the test ends. `FW_TEST_DATABASE_URL` points the tests at an existing server
+instead (a role that may `CREATE DATABASE`). The PostgreSQL binaries are unpacked once per machine, not on every start. See [Testing](/framework/testing/testing/).
+
+</TabItem>
 <TabItem label="Java">
 
 The Java framework is published to **GitHub Packages** (`https://maven.pkg.github.com/flowcatalyst/framework`)
@@ -177,36 +207,6 @@ of `framework-database`, `-redis`, `-locks` and `-flowcatalyst`, and managed by 
 [Testing](/framework/testing/testing/).
 
 </TabItem>
-<TabItem label="Go">
-
-The Go framework is a set of Go modules in the `go/` directory of the framework repository, so
-versions are tags with the directory as prefix, resolved by the Go module proxy:
-
-| Module | Tag | Released | What it is |
-|---|---|---|---|
-| `github.com/flowcatalyst/framework/go` | `go/vX.Y.Z` | **v0.4.4** | the core: `fw`, `config`, `database`, `usecase`, `httpfw`, `locks`, `push`, `auth`, `admin`, and the rest |
-| `github.com/flowcatalyst/framework/go/ui` | `go/ui/vX.Y.Z` | **v0.6.0** | the optional server-rendered UI (templ, Datastar, i18n) |
-| `github.com/flowcatalyst/framework/go/flowcatalyst` | `go/flowcatalyst/vX.Y.Z` | **v0.3.5** | the platform integration (client, definition sync, receivers). It is the only module that imports the platform SDK (`github.com/flowcatalyst/go-sdk`) |
-
-```
-go get github.com/flowcatalyst/framework/go@v0.4.4
-```
-
-There is no BOM, build tag or feature flag. A driver is a package (for example `locks/redislock`,
-`locks/dblock`) that is compiled only when you import it; the module graph may list a dependency
-a binary never builds. The core module imports the standard library, `golang.org/x/sync`, pgx v5,
-go-redis v9 and a YAML library, plus the AWS SDK for the S3 object store.
-
-**Using the platform integration in Go.** `go/flowcatalyst` is released with its own tags
-(`go/flowcatalyst/vX.Y.Z`) and requires the core module by version, so a Go service outside the repository can
-`go get github.com/flowcatalyst/framework/go/flowcatalyst@v0.3.5`. See [Framework status](/framework/status/).
-
-Go tests need no Docker. In a test package, `fwtest.Main(m, ...)` in `TestMain` starts one embedded
-PostgreSQL 18 per test binary; `fwtest.NewDatabase(t)` returns a database cloned from a template
-and dropped when the test ends. `FW_TEST_DATABASE_URL` points the tests at an existing server
-instead (a role that may `CREATE DATABASE`). The PostgreSQL binaries are unpacked once per machine, not on every start. See [Testing](/framework/testing/testing/).
-
-</TabItem>
 </LangTabs>
 
 ## The smallest application
@@ -216,41 +216,6 @@ packages on an `fw.App` and builds the services in a build function. This is the
 `locks-demo` (one lock store per driver, then a lock taken on each).
 
 <LangTabs>
-<TabItem label="Java">
-
-```java
-App app = App.builder()
-    .module(new DatabaseModule())
-    .module(new RedisModule())
-    .module(
-        LocksModule.builder()
-            .store("main", DatabaseLockStores.database())
-            .store("shared", RedisLockStores.redis("default", "fw:lock:"))
-            .store("local", LockStores.memory())
-            .defaultStore("main")
-            .build())
-    .module(new LocksDatabaseModule())   // the fw_lock migration
-    .start();
-
-Locks locks = app.get(Locks.class);
-WithLockResult<String> result = locks.get("main").withLock(
-    LockKey.service("locks-demo"), Duration.ofSeconds(10), Duration.ofSeconds(5),
-    lease -> "token " + lease.fencingToken());
-```
-
-For a `main` method use `launch(args)`, which also runs a module's command (such as `migrate` or
-`sync`) when the first argument names one, and otherwise starts normally:
-
-```java
-switch (App.builder().module(/* ... */).launch(args)) {
-  case Launch.Ran ran -> System.exit(ran.exitCode());
-  case Launch.Started started -> started.app();
-}
-```
-
-`App` is `AutoCloseable`; `builder.shutdownHook(true)` also closes it from a JVM shutdown hook.
-
-</TabItem>
 <TabItem label="Go">
 
 ```go
@@ -295,6 +260,41 @@ registers its settings, migrations and commands on the `App`; declaring after `L
 panics. In the **build** phase your function constructs the services in order from the `Boot`. The
 `Serve` it returns is what runs until shutdown. `app.Start(ctx, build)` starts without blocking and
 returns a `*fw.Running` for tests.
+
+</TabItem>
+<TabItem label="Java">
+
+```java
+App app = App.builder()
+    .module(new DatabaseModule())
+    .module(new RedisModule())
+    .module(
+        LocksModule.builder()
+            .store("main", DatabaseLockStores.database())
+            .store("shared", RedisLockStores.redis("default", "fw:lock:"))
+            .store("local", LockStores.memory())
+            .defaultStore("main")
+            .build())
+    .module(new LocksDatabaseModule())   // the fw_lock migration
+    .start();
+
+Locks locks = app.get(Locks.class);
+WithLockResult<String> result = locks.get("main").withLock(
+    LockKey.service("locks-demo"), Duration.ofSeconds(10), Duration.ofSeconds(5),
+    lease -> "token " + lease.fencingToken());
+```
+
+For a `main` method use `launch(args)`, which also runs a module's command (such as `migrate` or
+`sync`) when the first argument names one, and otherwise starts normally:
+
+```java
+switch (App.builder().module(/* ... */).launch(args)) {
+  case Launch.Ran ran -> System.exit(ran.exitCode());
+  case Launch.Started started -> started.app();
+}
+```
+
+`App` is `AutoCloseable`; `builder.shutdownHook(true)` also closes it from a JVM shutdown hook.
 
 </TabItem>
 </LangTabs>

@@ -86,7 +86,7 @@ Generated files are committed. The commit is recorded in `sources.lock.json`. CI
    components. Matching is by whole word and case-insensitive, except for terms marked `caseSensitive`
    because they collide with ordinary words. False positives go in `scripts/name-allowlist.json` or on
    the line as `name-check-allow: <term>`. Without a list the check is skipped with a notice.
-2. `scripts/check-tabs.mjs`: language tabs use only Go, Java, TypeScript, PHP, Rust, Python; cloud tabs only AWS, Google Cloud, Generic.
+2. `scripts/check-tabs.mjs`: language tabs use only Go, Java, TypeScript, PHP, Rust, Python, in that order (Go first); cloud tabs only AWS, Google Cloud, Generic, in that order.
 3. `scripts/check-frontmatter.mjs`: `title` and `description` are required. `sources:` is optional but recommended
    (`--verbose` lists the pages without it).
 4. `pnpm build`, which includes `starlight-links-validator` (broken internal links and anchors fail the build).

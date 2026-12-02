@@ -59,6 +59,38 @@ to the application. Then, under **OAuth clients**:
 ## Wire it
 
 <LangTabs>
+  <TabItem label="Go">
+    The application framework's `auth` module (`go/v0.2.0`) is the Go relying party:
+    ```go
+    mod, err := authd.Build(ctx, b,
+        auth.SessionStore(authdb.Factory(dbs)),   // fw_session table; or authredis, cookie, memory
+        auth.Application(fw.MustApplicationCode("orders")),
+        auth.Permissions(auth.ScopesMapper().And(auth.ByRole(map[string][]string{
+            "orders:clerk": {"orders:sales:order:view"},
+        }))),
+        auth.IdleTimeout(30*time.Minute), auth.AbsoluteTimeout(8*time.Hour))
+    ```
+    Configuration: `AUTH_ISSUER`, `AUTH_CLIENT_ID`, `AUTH_CLIENT_SECRET` (confidential only),
+    `AUTH_PUBLIC_BASE_URL`. Endpoints: `/auth/login`, `/auth/callback`, `/auth/session`,
+    `/auth/logout`. The framework does not use refresh tokens: its session has its own idle and
+    absolute lifetimes, and `offline_access` in the scope fails start-up. Without the framework, the
+    Go SDK's `auth.OAuthClient` gives the building blocks (authorize URL with PKCE, code exchange,
+    refresh, revoke, userinfo, logout URL).
+  </TabItem>
+  <TabItem label="Java">
+    The application framework's `AuthModule` (`framework-auth`) is the Java relying party:
+    ```java
+    .module(new AuthDatabaseModule())
+    .module(AuthModule.builder()
+        .application(new ApplicationCode("orders"))
+        .permissions(PermissionMapper.scopes().and(PermissionMapper.byRole(Map.of(
+            "orders:clerk", Set.of("orders:sales:order:view")))))
+        .build())
+    ```
+    Configuration: `AUTH_ISSUER`, `AUTH_CLIENT_ID`, `AUTH_CLIENT_SECRET` (confidential only),
+    `AUTH_PUBLIC_BASE_URL`. Endpoints: `/auth/login`, `/auth/callback`, `/auth/session`,
+    `/auth/logout`. See [sessions and login](/framework/web/sessions-and-login/).
+  </TabItem>
   <TabItem label="TypeScript">
     ```ts
     import { flowcatalystAuth, defineRbac, PgSessionStore, initSessionSchema } from "@flowcatalyst/sdk/fastify";
@@ -101,38 +133,6 @@ to the application. Then, under **OAuth clients**:
     The native-login bridge also makes the stock `auth` middleware send guests into the login (opt
     out with `FLOWCATALYST_OIDC_AUTO_GUEST_REDIRECT=false`; an application's own `login` route
     wins). Bind your own `OidcUserHandler` for tenant checks or extra columns.
-  </TabItem>
-  <TabItem label="Go">
-    The application framework's `auth` module (`go/v0.2.0`) is the Go relying party:
-    ```go
-    mod, err := authd.Build(ctx, b,
-        auth.SessionStore(authdb.Factory(dbs)),   // fw_session table; or authredis, cookie, memory
-        auth.Application(fw.MustApplicationCode("orders")),
-        auth.Permissions(auth.ScopesMapper().And(auth.ByRole(map[string][]string{
-            "orders:clerk": {"orders:sales:order:view"},
-        }))),
-        auth.IdleTimeout(30*time.Minute), auth.AbsoluteTimeout(8*time.Hour))
-    ```
-    Configuration: `AUTH_ISSUER`, `AUTH_CLIENT_ID`, `AUTH_CLIENT_SECRET` (confidential only),
-    `AUTH_PUBLIC_BASE_URL`. Endpoints: `/auth/login`, `/auth/callback`, `/auth/session`,
-    `/auth/logout`. The framework does not use refresh tokens: its session has its own idle and
-    absolute lifetimes, and `offline_access` in the scope fails start-up. Without the framework, the
-    Go SDK's `auth.OAuthClient` gives the building blocks (authorize URL with PKCE, code exchange,
-    refresh, revoke, userinfo, logout URL).
-  </TabItem>
-  <TabItem label="Java">
-    The application framework's `AuthModule` (`framework-auth`) is the Java relying party:
-    ```java
-    .module(new AuthDatabaseModule())
-    .module(AuthModule.builder()
-        .application(new ApplicationCode("orders"))
-        .permissions(PermissionMapper.scopes().and(PermissionMapper.byRole(Map.of(
-            "orders:clerk", Set.of("orders:sales:order:view")))))
-        .build())
-    ```
-    Configuration: `AUTH_ISSUER`, `AUTH_CLIENT_ID`, `AUTH_CLIENT_SECRET` (confidential only),
-    `AUTH_PUBLIC_BASE_URL`. Endpoints: `/auth/login`, `/auth/callback`, `/auth/session`,
-    `/auth/logout`. See [sessions and login](/framework/web/sessions-and-login/).
   </TabItem>
 </LangTabs>
 

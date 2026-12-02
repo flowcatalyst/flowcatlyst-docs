@@ -66,6 +66,12 @@ domain requires it, enrolment happens before the redirect.
 ## Invite a user
 
 <LangTabs>
+  <TabItem label="Go">
+    The Go SDK has no resource for the application user routes yet; call
+    `POST /api/applications/{appCode}/users` with the same body through your HTTP client and the
+    service account's token. For administrator tooling, `c.Principals().CreateUser` (below) takes the
+    same invitation flags.
+  </TabItem>
   <TabItem label="Java">
     ```java
     var users = client.applicationUsers();
@@ -111,12 +117,6 @@ domain requires it, enrolment happens before the redirect.
             ->setRoles(['orders:clerk'])
             ->setSendInvitation(false));
     ```
-  </TabItem>
-  <TabItem label="Go">
-    The Go SDK has no resource for the application user routes yet; call
-    `POST /api/applications/{appCode}/users` with the same body through your HTTP client and the
-    service account's token. For administrator tooling, `c.Principals().CreateUser` (below) takes the
-    same invitation flags.
   </TabItem>
 </LangTabs>
 

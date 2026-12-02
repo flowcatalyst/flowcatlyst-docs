@@ -31,6 +31,32 @@ build enforces it with a banned-dependencies rule.
 ## Wiring it up
 
 <LangTabs>
+<TabItem label="Go">
+
+`httpfw.Declare` declares the module: the `http.*` settings, a claim on the `http` component (a misspelt key
+under it fails start-up listing the real ones), and the `openapi` command. `httpfw.NewServer`, in the build
+function, checks every module's route table together, adds the health endpoints, registers the start action
+that binds the address, and returns the application's `fw.Serve`.
+
+```go
+rt := httpfw.NewRoutes("orders-api")
+(&orders.API{Service: svc, DB: db, Store: orders.Repository{}}).Bind(rt)
+sessionapi.Unavailable(rt)
+site, err := spa.New(web.Dist(), spa.Options{})
+if err != nil {
+	return nil, err
+}
+rt.SPA(site)
+return httpfw.NewServer(b, d.web, []*httpfw.Routes{rt}, httpfw.WithResolver(tokenResolver{token: token, client: client}))
+```
+
+Every problem found while compiling the tables is reported at once as a `*fw.StartupError`: a malformed or
+duplicate route (the message names both modules), a route that requires a context when no resolver was given,
+an operation bound twice, undeclared or declared but not bound, a `MaxBody` below 1, and the SPA's own checks.
+`NewServer` also builds the OpenAPI document and fails with every problem it finds. Registering after the
+server was built panics.
+
+</TabItem>
 <TabItem label="Java">
 
 List `JettyHttpModule` among your modules, **last**. Routes are registered in each module's `boot`; the
@@ -65,49 +91,11 @@ public void boot(App app) {
 started listening throws `IllegalStateException`.
 
 </TabItem>
-<TabItem label="Go">
-
-`httpfw.Declare` declares the module: the `http.*` settings, a claim on the `http` component (a misspelt key
-under it fails start-up listing the real ones), and the `openapi` command. `httpfw.NewServer`, in the build
-function, checks every module's route table together, adds the health endpoints, registers the start action
-that binds the address, and returns the application's `fw.Serve`.
-
-```go
-rt := httpfw.NewRoutes("orders-api")
-(&orders.API{Service: svc, DB: db, Store: orders.Repository{}}).Bind(rt)
-sessionapi.Unavailable(rt)
-site, err := spa.New(web.Dist(), spa.Options{})
-if err != nil {
-	return nil, err
-}
-rt.SPA(site)
-return httpfw.NewServer(b, d.web, []*httpfw.Routes{rt}, httpfw.WithResolver(tokenResolver{token: token, client: client}))
-```
-
-Every problem found while compiling the tables is reported at once as a `*fw.StartupError`: a malformed or
-duplicate route (the message names both modules), a route that requires a context when no resolver was given,
-an operation bound twice, undeclared or declared but not bound, a `MaxBody` below 1, and the SPA's own checks.
-`NewServer` also builds the OpenAPI document and fails with every problem it finds. Registering after the
-server was built panics.
-
-</TabItem>
 </LangTabs>
 
 ## Routes
 
 <LangTabs>
-<TabItem label="Java">
-
-```java
-routes.get("/orders/{id}", orders::show);
-routes.post("/orders", orders::create);
-routes.add(Method.PUT, "/orders/{id}", handler, RouteOptions.requiresContext());
-```
-
-`get`, `post`, `put`, `patch`, `delete` and `add(Method, ...)`, each with and without `RouteOptions`. A
-`Handler` is `Response handle(Request request) throws Exception`.
-
-</TabItem>
 <TabItem label="Go">
 
 ```go
@@ -120,6 +108,18 @@ rt.Use(accessAudit)                                   // global middleware
 
 A handler writes its response and returns `nil`, or returns an error. Read path parameters with
 `r.PathValue(name)`.
+
+</TabItem>
+<TabItem label="Java">
+
+```java
+routes.get("/orders/{id}", orders::show);
+routes.post("/orders", orders::create);
+routes.add(Method.PUT, "/orders/{id}", handler, RouteOptions.requiresContext());
+```
+
+`get`, `post`, `put`, `patch`, `delete` and `add(Method, ...)`, each with and without `RouteOptions`. A
+`Handler` is `Response handle(Request request) throws Exception`.
 
 </TabItem>
 </LangTabs>
@@ -147,6 +147,21 @@ is none), never the path. See [background work and metrics](/framework/core/back
 ## Request and response
 
 <LangTabs>
+<TabItem label="Go">
+
+A handler uses the standard `*http.Request` and `http.ResponseWriter`. Read JSON bodies with
+`httpfw.DecodeJSON[T](r)`, which is strict:
+
+- `415` unless the content type is `application/json`;
+- `413` over the body limit, by `Content-Length` or while reading, with `Connection: close`;
+- unknown members, duplicate names and wrong-case names are refused;
+- a decode failure is one `INVALID_JSON` detail at the member's path (`lines[1].sku`), and the message never
+  echoes the value.
+
+Most handlers are [typed operations](/framework/web/typed-operations-and-openapi/), which decode and validate
+for you.
+
+</TabItem>
 <TabItem label="Java">
 
 `Request` is an immutable view.
@@ -185,26 +200,18 @@ JSON is Jackson 3 and strict. Header names and values containing CR or LF fail w
 `IllegalArgumentException`.
 
 </TabItem>
-<TabItem label="Go">
-
-A handler uses the standard `*http.Request` and `http.ResponseWriter`. Read JSON bodies with
-`httpfw.DecodeJSON[T](r)`, which is strict:
-
-- `415` unless the content type is `application/json`;
-- `413` over the body limit, by `Content-Length` or while reading, with `Connection: close`;
-- unknown members, duplicate names and wrong-case names are refused;
-- a decode failure is one `INVALID_JSON` detail at the member's path (`lines[1].sku`), and the message never
-  echoes the value.
-
-Most handlers are [typed operations](/framework/web/typed-operations-and-openapi/), which decode and validate
-for you.
-
-</TabItem>
 </LangTabs>
 
 ## Validation
 
 <LangTabs>
+<TabItem label="Go">
+
+Validation is declared on the operation's input type and runs before the handler; see [typed operations and
+OpenAPI](/framework/web/typed-operations-and-openapi/). A failure is the same `400 VALIDATION` envelope as in
+Java, with the same codes.
+
+</TabItem>
 <TabItem label="Java">
 
 There are no annotations and no reflection over fields. A body is a record, and its validator is an explicit
@@ -233,13 +240,6 @@ routes.post("/orders", request -> {
 - `Rules`: `notNull`, `notBlank`, `minLength`, `maxLength`, `pattern`, `range`, `size`, `oneOf`, `each(rule)`
   (path `tags[2]`), `valid(validator)` and `custom(code, message, predicate)`. A rule other than
   `notNull`/`notBlank` passes on a null value; absence is `notNull`'s job.
-
-</TabItem>
-<TabItem label="Go">
-
-Validation is declared on the operation's input type and runs before the handler; see [typed operations and
-OpenAPI](/framework/web/typed-operations-and-openapi/). A failure is the same `400 VALIDATION` envelope as in
-Java, with the same codes.
 
 </TabItem>
 </LangTabs>
@@ -278,6 +278,15 @@ Every non-2xx response the framework produces has one envelope, content type `ap
 | uncaught exception | 500 | `INTERNAL` (message `internal error`; the cause is logged with the correlation id, never returned) |
 
 <LangTabs>
+<TabItem label="Go">
+
+A handler returns an `*httpfw.Error` (`NewError`, `Validation`, `Unauthenticated`, `Forbidden`, `NotFound`) or
+any `ServiceError`. A `*usecase.Error` is one, so a use case failure passes straight through with its status,
+code, message and details. Any other error is `500 INTERNAL` with the message `internal error`; the cause and
+any panic are logged with the correlation id and never returned. A request the client abandoned is logged at
+debug and recorded as 499.
+
+</TabItem>
 <TabItem label="Java">
 
 In a handler you return an error `Response` or throw:
@@ -295,15 +304,6 @@ is an `HttpException` with status 400; the error-mapping middleware turns a thro
 envelope.
 
 </TabItem>
-<TabItem label="Go">
-
-A handler returns an `*httpfw.Error` (`NewError`, `Validation`, `Unauthenticated`, `Forbidden`, `NotFound`) or
-any `ServiceError`. A `*usecase.Error` is one, so a use case failure passes straight through with its status,
-code, message and details. Any other error is `500 INTERNAL` with the message `internal error`; the cause and
-any panic are logged with the correlation id and never returned. A request the client abandoned is logged at
-debug and recorded as 499.
-
-</TabItem>
 </LangTabs>
 
 ## Middleware
@@ -313,6 +313,18 @@ The fixed middleware cannot be removed. Outermost first: **correlation id**, **e
 those. On a route that requires a context, application middleware runs after context resolution.
 
 <LangTabs>
+<TabItem label="Go">
+
+```go
+rt.Use(accessAudit)                                   // global
+rt.Handle("GET /export", export, httpfw.With(rateLimit)) // per route
+```
+
+`httpfw.SecurityHeaders()` is middleware that adds `Referrer-Policy: same-origin`, `X-Frame-Options: DENY`
+and the baseline `Content-Security-Policy` to responses that lack them. `X-Content-Type-Options: nosniff` is
+already on every response. HSTS is the TLS terminator's job.
+
+</TabItem>
 <TabItem label="Java">
 
 One abstraction, `Middleware<I, O>` in `io.flowcatalyst.framework.pipeline`:
@@ -331,18 +343,6 @@ routes.use(
 ones. A middleware may short-circuit by returning without calling `next`.
 
 </TabItem>
-<TabItem label="Go">
-
-```go
-rt.Use(accessAudit)                                   // global
-rt.Handle("GET /export", export, httpfw.With(rateLimit)) // per route
-```
-
-`httpfw.SecurityHeaders()` is middleware that adds `Referrer-Policy: same-origin`, `X-Frame-Options: DENY`
-and the baseline `Content-Security-Policy` to responses that lack them. `X-Content-Type-Options: nosniff` is
-already on every response. HSTS is the TLS terminator's job.
-
-</TabItem>
 </LangTabs>
 
 **Correlation id.** The `X-Correlation-Id` request header is used when it matches `[A-Za-z0-9._-]{1,100}`;
@@ -355,20 +355,20 @@ response, including errors and 404s, and is available to handlers and in the res
 how an upload route accepts photos while the rest of the API stays small.
 
 <LangTabs>
-<TabItem label="Java">
-
-```java
-routes.post("/photo", length, RouteOptions.none().maxBodyBytes(100));
-routes.bind(NOTE, r -> Outcome.ok(new Echo(r.body().text().length())), RouteOptions.none().maxBodyBytes(200));
-```
-
-</TabItem>
 <TabItem label="Go">
 
 ```go
 rt.Handle("POST /small", echo, httpfw.MaxBody(20))
 rt.Handle("POST /large", echo, httpfw.MaxBody(100)) // above the global limit: photos
 rt.Bind(httpfw.Handle(uploadOp, upload, httpfw.MaxBody(20)))
+```
+
+</TabItem>
+<TabItem label="Java">
+
+```java
+routes.post("/photo", length, RouteOptions.none().maxBodyBytes(100));
+routes.bind(NOTE, r -> Outcome.ok(new Echo(r.body().text().length())), RouteOptions.none().maxBodyBytes(200));
 ```
 
 </TabItem>
@@ -413,6 +413,19 @@ Both languages serve `text/event-stream` routes with heartbeats, `Last-Event-ID`
 own log, and an end on shutdown before the drain.
 
 <LangTabs>
+<TabItem label="Go">
+
+Package `httpfw/sse`. The handler subscribes to its own live source first, then calls `sse.Serve`:
+
+```go
+return sse.Serve(w, r, live, sse.Options{Replay: replayFrom(history, &calls), ReplayLimit: 2})
+```
+
+`ReplayLimit` defaults to 1000 and `Heartbeat` to 25 s. `Serve` returns when the client goes, when the live
+channel is closed (the client reconnects with its last id) or when shutdown begins. `http.request-timeout` does
+not cut a stream. The event log, its fan-out to the instances and its retention are the application's.
+
+</TabItem>
 <TabItem label="Java">
 
 `EventStreams` (package `io.flowcatalyst.framework.http.sse`; the HTTP module provides one):
@@ -431,19 +444,6 @@ streams.publish(new SseEvent(row.id(), row.type(), row.payloadJson()));
 any instance serves any stream. A stream ends when the client goes, when it falls more than 256 events behind
 (it is sent what it held and reconnects with its last id), when the replay throws, and when `closeAll()` runs,
 which the HTTP module registers with `HttpServer.beforeDrain`.
-
-</TabItem>
-<TabItem label="Go">
-
-Package `httpfw/sse`. The handler subscribes to its own live source first, then calls `sse.Serve`:
-
-```go
-return sse.Serve(w, r, live, sse.Options{Replay: replayFrom(history, &calls), ReplayLimit: 2})
-```
-
-`ReplayLimit` defaults to 1000 and `Heartbeat` to 25 s. `Serve` returns when the client goes, when the live
-channel is closed (the client reconnects with its last id) or when shutdown begins. `http.request-timeout` does
-not cut a stream. The event log, its fan-out to the instances and its retention are the application's.
 
 </TabItem>
 </LangTabs>
@@ -465,6 +465,20 @@ A write sent twice runs once. This is for clients with offline queues that repla
 It is route middleware on a route that requires a context.
 
 <LangTabs>
+<TabItem label="Go">
+
+Package `httpfw/idempotency`. The keys are kept in the application's database, table `fw_idempotency_keys`
+(migration set of module `http-idempotency`, applied to the default database), and an hourly loop deletes the
+expired ones.
+
+```go
+declared := idempotency.Declare(app)
+// in the build function:
+keys := idempotency.New(b, declared, db, opts...)
+rt.Handle("POST /orders", handler, httpfw.RequiresContext(), httpfw.With(keys.Middleware))
+```
+
+</TabItem>
 <TabItem label="Java">
 
 ```java
@@ -483,20 +497,6 @@ default database, provides `IdempotencyStore` and `Idempotency.Options`, and run
 Middleware<Request, Response> once =
     Idempotency.middleware(
         app.get(IdempotencyStore.class), app.get(InstantSource.class), app.get(Idempotency.Options.class));
-```
-
-</TabItem>
-<TabItem label="Go">
-
-Package `httpfw/idempotency`. The keys are kept in the application's database, table `fw_idempotency_keys`
-(migration set of module `http-idempotency`, applied to the default database), and an hourly loop deletes the
-expired ones.
-
-```go
-declared := idempotency.Declare(app)
-// in the build function:
-keys := idempotency.New(b, declared, db, opts...)
-rt.Handle("POST /orders", handler, httpfw.RequiresContext(), httpfw.With(keys.Middleware))
 ```
 
 </TabItem>
@@ -626,21 +626,6 @@ A long-lived response (a stream) would hold the drain until the grace ran out, s
 before-drain hook.
 
 <LangTabs>
-<TabItem label="Java">
-
-`HttpServer.beforeDrain(Runnable)` adds an action that runs when shutdown begins. A module's own `shutdown`
-hook is too late, because the HTTP module is listed last and so its `shutdown` (the drain) runs first. Actions
-run once, in the order added, on the stopping thread; one that throws is logged at WARN and the rest still run.
-
-```java
-server.beforeDrain(
-    () -> {
-      drainingInHook.set(server.isDraining());
-      stop.set(true);
-    });
-```
-
-</TabItem>
 <TabItem label="Go">
 
 `net/http` does not cancel a request's context on drain. Two things end a long-lived response: the channel
@@ -665,11 +650,33 @@ srv.BeforeDrain(func(context.Context) {
 answered with `net/http`'s own plain-text `400`, not the envelope.
 
 </TabItem>
+<TabItem label="Java">
+
+`HttpServer.beforeDrain(Runnable)` adds an action that runs when shutdown begins. A module's own `shutdown`
+hook is too late, because the HTTP module is listed last and so its `shutdown` (the drain) runs first. Actions
+run once, in the order added, on the stopping thread; one that throws is logged at WARN and the rest still run.
+
+```java
+server.beforeDrain(
+    () -> {
+      drainingInHook.set(server.isDraining());
+      stop.set(true);
+    });
+```
+
+</TabItem>
 </LangTabs>
 
 ## Testing
 
 <LangTabs>
+<TabItem label="Go">
+
+The orders demo and the package tests drive the compiled route table with `httptest`; `httpfw.Compile`
+builds the handler without binding a port. A conformance vector of 86 requests checks the SPA behaviour byte for
+byte against the Java implementation.
+
+</TabItem>
 <TabItem label="Java">
 
 `TestClient` runs the full pipeline in-process with no socket:
@@ -682,13 +689,6 @@ TestResponse response = TestClient.of(routes).get("/ping").header("X-Correlation
 
 `TestClient.of(routes, resolver)` supplies a context resolver. `TestResponse` has `status()`, `header(name)`,
 `body()`, `json(Class)` and `tree()`.
-
-</TabItem>
-<TabItem label="Go">
-
-The orders demo and the package tests drive the compiled route table with `httptest`; `httpfw.Compile`
-builds the handler without binding a port. A conformance vector of 86 requests checks the SPA behaviour byte for
-byte against the Java implementation.
 
 </TabItem>
 </LangTabs>

@@ -40,6 +40,24 @@ The reasoning is in the [config and code specification](/framework/specs/config-
 ## Declaring and reading a setting
 
 <LangTabs>
+<TabItem label="Go">
+
+Settings are immutable descriptors with a type; `config.Declare` returns the handle that reads the
+value after configuration:
+
+```go
+drain: config.Declare(d, config.Duration("app.shutdown.drain",
+	"Time each shutdown step may take before it is logged as overrun.").WithDefault(10*time.Second)),
+```
+
+Constructors: `config.String`, `Int` (32 bits), `Int64`, `Bool`, `Duration`, `URL`, `StringList`,
+`SecretValue` and `Enum[E](key, description, values...)`. A setting takes `WithDefault`, a required
+marker and `Checked(config.Between(lo, hi))` for a range.
+
+`handle.Get(b)` cannot fail for a required setting or one with a default; `Lookup` returns
+`(value, false)` for an optional one that nobody set.
+
+</TabItem>
 <TabItem label="Java">
 
 Declare in `register`, keep the `Setting` in a constant, read it after start-up through `Config`:
@@ -73,24 +91,6 @@ Settings are values, not annotations: `Setting.string`, `integer`, `longValue`, 
   `config.find(setting)` (an `Optional`) for those. Passing a setting that was not declared is
   `IllegalArgumentException`.
 - Settings are **not readable in `register`**; read them in a provider, `boot` or later.
-
-</TabItem>
-<TabItem label="Go">
-
-Settings are immutable descriptors with a type; `config.Declare` returns the handle that reads the
-value after configuration:
-
-```go
-drain: config.Declare(d, config.Duration("app.shutdown.drain",
-	"Time each shutdown step may take before it is logged as overrun.").WithDefault(10*time.Second)),
-```
-
-Constructors: `config.String`, `Int` (32 bits), `Int64`, `Bool`, `Duration`, `URL`, `StringList`,
-`SecretValue` and `Enum[E](key, description, values...)`. A setting takes `WithDefault`, a required
-marker and `Checked(config.Between(lo, hi))` for a range.
-
-`handle.Get(b)` cannot fail for a required setting or one with a default; `Lookup` returns
-`(value, false)` for an optional one that nobody set.
 
 </TabItem>
 </LangTabs>

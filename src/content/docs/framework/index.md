@@ -35,7 +35,7 @@ language-neutral and was written before the code. The two implementations are ke
 write and the Go tests compare. When they disagree, Go is wrong, or the vector exposes a Java bug,
 which is fixed in Java first.
 
-Every capability page in this section is one page with synced **Java** and **Go** tabs. The choice
+Every capability page in this section is one page with synced **Go** and **Java** tabs. The choice
 carries over between pages, and between this section and the platform SDK pages.
 
 ## In Go, the standard library is most of the framework

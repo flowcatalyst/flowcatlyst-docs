@@ -109,6 +109,46 @@ part of your module's migration set: `DatabaseModule` applies every module's set
 Tables are code, not configuration: there is no `partitions` section.
 
 <LangTabs>
+<TabItem label="Go">
+
+```go
+pd := partitions.Declare(app) // in main: contributes the migrations of fw_partition_archives and fw_partition_passes
+```
+
+```go
+// in build, after database.Migrate
+ps, err := partitions.Build(ctx, b, pd, dbs,
+	partitions.WithTable(partitions.Table{
+		Name:      "readings",
+		By:        partitions.ByID("rdg"),
+		Interval:  partitions.Month,
+		Ahead:     3, // the current month and three more are always created
+		Retention: partitions.DropAfter(90 * 24 * time.Hour),
+	}),
+	partitions.WithTable(partitions.Table{
+		Name:      "telemetry",
+		By:        partitions.ByColumn("recorded_at"),
+		Interval:  partitions.Week,
+		Ahead:     4,
+		Retention: partitions.ArchiveThenDropAfter(180*24*time.Hour, "archive"),
+	}),
+	partitions.WithObjectStores(stores), // the stores that ArchiveThenDropAfter names
+	partitions.WithLocks(lockInstance),  // one replica runs the loop
+)
+```
+
+A table in a database instance other
+than the default one says so with `Database: "analytics"`; migrations run on the default instance only, so
+for that instance create `fw_partition_archives` yourself if it archives, and `fw_partition_passes` (the last pass
+of its tables is not recorded without it; start-up warns once). Make `fw_partition_passes` as in the module's
+`V0002` and `V0003` migrations: a table made in the shape of V0002 alone still records and reads, but without
+what ran the last pass and who, and start-up warns once that the columns `pass_trigger` and `actor` are missing.
+
+`Build` checks the declarations and the tables, runs the first ensure pass and registers the loop
+`partitions` (every hour by default, `partitions.Every(d)` changes it) and a critical health check
+`partitions:<table>` per table.
+
+</TabItem>
 <TabItem label="Java">
 
 A table is a `Table` value; the module takes them in its builder, as `LocksModule` takes its stores:
@@ -162,46 +202,6 @@ gates the loop with the service lock `fw-partitions` on the default lock store, 
 `fw_partitions_archived_total` and `fw_partition_rows_archived_total`.
 
 </TabItem>
-<TabItem label="Go">
-
-```go
-pd := partitions.Declare(app) // in main: contributes the migrations of fw_partition_archives and fw_partition_passes
-```
-
-```go
-// in build, after database.Migrate
-ps, err := partitions.Build(ctx, b, pd, dbs,
-	partitions.WithTable(partitions.Table{
-		Name:      "readings",
-		By:        partitions.ByID("rdg"),
-		Interval:  partitions.Month,
-		Ahead:     3, // the current month and three more are always created
-		Retention: partitions.DropAfter(90 * 24 * time.Hour),
-	}),
-	partitions.WithTable(partitions.Table{
-		Name:      "telemetry",
-		By:        partitions.ByColumn("recorded_at"),
-		Interval:  partitions.Week,
-		Ahead:     4,
-		Retention: partitions.ArchiveThenDropAfter(180*24*time.Hour, "archive"),
-	}),
-	partitions.WithObjectStores(stores), // the stores that ArchiveThenDropAfter names
-	partitions.WithLocks(lockInstance),  // one replica runs the loop
-)
-```
-
-A table in a database instance other
-than the default one says so with `Database: "analytics"`; migrations run on the default instance only, so
-for that instance create `fw_partition_archives` yourself if it archives, and `fw_partition_passes` (the last pass
-of its tables is not recorded without it; start-up warns once). Make `fw_partition_passes` as in the module's
-`V0002` and `V0003` migrations: a table made in the shape of V0002 alone still records and reads, but without
-what ran the last pass and who, and start-up warns once that the columns `pass_trigger` and `actor` are missing.
-
-`Build` checks the declarations and the tables, runs the first ensure pass and registers the loop
-`partitions` (every hour by default, `partitions.Every(d)` changes it) and a critical health check
-`partitions:<table>` per table.
-
-</TabItem>
 </LangTabs>
 
 ## Choosing the retention
@@ -236,19 +236,19 @@ An id lookup needs nothing. A **time window** is written with the bounds of the 
 prunes to the overlapping partitions:
 
 <LangTabs>
-<TabItem label="Java">
-
-```java
-Key.IdRange window = Key.idRange("rdg", from, to);
-// SELECT id, value FROM readings WHERE id >= ? AND id < ? AND device_id = ?   with window.lo(), window.hi()
-```
-
-</TabItem>
 <TabItem label="Go">
 
 ```go
 lo, hi := partitions.IDRange("rdg", from, to)
 rows, err := pool.Query(ctx, "SELECT id, value FROM readings WHERE id >= $1 AND id < $2 AND device_id = $3", lo, hi, device)
+```
+
+</TabItem>
+<TabItem label="Java">
+
+```java
+Key.IdRange window = Key.idRange("rdg", from, to);
+// SELECT id, value FROM readings WHERE id >= ? AND id < ? AND device_id = ?   with window.lo(), window.hi()
 ```
 
 </TabItem>
@@ -271,19 +271,19 @@ create tables. `fw_partitions_ahead{table}` is how many partitions beyond the cu
 Rows older than the window the loop keeps need their partitions first:
 
 <LangTabs>
-<TabItem label="Java">
-
-```java
-EnsureResult res = partitions.ensure("readings", from, to); // the partitions covering [from, to]; at most 400
-// res.created(): how many it created; res.alreadyDue(): how many of the range retention removes at the next pass
-```
-
-</TabItem>
 <TabItem label="Go">
 
 ```go
 res, err := ps.Ensure(ctx, "readings", from, to) // creates the partitions covering [from, to]; at most 400
 // res.Created: how many it created; res.AlreadyDue: how many of the range retention removes at the next pass
+```
+
+</TabItem>
+<TabItem label="Java">
+
+```java
+EnsureResult res = partitions.ensure("readings", from, to); // the partitions covering [from, to]; at most 400
+// res.created(): how many it created; res.alreadyDue(): how many of the range retention removes at the next pass
 ```
 
 </TabItem>
@@ -346,18 +346,6 @@ page (`items`, `nextCursor`; `limit` 50, 1 to 200; `after`), newest first; at th
 `nextCursor` when more follow.
 
 <LangTabs>
-<TabItem label="Java">
-
-```java
-App.builder()
-    .module(AdminModule.of(APPLICATION))
-    .module(new DatabaseModule())
-    .module(PartitionsModule.builder().table(readings).locks().build())
-    .module(PartitionsAdminModule.of(APPLICATION))
-    .start();
-```
-
-</TabItem>
 <TabItem label="Go">
 
 ```go
@@ -368,6 +356,18 @@ pa := partitionsadmin.Declare(adm) // at declaration time, after admin.Declare
 // in build, after partitions.Build
 routes, err := pa.Build(ps)
 srv, err := httpfw.NewServer(b, web, []*httpfw.Routes{skeleton, routes}, ...)
+```
+
+</TabItem>
+<TabItem label="Java">
+
+```java
+App.builder()
+    .module(AdminModule.of(APPLICATION))
+    .module(new DatabaseModule())
+    .module(PartitionsModule.builder().table(readings).locks().build())
+    .module(PartitionsAdminModule.of(APPLICATION))
+    .start();
 ```
 
 </TabItem>

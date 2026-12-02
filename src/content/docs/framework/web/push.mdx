@@ -55,27 +55,6 @@ the settings `push.*` (specification section 10), a claim on the `push` componen
 (applied to the default database instance). The relay needs a lock instance for `svc:push-relay`.
 
 <LangTabs>
-<TabItem label="Java">
-
-```java
-PushModule.Builder builder =
-    PushModule.builder().application(new ApplicationCode("test")).authenticate(lookup -> HEADER_AUTH);
-b.topic("test:order:{id}", "test:order:view");
-b.topic("test:user:{principal}");
-b.topic("test:client:{client}:news", "test:news:view");
-b.publicTopic("test:public");
-```
-
-With the auth module:
-
-```java
-b.authenticate(PushAuth.authModule());
-b.topic("test:field-worker:{principal}:jobs");
-```
-
-`basePath("/api")` serves `/api/push/subscriptions`.
-
-</TabItem>
 <TabItem label="Go">
 
 ```go
@@ -95,6 +74,27 @@ srv, err = httpfw.NewServer(b, web, []*httpfw.Routes{am.Routes(), p.Routes()}, h
 Options: `Authenticate` (without it every subscribe needs tickets), `Application(code)` (default: the application's name;
 the first segment of every topic and the issuer of its tickets), `BasePath("/api")`, and, for the Redis driver,
 `RedisClients(clients, prefix)` or `RedisLog(...)` for a driver of your own.
+
+</TabItem>
+<TabItem label="Java">
+
+```java
+PushModule.Builder builder =
+    PushModule.builder().application(new ApplicationCode("test")).authenticate(lookup -> HEADER_AUTH);
+b.topic("test:order:{id}", "test:order:view");
+b.topic("test:user:{principal}");
+b.topic("test:client:{client}:news", "test:news:view");
+b.publicTopic("test:public");
+```
+
+With the auth module:
+
+```java
+b.authenticate(PushAuth.authModule());
+b.topic("test:field-worker:{principal}:jobs");
+```
+
+`basePath("/api")` serves `/api/push/subscriptions`.
 
 </TabItem>
 </LangTabs>
@@ -130,29 +130,6 @@ the context's client (the platform client's push is stored with a null client an
 A push is **not an event**: it is not audited and is never the result.
 
 <LangTabs>
-<TabItem label="Java">
-
-```java
-Plan<Tick> plan = Plan.emit(new Tick(events.metadata(c, TICKED, new TickId(cmd.id()))));
-return plan.andPush(Push.of("test:order:" + cmd.id(), "order.updated", Map.of("orderId", cmd.id(), "version", cmd.version())));
-```
-
-`Push.of` takes a map (keys sorted), a record or a Jackson tree and stores compact JSON. `Push.ofJson` takes JSON text,
-kept as written apart from whitespace outside strings. An invalid topic, type or data throws `InvalidPushException`
-(`reason()` is one of the codes of `conformance/push/topics.json`).
-
-Outside a use case, write in a transaction you own, or in one of its own:
-
-```java
-try (Connection tx = n.dataSource.getConnection()) {
-  tx.setAutoCommit(false);
-  n.pushes.publish(Tx.of(tx), Context.of(ACME), Push.of("test:order:1", "order.updated", Map.of("v", "rolled back")));
-  tx.rollback();
-}
-// Pushes.publishAlone(context, push) uses a transaction of its own
-```
-
-</TabItem>
 <TabItem label="Go">
 
 ```go
@@ -182,6 +159,29 @@ statement: all or none, every item checked first.
 
 Data is a JSON object: a map or struct (marshalled, map keys sorted) or JSON text as `jsontext.Value` or `[]byte`; it is
 stored compact.
+
+</TabItem>
+<TabItem label="Java">
+
+```java
+Plan<Tick> plan = Plan.emit(new Tick(events.metadata(c, TICKED, new TickId(cmd.id()))));
+return plan.andPush(Push.of("test:order:" + cmd.id(), "order.updated", Map.of("orderId", cmd.id(), "version", cmd.version())));
+```
+
+`Push.of` takes a map (keys sorted), a record or a Jackson tree and stores compact JSON. `Push.ofJson` takes JSON text,
+kept as written apart from whitespace outside strings. An invalid topic, type or data throws `InvalidPushException`
+(`reason()` is one of the codes of `conformance/push/topics.json`).
+
+Outside a use case, write in a transaction you own, or in one of its own:
+
+```java
+try (Connection tx = n.dataSource.getConnection()) {
+  tx.setAutoCommit(false);
+  n.pushes.publish(Tx.of(tx), Context.of(ACME), Push.of("test:order:1", "order.updated", Map.of("v", "rolled back")));
+  tx.rollback();
+}
+// Pushes.publishAlone(context, push) uses a transaction of its own
+```
 
 </TabItem>
 </LangTabs>
@@ -220,13 +220,6 @@ cursor. The cursor is the hub's in-memory last id as a decimal string (`"0"` for
 lags the log only replays more pushes. After a `reset`, the client reloads its state and takes a new cursor.
 
 <LangTabs>
-<TabItem label="Java">
-
-```java
-String cursor = n.pushes.cursor(); // before the state read
-```
-
-</TabItem>
 <TabItem label="Go">
 
 ```go
@@ -238,6 +231,13 @@ func (a *API) getOrder(ctx context.Context, id string) (OrderView, error) {
 	}
 	return OrderView{Order: order, PushCursor: cursor}, nil // PushCursor `json:"pushCursor"`
 }
+```
+
+</TabItem>
+<TabItem label="Java">
+
+```java
+String cursor = n.pushes.cursor(); // before the state read
 ```
 
 </TabItem>
@@ -253,19 +253,19 @@ data, so a gateway can apply them.
 Anything a rule cannot express is a **ticket**, minted by the application's own endpoint after its own access check.
 
 <LangTabs>
-<TabItem label="Java">
-
-```java
-String ticket = n.pushes.ticket(Context.of(ACME).withPrincipal(new PrincipalId("prn_9")), "test:order:{id}", "test:public");
-String bound = n.pushes.ticketWith(Context.of(ACME), new Pushes.TicketOptions("jkt-1", null), "test:order:{id}");
-```
-
-</TabItem>
 <TabItem label="Go">
 
 ```go
 ticket, err := n.p.Ticket(fw.ContextFor(acme).WithPrincipal(fw.MustPrincipalID("prn_9")), "test:order:{id}", "test:public")
 bound, _ := n.p.TicketWith(fw.ContextFor(acme), TicketOptions{ProofKey: "jkt-1"}, "test:order:{id}")
+```
+
+</TabItem>
+<TabItem label="Java">
+
+```java
+String ticket = n.pushes.ticket(Context.of(ACME).withPrincipal(new PrincipalId("prn_9")), "test:order:{id}", "test:public");
+String bound = n.pushes.ticketWith(Context.of(ACME), new Pushes.TicketOptions("jkt-1", null), "test:order:{id}");
 ```
 
 </TabItem>
@@ -300,19 +300,19 @@ standard unpadded base64url encoder. See the [token spelling contract](/framewor
 FlowCatalyst module maps each event to a holder, so a revoked worker's streams end from the same handler:
 
 <LangTabs>
-<TabItem label="Java">
-
-```java
-receivers.onFieldRevocation((ctx, event) -> pushes.endStreams(PushHolders.of(event)));
-```
-
-</TabItem>
 <TabItem label="Go">
 
 ```go
 flowcatalyst.OnFieldRevocation(receivers, func(ctx context.Context, cx fw.Context, ev flowcatalyst.FieldRevocation) error {
 	return pushes.EndStreams(ctx, flowcatalyst.PushHolder(ev))
 })
+```
+
+</TabItem>
+<TabItem label="Java">
+
+```java
+receivers.onFieldRevocation((ctx, event) -> pushes.endStreams(PushHolders.of(event)));
 ```
 
 </TabItem>

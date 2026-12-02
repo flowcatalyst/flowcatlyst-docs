@@ -40,6 +40,15 @@ func init() {
 }
 ```
 </TabItem>
+<TabItem label="Java">
+In `function.json`:
+
+```json
+"dispatches": [
+  { "target": "yard.logger", "path": "/deliver", "connection": "yard-conn", "pool": "yard-process-pool" }
+]
+```
+</TabItem>
 <TabItem label="TypeScript">
 ```ts
 fn.dispatches("yard.logger", "/deliver", { connection: "yard-conn", pool: "yard-process-pool" });
@@ -50,15 +59,6 @@ fn.dispatches("yard.logger", "/deliver", { connection: "yard-conn", pool: "yard-
 flowcatalyst_fn::export!(|app: &mut App| {
     app.dispatches_with("yard.logger", "/deliver", DispatchOpts::new("yard-conn").pool("yard-process-pool"));
 });
-```
-</TabItem>
-<TabItem label="Java">
-In `function.json`:
-
-```json
-"dispatches": [
-  { "target": "yard.logger", "path": "/deliver", "connection": "yard-conn", "pool": "yard-process-pool" }
-]
 ```
 </TabItem>
 </LangTabs>
@@ -102,6 +102,17 @@ if err != nil {
 }
 ```
 </TabItem>
+<TabItem label="Java">
+```java
+try {
+    ctx.dispatcher().dispatch(DispatchJob.to("yard.logger", "/deliver")
+            .payloadJson("{\"id\":42}").messageGroup("trip-42").build());
+    return Result.json(202, "{}");
+} catch (DispatchException e) {
+    return e.retryable() ? Result.retry(Duration.ofSeconds(5)) : Result.reject("dispatch refused");
+}
+```
+</TabItem>
 <TabItem label="TypeScript">
 ```ts
 try {
@@ -134,17 +145,6 @@ match ctx.dispatch(Job {
     Ok(job_id) => Response::json(202, &serde_json::json!({ "jobId": job_id })),
     Err(e) if e.is_retryable() => Ok(Response::new(429).with_header("Retry-After", "5")),
     Err(_) => Ok(Response::new(422).with_header("FlowCatalyst-Outcome", "reject")),
-}
-```
-</TabItem>
-<TabItem label="Java">
-```java
-try {
-    ctx.dispatcher().dispatch(DispatchJob.to("yard.logger", "/deliver")
-            .payloadJson("{\"id\":42}").messageGroup("trip-42").build());
-    return Result.json(202, "{}");
-} catch (DispatchException e) {
-    return e.retryable() ? Result.retry(Duration.ofSeconds(5)) : Result.reject("dispatch refused");
 }
 ```
 </TabItem>

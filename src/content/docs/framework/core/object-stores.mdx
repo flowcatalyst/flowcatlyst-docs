@@ -32,6 +32,17 @@ characters, stored as given. Empty means `application/octet-stream`; anything el
 argument error) and nothing is stored. Both languages accept and refuse the same values.
 
 <LangTabs>
+<TabItem label="Go">
+
+```go
+err := photos.PutObject(ctx, "proofs/"+jobID+".jpg", objectstore.Object{Content: jpeg, ContentType: "image/jpeg"})
+obj, found, err := photos.GetObject(ctx, "proofs/"+jobID+".jpg")
+```
+
+A value stored without a type reads back as `objectstore.DefaultContentType`. Validation is
+`objectstore.CheckContentType`; a bad type is `ErrInvalidArgument`.
+
+</TabItem>
 <TabItem label="Java">
 
 ```java
@@ -42,17 +53,6 @@ return Response.bytes(200, photo.contentType(), photo.content());
 
 A value put without a type, or by an `ObjectStore` of your own written before content types existed,
 reads as `StoredObject.DEFAULT_CONTENT_TYPE`.
-
-</TabItem>
-<TabItem label="Go">
-
-```go
-err := photos.PutObject(ctx, "proofs/"+jobID+".jpg", objectstore.Object{Content: jpeg, ContentType: "image/jpeg"})
-obj, found, err := photos.GetObject(ctx, "proofs/"+jobID+".jpg")
-```
-
-A value stored without a type reads back as `objectstore.DefaultContentType`. Validation is
-`objectstore.CheckContentType`; a bad type is `ErrInvalidArgument`.
 
 </TabItem>
 </LangTabs>
@@ -71,32 +71,6 @@ configuration, and a leftover section fails start-up. It is the same pattern as
 [locks](/framework/core/locks/).
 
 <LangTabs>
-<TabItem label="Java">
-
-```java
-App.builder()
-    .module(
-        ObjectStoresModule.builder()
-            .store("archive", S3ObjectStores.s3("acme-archive").withPrefix("ingest/sets"))
-            .store("scratch", ObjectStoreFactories.folder(Path.of("/tmp/ingest")))
-            .defaultStore("archive")
-            .build());
-
-ObjectStore archive = app.get(ObjectStores.class).get("archive");
-archive.put("sets/2026-10-21/apply-1.json", bytes);
-Optional<byte[]> back = archive.get("sets/2026-10-21/apply-1.json");
-```
-
-| Factory | Driver | Needs |
-|---|---|---|
-| `ObjectStoreFactories.memory()` (`framework-objectstore`) | `memory`: this JVM only | nothing; for tests |
-| `ObjectStoreFactories.folder(directory)` | `folder`: a file per value under an absolute directory, created if missing | `APP_ENV` `local` or `test`; any other value fails start-up |
-| `S3ObjectStores.s3(bucket)` (`framework-objectstore-s3`) | `s3`: AWS SDK for Java 2 | an existing bucket; credentials and region from the SDK's default chains |
-
-The memory and folder factories take `withMaxBytes(n)`. S3 options are copies from `with...` methods:
-`withPrefix`, `withRegion`, `withEndpoint`, `withMaxBytes` and `withVerifyAtStartup`.
-
-</TabItem>
 <TabItem label="Go">
 
 ```go
@@ -122,6 +96,32 @@ data, found, err := archive.Get(ctx, "sets/2026-10-21/apply-1.json")
 `objectstore.MaxBytes(n)` sets the largest value (at least 1; default 64 MiB). S3 options:
 `s3store.Prefix`, `Region`, `Endpoint`, `MaxBytes`, `VerifyAtStartup`. `all.Get(name)` returns a store or
 an error naming the known stores; `all.Names()` lists them.
+
+</TabItem>
+<TabItem label="Java">
+
+```java
+App.builder()
+    .module(
+        ObjectStoresModule.builder()
+            .store("archive", S3ObjectStores.s3("acme-archive").withPrefix("ingest/sets"))
+            .store("scratch", ObjectStoreFactories.folder(Path.of("/tmp/ingest")))
+            .defaultStore("archive")
+            .build());
+
+ObjectStore archive = app.get(ObjectStores.class).get("archive");
+archive.put("sets/2026-10-21/apply-1.json", bytes);
+Optional<byte[]> back = archive.get("sets/2026-10-21/apply-1.json");
+```
+
+| Factory | Driver | Needs |
+|---|---|---|
+| `ObjectStoreFactories.memory()` (`framework-objectstore`) | `memory`: this JVM only | nothing; for tests |
+| `ObjectStoreFactories.folder(directory)` | `folder`: a file per value under an absolute directory, created if missing | `APP_ENV` `local` or `test`; any other value fails start-up |
+| `S3ObjectStores.s3(bucket)` (`framework-objectstore-s3`) | `s3`: AWS SDK for Java 2 | an existing bucket; credentials and region from the SDK's default chains |
+
+The memory and folder factories take `withMaxBytes(n)`. S3 options are copies from `with...` methods:
+`withPrefix`, `withRegion`, `withEndpoint`, `withMaxBytes` and `withVerifyAtStartup`.
 
 </TabItem>
 </LangTabs>

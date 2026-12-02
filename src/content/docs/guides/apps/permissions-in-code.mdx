@@ -140,6 +140,28 @@ Where the permissions come from depends on how the caller arrived:
 | A service calling your API with a platform access token | `scope` (the granted permissions), `roles` | Read from `scope` |
 
 <LangTabs>
+  <TabItem label="Go">
+    With the application framework, map roles to permissions once and guard routes:
+    ```go
+    auth.Permissions(auth.ScopesMapper().And(auth.ByRole(map[string][]string{
+        "orders:dispatcher": {"orders:sales:order:view", "orders:sales:order:cancel"},
+    })))
+    // route middleware answering 403 FORBIDDEN without it:
+    auth.Require("orders:sales:order:cancel")
+    ```
+    `ScopesMapper` takes a bearer token's `scope`; `ByRole` adds the permissions of each role a
+    session user holds.
+  </TabItem>
+  <TabItem label="Java">
+    With the application framework:
+    ```java
+    AuthModule.builder()
+        .permissions(PermissionMapper.scopes().and(PermissionMapper.byRole(Map.of(
+            "orders:dispatcher", Set.of("orders:sales:order:view", "orders:sales:order:cancel")))))
+    ```
+    Routes declared with `RouteOptions.requiresContext()` get a `Context` whose permissions you check
+    (see [sessions and login](/framework/web/sessions-and-login/)).
+  </TabItem>
   <TabItem label="TypeScript">
     ```ts
     // the same map as the roles you sync
@@ -173,28 +195,6 @@ Where the permissions come from depends on how the caller arrived:
     (`auth:fc-token`) permissions come from the token's `scope`, or from `/api/me` with
     `FLOWCATALYST_OIDC_PERMISSION_RESOLVER=api_me`. In a policy, type-hint `Authenticatable`, not your
     Eloquent `User`, or the check silently denies a token or session principal.
-  </TabItem>
-  <TabItem label="Go">
-    With the application framework, map roles to permissions once and guard routes:
-    ```go
-    auth.Permissions(auth.ScopesMapper().And(auth.ByRole(map[string][]string{
-        "orders:dispatcher": {"orders:sales:order:view", "orders:sales:order:cancel"},
-    })))
-    // route middleware answering 403 FORBIDDEN without it:
-    auth.Require("orders:sales:order:cancel")
-    ```
-    `ScopesMapper` takes a bearer token's `scope`; `ByRole` adds the permissions of each role a
-    session user holds.
-  </TabItem>
-  <TabItem label="Java">
-    With the application framework:
-    ```java
-    AuthModule.builder()
-        .permissions(PermissionMapper.scopes().and(PermissionMapper.byRole(Map.of(
-            "orders:dispatcher", Set.of("orders:sales:order:view", "orders:sales:order:cancel")))))
-    ```
-    Routes declared with `RouteOptions.requiresContext()` get a `Context` whose permissions you check
-    (see [sessions and login](/framework/web/sessions-and-login/)).
   </TabItem>
 </LangTabs>
 

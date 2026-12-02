@@ -28,6 +28,21 @@ normative rules are in the [write path specification](/framework/specs/write-pat
 ## The modules
 
 <LangTabs>
+<TabItem label="Go">
+
+```go
+d := Declared{db: database.Declare(app), outbox: usecase.Declare(app)}
+// ...
+runner, err := usecase.NewRunner(b, d.outbox, db)
+svc, err := orders.NewService(runner, b.Ids(), event.NewFactory(b.Clock(), b.Ids()))
+```
+
+`usecase.Declare(app)` declares the outbox module (id `outbox`) and contributes its migration set: the
+FlowCatalyst SDK's `outbox_messages` table byte for byte, then a migration widening `client_id`.
+`NewRunner` takes the returned `*Declared` as proof that the migrations are part of the application.
+`event.NewFactory(clock, ids)` makes event metadata. The packages are `usecase`, `event` and `id`.
+
+</TabItem>
 <TabItem label="Java">
 
 ```java
@@ -60,21 +75,6 @@ public void register(AppBuilder app) {
 ```
 
 </TabItem>
-<TabItem label="Go">
-
-```go
-d := Declared{db: database.Declare(app), outbox: usecase.Declare(app)}
-// ...
-runner, err := usecase.NewRunner(b, d.outbox, db)
-svc, err := orders.NewService(runner, b.Ids(), event.NewFactory(b.Clock(), b.Ids()))
-```
-
-`usecase.Declare(app)` declares the outbox module (id `outbox`) and contributes its migration set: the
-FlowCatalyst SDK's `outbox_messages` table byte for byte, then a migration widening `client_id`.
-`NewRunner` takes the returned `*Declared` as proof that the migrations are part of the application.
-`event.NewFactory(clock, ids)` makes event metadata. The packages are `usecase`, `event` and `id`.
-
-</TabItem>
 </LangTabs>
 
 Use cases run against the **default** database instance only.
@@ -86,6 +86,30 @@ write nothing. Child collections belong to the aggregate: they are saved with it
 version.
 
 <LangTabs>
+<TabItem label="Go">
+
+The aggregate knows nothing of storage. It names itself for the audit row (`AuditEntity()`, which
+returns a `usecase.Entity`). The runner wraps it in one of two types that carry what storage needs:
+
+- `usecase.NewFresh(cx, a)` is a new aggregate for the Context's client, written by `usecase.Insert` at
+  version 1.
+- `usecase.LoadedFrom(client, version, a)` is what a repository's `Find` returns, written by
+  `usecase.Update` or `usecase.Delete` where id, client and version still match.
+
+A loaded aggregate cannot be inserted and a new one cannot be updated: they are different types.
+
+Ids are generic: `id.ID[K]` for a marker type `K`, so `id.ID[OrderKind]` and `id.ID[LineKind]` are
+different types.
+
+```go
+// OrderID is an order's id, ord_ and a TSID.
+type OrderID = id.ID[OrderKind]
+```
+
+`id.New[K](ids)` and `id.Parse[K]` make and read them. They marshal as text, bind and scan through
+`driver.Valuer` and `sql.Scanner`, and the zero id is never stored.
+
+</TabItem>
 <TabItem label="Java">
 
 An aggregate is a record implementing `Aggregate`: `id()` (a typed id), `client()` (the `ClientId` it
@@ -112,30 +136,6 @@ Ids are typed records, usually a prefix and a TSID: `new OrderId(ids.generate("o
 plus 13 time-ordered characters, monotonic within the application.
 
 </TabItem>
-<TabItem label="Go">
-
-The aggregate knows nothing of storage. It names itself for the audit row (`AuditEntity()`, which
-returns a `usecase.Entity`). The runner wraps it in one of two types that carry what storage needs:
-
-- `usecase.NewFresh(cx, a)` is a new aggregate for the Context's client, written by `usecase.Insert` at
-  version 1.
-- `usecase.LoadedFrom(client, version, a)` is what a repository's `Find` returns, written by
-  `usecase.Update` or `usecase.Delete` where id, client and version still match.
-
-A loaded aggregate cannot be inserted and a new one cannot be updated: they are different types.
-
-Ids are generic: `id.ID[K]` for a marker type `K`, so `id.ID[OrderKind]` and `id.ID[LineKind]` are
-different types.
-
-```go
-// OrderID is an order's id, ord_ and a TSID.
-type OrderID = id.ID[OrderKind]
-```
-
-`id.New[K](ids)` and `id.Parse[K]` make and read them. They marshal as text, bind and scan through
-`driver.Valuer` and `sql.Scanner`, and the zero id is never stored.
-
-</TabItem>
 </LangTabs>
 
 ## 2. Repositories
@@ -144,6 +144,26 @@ You write the repository, with explicit SQL (or [checked SQL](/framework/core/ch
 outside the transaction and writes inside the attempt's transaction.
 
 <LangTabs>
+<TabItem label="Go">
+
+It implements `usecase.Repository[A, I]`:
+
+```go
+type Repository[A any, I comparable] interface {
+	Find(ctx context.Context, db *database.DB, client fw.ClientID, id I) (Loaded[A], bool, error)
+	Insert(ctx context.Context, tx *database.Tx, client fw.ClientID, a A) error
+	Update(ctx context.Context, tx *database.Tx, client fw.ClientID, a A, v VersionCheck) (int64, error)
+	Delete(ctx context.Context, tx *database.Tx, client fw.ClientID, a A, v VersionCheck) (int64, error)
+}
+```
+
+`Find` filters by client and returns the stored version. `Insert` stores version 1. `Update` and
+`Delete` match id, client and version (`VersionCheck{Expected, Next}`, which the runner computes) and
+return the **root row's row count**. The demo's repository runs sqlc's generated queries.
+`usecasetest.Repository` checks that an implementation keeps the contract (stale writes affect no row,
+`Find` filters by client).
+
+</TabItem>
 <TabItem label="Java">
 
 It implements `Repository<I, A>`:
@@ -175,26 +195,6 @@ public int update(Tx tx, Order order) throws SQLException {
 ```
 
 </TabItem>
-<TabItem label="Go">
-
-It implements `usecase.Repository[A, I]`:
-
-```go
-type Repository[A any, I comparable] interface {
-	Find(ctx context.Context, db *database.DB, client fw.ClientID, id I) (Loaded[A], bool, error)
-	Insert(ctx context.Context, tx *database.Tx, client fw.ClientID, a A) error
-	Update(ctx context.Context, tx *database.Tx, client fw.ClientID, a A, v VersionCheck) (int64, error)
-	Delete(ctx context.Context, tx *database.Tx, client fw.ClientID, a A, v VersionCheck) (int64, error)
-}
-```
-
-`Find` filters by client and returns the stored version. `Insert` stores version 1. `Update` and
-`Delete` match id, client and version (`VersionCheck{Expected, Next}`, which the runner computes) and
-return the **root row's row count**. The demo's repository runs sqlc's generated queries.
-`usecasetest.Repository` checks that an implementation keeps the contract (stale writes affect no row,
-`Find` filters by client).
-
-</TabItem>
 </LangTabs>
 
 ### Optimistic locking
@@ -213,53 +213,6 @@ A use case is defined once and run many times. It has a name matching `[a-z][a-z
 in logs, metrics and the audit row.
 
 <LangTabs>
-<TabItem label="Java">
-
-`UseCase.named(name, CommandType.class, EventClass.class)` starts a builder (abridged from
-`OrderUseCases`):
-
-```java
-UseCase.named("add-line", AddLine.class, OrderLineAdded.class)
-    .validate(
-        (context, command) ->
-            command.quantity() <= 0
-                ? Optional.of(UseCaseError.validation("QUANTITY_INVALID", "The quantity must be positive."))
-                : Optional.empty())
-    .authorize(PRINCIPAL_REQUIRED)
-    .conflict(ConflictPolicy.retry(3, Duration.ofMillis(25)))
-    .execute(
-        (context, command) -> {
-          Optional<Order> found = repository.find(database, context.client(), new OrderId(command.orderId()));
-          if (found.isEmpty()) {
-            return Decision.reject(UseCaseError.notFound("ORDER_NOT_FOUND", "There is no such order."));
-          }
-          Order updated = found.get().withLine(newLine);
-          return Plan.save(updated, repository, new OrderLineAdded(...));
-        });
-```
-
-| Part | Required | Contract |
-|---|---|---|
-| name | yes | `[a-z][a-z0-9-]*` |
-| `validate(Check)` | no | checks the command's shape without loading data; returns `Optional<UseCaseError>` |
-| `authorize(Check)` | **yes** | resource-level access check, same shape. `Authorize.PUBLIC` declares an operation deliberately open. Calling `execute(...)` without one throws `IllegalStateException` when the use case is *defined* |
-| `conflict(ConflictPolicy)` | no | `ConflictPolicy.fail()` (the default) or `ConflictPolicy.retry(maxAttempts, backoff)` |
-| `load(Load, whenMissing)`, `authorizeLoaded(LoadedCheck)` | no | a use case on one stored record (below) |
-| `execute(Execute)` | yes | loads what it needs (once), applies the rules, returns a `Decision` |
-
-A `Check<C>` is `Optional<UseCaseError> check(Context context, C command) throws Exception`. Each phase
-receives the `Context` and the command. The authorize step in the example is a `Check<Object>` shared
-by all three use cases:
-
-```java
-private static final Check<Object> PRINCIPAL_REQUIRED =
-    (context, command) ->
-        context.principal() == null
-            ? Optional.of(UseCaseError.authorization("PRINCIPAL_REQUIRED", "Sign in to change orders."))
-            : Optional.empty();
-```
-
-</TabItem>
 <TabItem label="Go">
 
 A use case is an **interface**, `usecase.UseCase[C, E]`, with four methods: `Name`, `Validate`,
@@ -312,6 +265,53 @@ from `Execute` for an idempotent no-op — `Committed.Changed()` returns `false`
 [not released yet](#plans-and-no-change-outcomes).
 
 </TabItem>
+<TabItem label="Java">
+
+`UseCase.named(name, CommandType.class, EventClass.class)` starts a builder (abridged from
+`OrderUseCases`):
+
+```java
+UseCase.named("add-line", AddLine.class, OrderLineAdded.class)
+    .validate(
+        (context, command) ->
+            command.quantity() <= 0
+                ? Optional.of(UseCaseError.validation("QUANTITY_INVALID", "The quantity must be positive."))
+                : Optional.empty())
+    .authorize(PRINCIPAL_REQUIRED)
+    .conflict(ConflictPolicy.retry(3, Duration.ofMillis(25)))
+    .execute(
+        (context, command) -> {
+          Optional<Order> found = repository.find(database, context.client(), new OrderId(command.orderId()));
+          if (found.isEmpty()) {
+            return Decision.reject(UseCaseError.notFound("ORDER_NOT_FOUND", "There is no such order."));
+          }
+          Order updated = found.get().withLine(newLine);
+          return Plan.save(updated, repository, new OrderLineAdded(...));
+        });
+```
+
+| Part | Required | Contract |
+|---|---|---|
+| name | yes | `[a-z][a-z0-9-]*` |
+| `validate(Check)` | no | checks the command's shape without loading data; returns `Optional<UseCaseError>` |
+| `authorize(Check)` | **yes** | resource-level access check, same shape. `Authorize.PUBLIC` declares an operation deliberately open. Calling `execute(...)` without one throws `IllegalStateException` when the use case is *defined* |
+| `conflict(ConflictPolicy)` | no | `ConflictPolicy.fail()` (the default) or `ConflictPolicy.retry(maxAttempts, backoff)` |
+| `load(Load, whenMissing)`, `authorizeLoaded(LoadedCheck)` | no | a use case on one stored record (below) |
+| `execute(Execute)` | yes | loads what it needs (once), applies the rules, returns a `Decision` |
+
+A `Check<C>` is `Optional<UseCaseError> check(Context context, C command) throws Exception`. Each phase
+receives the `Context` and the command. The authorize step in the example is a `Check<Object>` shared
+by all three use cases:
+
+```java
+private static final Check<Object> PRINCIPAL_REQUIRED =
+    (context, command) ->
+        context.principal() == null
+            ? Optional.of(UseCaseError.authorization("PRINCIPAL_REQUIRED", "Sign in to change orders."))
+            : Optional.empty();
+```
+
+</TabItem>
 </LangTabs>
 
 **Load once.** `execute` finds each aggregate once; if it needs fresher state the attempt has failed
@@ -327,6 +327,14 @@ and permissions, see [Context](/framework/core/context/)). Two checks ship with 
   this.
 
 <LangTabs>
+<TabItem label="Go">
+
+`usecase.Public()` and `usecase.RequireService(cx)`, returned from `Authorize`. A service principal has
+kind `fw.PrincipalService`; `fw.ServiceContextFor(client, principal)` makes the context for a provider
+webhook. The tests show a user, a field worker, a principal of no kind and a user holding every
+permission all being refused.
+
+</TabItem>
 <TabItem label="Java">
 
 `Authorize.PUBLIC` and `Authorize.SERVICE`. Inside your own check, `Authorize.requireService(context)`
@@ -341,14 +349,6 @@ UseCase.named("record-delivery", RecordDelivery.class, DeliveryRecorded.class)
 Context ctx = Context.ofService(new ClientId("acme"), new PrincipalId("svc:courier-webhook"));
 useCases.run(recordDelivery, ctx, command);
 ```
-
-</TabItem>
-<TabItem label="Go">
-
-`usecase.Public()` and `usecase.RequireService(cx)`, returned from `Authorize`. A service principal has
-kind `fw.PrincipalService`; `fw.ServiceContextFor(client, principal)` makes the context for a provider
-webhook. The tests show a user, a field worker, a principal of no kind and a user holding every
-permission all being refused.
 
 </TabItem>
 </LangTabs>
@@ -366,6 +366,23 @@ error from the record-level check when the rule must not reveal that the record 
 is `INTERNAL` / `LOAD`; a failing check is `INTERNAL` / `AUTHORIZE`.
 
 <LangTabs>
+<TabItem label="Go">
+
+`usecase.LoadedUseCase[C, E, L]` is a second interface, registered with `usecase.DefineLoaded`; plain
+use cases are unchanged. It has `Name`, `Validate` and `Authorize` as before, then:
+
+- `Load(ctx, cx, cmd, db) (record L, found bool, err error)`
+- `WhenMissing() *usecase.Error`
+- `AuthorizeLoaded(ctx, cx, cmd, record L) error`
+- `Execute(ctx, cx, cmd, record L, db)`
+
+The record-level check is part of the type, so a use case that forgets it, or declares it with a
+drifted signature, does not compile; the runner never skips it. A use case with no record-level rule
+says so by embedding `usecase.NoRecordCheck[C, L]`, which permits every record. (Java makes
+`authorizeLoaded` an optional builder call; Go makes the same choice explicit.) `Find` filters by
+client, so another client's record is missing.
+
+</TabItem>
 <TabItem label="Java">
 
 ```java
@@ -386,23 +403,6 @@ UseCase.named("add-comment", AddComment.class, TicketCommented.class)
 required.
 
 </TabItem>
-<TabItem label="Go">
-
-`usecase.LoadedUseCase[C, E, L]` is a second interface, registered with `usecase.DefineLoaded`; plain
-use cases are unchanged. It has `Name`, `Validate` and `Authorize` as before, then:
-
-- `Load(ctx, cx, cmd, db) (record L, found bool, err error)`
-- `WhenMissing() *usecase.Error`
-- `AuthorizeLoaded(ctx, cx, cmd, record L) error`
-- `Execute(ctx, cx, cmd, record L, db)`
-
-The record-level check is part of the type, so a use case that forgets it, or declares it with a
-drifted signature, does not compile; the runner never skips it. A use case with no record-level rule
-says so by embedding `usecase.NoRecordCheck[C, L]`, which permits every record. (Java makes
-`authorizeLoaded` an optional builder call; Go makes the same choice explicit.) `Find` filters by
-client, so another client's record is missing.
-
-</TabItem>
 </LangTabs>
 
 ### Plans and no-change outcomes
@@ -418,6 +418,17 @@ events to publish. Every plan carries at least one event; the **first is the use
 Events are written in step order.
 
 <LangTabs>
+<TabItem label="Go">
+
+Return `(*Plan[E], error)`; a non-nil error that is a `*usecase.Error` is the rejection.
+
+- `usecase.NewPlan(firstEvent, steps...)`: the first event is the result.
+- Steps: `usecase.Insert(fresh, repo)`, `usecase.Update(loaded, repo)`, `usecase.Delete(loaded, repo)`,
+  `usecase.Append(row, appender)`, `usecase.Push(topic, type, data, opts...)`.
+- `plan.Emit(event)` adds a further event; `plan.Dispatch(job)` adds a [dispatch
+  job](#dispatch-jobs).
+
+</TabItem>
 <TabItem label="Java">
 
 `Decision.reject(UseCaseError)` is a `Rejected`. `Decision.noChange()` (or
@@ -433,17 +444,6 @@ or polluting `business_rule` failure metrics. Otherwise return a `Plan`:
 - `.andPush(Push.of(topic, type, data))` adds a [push to clients](/framework/web/push/).
 
 `Plan.save` is generic in the aggregate type, so the repository must match it.
-
-</TabItem>
-<TabItem label="Go">
-
-Return `(*Plan[E], error)`; a non-nil error that is a `*usecase.Error` is the rejection.
-
-- `usecase.NewPlan(firstEvent, steps...)`: the first event is the result.
-- Steps: `usecase.Insert(fresh, repo)`, `usecase.Update(loaded, repo)`, `usecase.Delete(loaded, repo)`,
-  `usecase.Append(row, appender)`, `usecase.Push(topic, type, data, opts...)`.
-- `plan.Emit(event)` adds a further event; `plan.Dispatch(job)` adds a [dispatch
-  job](#dispatch-jobs).
 
 </TabItem>
 </LangTabs>
@@ -462,6 +462,29 @@ and must not become the audit row's subject. Write them with an **appender**, a 
 application's INSERT, and add them to the plan.
 
 <LangTabs>
+<TabItem label="Go">
+
+An `Appender[R]` has `Append(ctx, tx *database.Tx, row R) error`:
+
+```go
+// journal appends entries; with fail set it fails.
+type journal struct{ fail error }
+
+func (j journal) Append(ctx context.Context, tx *database.Tx, e entry) error { /* INSERT */ }
+
+return usecase.NewPlan(e.created(cx, t1),
+	usecase.Append(entry{client: cx.Client(), thing: t1.id, note: "before"}, journal{}), // first in the plan, yet not the audit subject
+	usecase.Insert(usecase.NewFresh(cx, t1), thingRepo{}),
+	usecase.Append(entry{client: cx.Client(), thing: t1.id, note: "after"}, journal{}),
+), nil
+```
+
+The row carries everything it stores, its client included: take it from the Context when the plan is
+built, because the runner's client check covers aggregates only. A plan of appends and no aggregate
+step is refused as `INTERNAL` / `APPEND_ONLY_PLAN` (logged as a bug): appends belong to an aggregate
+change.
+
+</TabItem>
 <TabItem label="Java">
 
 An `Appender<R>` is `void append(Tx tx, R row) throws SQLException`:
@@ -488,29 +511,6 @@ offered on a plan that already has a step). A throwing appender fails the attemp
 `UNIQUE_VIOLATION` for a unique constraint, otherwise `INTERNAL` / `PERSIST`.
 
 </TabItem>
-<TabItem label="Go">
-
-An `Appender[R]` has `Append(ctx, tx *database.Tx, row R) error`:
-
-```go
-// journal appends entries; with fail set it fails.
-type journal struct{ fail error }
-
-func (j journal) Append(ctx context.Context, tx *database.Tx, e entry) error { /* INSERT */ }
-
-return usecase.NewPlan(e.created(cx, t1),
-	usecase.Append(entry{client: cx.Client(), thing: t1.id, note: "before"}, journal{}), // first in the plan, yet not the audit subject
-	usecase.Insert(usecase.NewFresh(cx, t1), thingRepo{}),
-	usecase.Append(entry{client: cx.Client(), thing: t1.id, note: "after"}, journal{}),
-), nil
-```
-
-The row carries everything it stores, its client included: take it from the Context when the plan is
-built, because the runner's client check covers aggregates only. A plan of appends and no aggregate
-step is refused as `INTERNAL` / `APPEND_ONLY_PLAN` (logged as a bug): appends belong to an aggregate
-change.
-
-</TabItem>
 </LangTabs>
 
 - An append is written **in plan order**: right after the steps added before it (so it may refer to
@@ -527,6 +527,19 @@ a version column, and placing it first would make it the audit row's subject.
 ## 4. Running a use case
 
 <LangTabs>
+<TabItem label="Go">
+
+```go
+committed, err := placeOrder.Run(ctx, cx, PlaceOrder{Customer: "Ada Lovelace"})
+if ue, ok := usecase.AsError(err); ok {
+	// ue.Kind(), ue.Code(), ue.Message(), ue.Details(), ue.Status()
+}
+ev := committed.Event()
+```
+
+`Run` returns `(Committed[E], error)`; the error is always a `*usecase.Error`.
+
+</TabItem>
 <TabItem label="Java">
 
 ```java
@@ -543,19 +556,6 @@ return switch (result) {
   case UseCaseResult.Failed<?> failed -> failed.error().kind() + " " + failed.error().code();
 };
 ```
-
-</TabItem>
-<TabItem label="Go">
-
-```go
-committed, err := placeOrder.Run(ctx, cx, PlaceOrder{Customer: "Ada Lovelace"})
-if ue, ok := usecase.AsError(err); ok {
-	// ue.Kind(), ue.Code(), ue.Message(), ue.Details(), ue.Status()
-}
-ev := committed.Event()
-```
-
-`Run` returns `(Committed[E], error)`; the error is always a `*usecase.Error`.
 
 </TabItem>
 </LangTabs>
@@ -600,17 +600,6 @@ want `retry`; opt in where you define them. A test that runs two of them at once
 claiming one order) is what finds a missing opt-in.
 
 <LangTabs>
-<TabItem label="Java">
-
-```java
-UseCase.named("add-line", AddLine.class, OrderLineAdded.class)
-    .validate(...)
-    .authorize(PRINCIPAL_REQUIRED)
-    .conflict(ConflictPolicy.retry(3, Duration.ofMillis(25)))   // without this line: ConflictPolicy.fail()
-    .execute(...);
-```
-
-</TabItem>
 <TabItem label="Go">
 
 ```go
@@ -622,6 +611,17 @@ def, err := usecase.Define(runner, AddLineUseCase{...}, usecase.WithConflictPoli
 ```
 
 `usecase.Fail()` is the default. Every attempt reloads, so the retry sees the other writer's change.
+
+</TabItem>
+<TabItem label="Java">
+
+```java
+UseCase.named("add-line", AddLine.class, OrderLineAdded.class)
+    .validate(...)
+    .authorize(PRINCIPAL_REQUIRED)
+    .conflict(ConflictPolicy.retry(3, Duration.ofMillis(25)))   // without this line: ConflictPolicy.fail()
+    .execute(...);
+```
 
 </TabItem>
 </LangTabs>
@@ -657,6 +657,17 @@ Work that owns the transaction (a receiver's idempotency step) can run a use cas
 delivery's record, the use case's writes, its events and its audit row commit together or not at all.
 
 <LangTabs>
+<TabItem label="Go">
+
+`Defined.RunJoined(ctx, cx, cmd, tx)` runs the same attempts on a `*database.Tx` the caller owns, for
+example the one `flowcatalyst.Once` hands to its work. Each attempt runs under a savepoint; a stale
+aggregate, a serialization failure, a deadlock, a unique violation or any failed step rolls back **to
+the savepoint**, so the caller's earlier work survives and the transaction stays usable. The runner
+never commits or rolls back the caller's transaction: `Committed` means "applied in your transaction".
+It is a method of the defined use case, not of the runner, because Go has no generic methods.
+`usecasetest.Begin` plays the caller in tests.
+
+</TabItem>
 <TabItem label="Java">
 
 ```java
@@ -672,17 +683,6 @@ READ COMMITTED, which `once` uses). The connection must be in a transaction, els
 `IllegalArgumentException`.
 
 </TabItem>
-<TabItem label="Go">
-
-`Defined.RunJoined(ctx, cx, cmd, tx)` runs the same attempts on a `*database.Tx` the caller owns, for
-example the one `flowcatalyst.Once` hands to its work. Each attempt runs under a savepoint; a stale
-aggregate, a serialization failure, a deadlock, a unique violation or any failed step rolls back **to
-the savepoint**, so the caller's earlier work survives and the transaction stays usable. The runner
-never commits or rolls back the caller's transaction: `Committed` means "applied in your transaction".
-It is a method of the defined use case, not of the runner, because Go has no generic methods.
-`usecasetest.Begin` plays the caller in tests.
-
-</TabItem>
 </LangTabs>
 
 What still does not compose: reads through a repository's `find` use their own connections and do not
@@ -696,22 +696,6 @@ A domain event carries **metadata** and its own **data fields**. The type is fou
 `application:domain:aggregate:action`, each matching `[a-z][a-z0-9-]*`.
 
 <LangTabs>
-<TabItem label="Java">
-
-A domain event is a record implementing `DomainEvent`, with `EventMetadata metadata()` first:
-
-```java
-public static final EventType PLACED = new EventType("orders", "sales", "order", "placed");
-
-public record OrderPlaced(EventMetadata metadata, String orderId, String customer)
-    implements DomainEvent {}
-```
-
-`events.metadata(context, OrderEvents.PLACED, order.id())` (an `Events`, provided by `UseCaseModule`)
-fills in the metadata. The event's **data payload is the record's own fields** as JSON (Jackson 3;
-records only), without `metadata`. Keep event records plain: strings, numbers, nested records, lists.
-
-</TabItem>
 <TabItem label="Go">
 
 An event is a struct with its data as json-tagged fields (the Java record's component names) and its
@@ -739,6 +723,22 @@ func (e OrderLineAdded) Metadata() event.Metadata { return e.Meta }
 options that make it write what Jackson writes (times as Java's `Instant.toString`, floats as Java's
 `Double.toString`, upper-case `\u` escapes). Use pointers with `omitzero` for optional data (Jackson's
 `NON_NULL`); a nil slice is written `[]`.
+
+</TabItem>
+<TabItem label="Java">
+
+A domain event is a record implementing `DomainEvent`, with `EventMetadata metadata()` first:
+
+```java
+public static final EventType PLACED = new EventType("orders", "sales", "order", "placed");
+
+public record OrderPlaced(EventMetadata metadata, String orderId, String customer)
+    implements DomainEvent {}
+```
+
+`events.metadata(context, OrderEvents.PLACED, order.id())` (an `Events`, provided by `UseCaseModule`)
+fills in the metadata. The event's **data payload is the record's own fields** as JSON (Jackson 3;
+records only), without `metadata`. Keep event records plain: strings, numbers, nested records, lists.
 
 </TabItem>
 </LangTabs>
@@ -779,6 +779,14 @@ them unchanged (see [The transactional outbox](/concepts/outbox/)):
   the operation is recorded. Take care not to put secrets in it.
 
 <LangTabs>
+<TabItem label="Go">
+
+The command implements `usecase.AuditData`, returning ordered fields (`usecase.Field("customer", ...)`):
+Java's `LinkedHashMap` order, which a Go map cannot keep. The outbox rows (`EVENT`, `DISPATCH_JOB`,
+`AUDIT_LOG`) are written with the shared `conformance/sql/outbox/insert.sql` and equal
+`conformance/outbox/outbox.json` byte for byte, payload text included.
+
+</TabItem>
 <TabItem label="Java">
 
 The command implements `AuditData` (`Map<String, Object> auditData()`):
@@ -791,14 +799,6 @@ public record PlaceOrder(String customer) implements AuditData {
   }
 }
 ```
-
-</TabItem>
-<TabItem label="Go">
-
-The command implements `usecase.AuditData`, returning ordered fields (`usecase.Field("customer", ...)`):
-Java's `LinkedHashMap` order, which a Go map cannot keep. The outbox rows (`EVENT`, `DISPATCH_JOB`,
-`AUDIT_LOG`) are written with the shared `conformance/sql/outbox/insert.sql` and equal
-`conformance/outbox/outbox.json` byte for byte, payload text included.
 
 </TabItem>
 </LangTabs>
@@ -820,6 +820,24 @@ transaction, and the platform's outbox processor sends it to `/api/dispatch-jobs
 jobs](/concepts/dispatch-jobs/) for what the platform does with them.
 
 <LangTabs>
+<TabItem label="Go">
+
+```go
+job, err := usecase.NewDispatchJob("test:things:notify", "https://hooks.example.com/n", usecase.JobID("job-1"))
+if err != nil {
+	return nil, err
+}
+plan := usecase.NewPlan(ev, steps...).Dispatch(job)
+```
+
+`NewDispatchJob(code, targetURL, options...)` checks every rule of the specification with the Java
+builder's messages. Options include `JobID`, `KindOf`, `TextPayload(text, contentType)`,
+`JSONPayload(v)`, `DataOnly`, `MessageGroup`, `Mode`, `Sequence`, `TimeoutSeconds`, `MaxRetries`,
+`Metadata(key, value)`, `Queue`, `ExternalID`, `EventID`, `SubscriptionID`, `ServiceAccountID`,
+`DispatchPoolID`, `PlatformClientID`, `IdempotencyKey` and `ConnectionID`. `Plan.Dispatch` writes it
+after the events and before the audit row.
+
+</TabItem>
 <TabItem label="Java">
 
 ```java
@@ -846,24 +864,6 @@ DispatchJob.builder("orders:billing:export", TARGET)
 
 The payload is `payload(text, contentType)` or `jsonPayload(value)` (Jackson, `application/json`);
 `kind(EVENT)` changes the kind; `id(...)` sets the job id.
-
-</TabItem>
-<TabItem label="Go">
-
-```go
-job, err := usecase.NewDispatchJob("test:things:notify", "https://hooks.example.com/n", usecase.JobID("job-1"))
-if err != nil {
-	return nil, err
-}
-plan := usecase.NewPlan(ev, steps...).Dispatch(job)
-```
-
-`NewDispatchJob(code, targetURL, options...)` checks every rule of the specification with the Java
-builder's messages. Options include `JobID`, `KindOf`, `TextPayload(text, contentType)`,
-`JSONPayload(v)`, `DataOnly`, `MessageGroup`, `Mode`, `Sequence`, `TimeoutSeconds`, `MaxRetries`,
-`Metadata(key, value)`, `Queue`, `ExternalID`, `EventID`, `SubscriptionID`, `ServiceAccountID`,
-`DispatchPoolID`, `PlatformClientID`, `IdempotencyKey` and `ConnectionID`. `Plan.Dispatch` writes it
-after the events and before the audit row.
 
 </TabItem>
 </LangTabs>
@@ -914,6 +914,12 @@ Screens and lists do not load aggregates. They use plain typed queries on the da
 [checked SQL](/framework/core/checked-sql/). Always filter by `client_id`.
 
 <LangTabs>
+<TabItem label="Go">
+
+Reads go through sqlc-generated queries (or `database.DB` directly) and the pool. There is no
+framework JDBC-style helper to learn: see [Checked SQL](/framework/core/checked-sql/).
+
+</TabItem>
 <TabItem label="Java">
 
 ```java
@@ -954,12 +960,6 @@ types either carry no zone or the JVM's default one, so the helper does not gues
 `timestamp.toInstant()`, `localDateTime.toInstant(ZoneOffset.UTC)` (choose the zone yourself),
 `offsetDateTime.toInstant()`. A `LocalDate` is passed as its ISO text with an explicit cast in the SQL
 (`localDate.toString()` bound to `?::date`), or the query is written as checked SQL.
-
-</TabItem>
-<TabItem label="Go">
-
-Reads go through sqlc-generated queries (or `database.DB` directly) and the pool. There is no
-framework JDBC-style helper to learn: see [Checked SQL](/framework/core/checked-sql/).
 
 </TabItem>
 </LangTabs>

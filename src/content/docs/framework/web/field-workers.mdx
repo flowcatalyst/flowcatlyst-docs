@@ -31,21 +31,6 @@ nonces below derive from them). Without either, start-up fails with a message th
 authorization scheme then works on every route that requires a context; without the opt-in it is answered `401`.
 
 <LangTabs>
-<TabItem label="Java">
-
-```java
-AuthModule.builder()
-    .application(new ApplicationCode("orders"))     // a token's audience must equal this
-    .fieldWorkers(FieldOptions.builder()
-        .permissions(FieldPermissions.byDeviceMode(Set.of("orders:gate:open", "orders:gate:view"), Set.of("orders:gate:view")))
-        .replayCache(lookup -> RedisFieldReplayCache.create(lookup.get(RedisConnections.class).defaultInstance()))
-        .build())
-    .build()
-```
-
-`FieldOptions` also takes `proofWindow` (default 24 hours).
-
-</TabItem>
 <TabItem label="Go">
 
 ```go
@@ -64,6 +49,21 @@ m, err := d.Build(ctx, b,
 
 The OpenAPI document is written in the declare phase, before `Build`, so pass `auth.DeclareFieldWorkers()` to
 `auth.Declare` as well as `auth.FieldWorkers` to `Build`. `Build` fails when only one of them is given.
+
+</TabItem>
+<TabItem label="Java">
+
+```java
+AuthModule.builder()
+    .application(new ApplicationCode("orders"))     // a token's audience must equal this
+    .fieldWorkers(FieldOptions.builder()
+        .permissions(FieldPermissions.byDeviceMode(Set.of("orders:gate:open", "orders:gate:view"), Set.of("orders:gate:view")))
+        .replayCache(lookup -> RedisFieldReplayCache.create(lookup.get(RedisConnections.class).defaultInstance()))
+        .build())
+    .build()
+```
+
+`FieldOptions` also takes `proofWindow` (default 24 hours).
 
 </TabItem>
 </LangTabs>
@@ -113,11 +113,6 @@ warning saying so: with more than one replica a captured proof can be replayed a
 window. Applications with several replicas pass the Redis cache (key `fw:dpop:{jkt}:{jti}`, `SET NX PX`):
 
 <LangTabs>
-<TabItem label="Java">
-
-`RedisFieldReplayCache`, in `framework-auth-redis`.
-
-</TabItem>
 <TabItem label="Go">
 
 ```go
@@ -125,6 +120,11 @@ cache, err := authredis.ReplayCacheOf(clients) // the default Redis instance
 // ...
 auth.FieldReplay(cache)
 ```
+
+</TabItem>
+<TabItem label="Java">
+
+`RedisFieldReplayCache`, in `framework-auth-redis`.
 
 </TabItem>
 </LangTabs>
@@ -148,6 +148,16 @@ worker as a principal of kind `FIELD_WORKER` with no `clients`; return the platf
 you do not recognise.
 
 <LangTabs>
+<TabItem label="Go">
+
+```go
+rt.HandleContext("POST /api/field/only", handler, httpfw.With(auth.RequireSource(auth.SourceField)))
+rt.HandleContext("POST /api/field/never", handler, httpfw.With(auth.RequireSource(auth.SourceSession, auth.SourceBearer)))
+```
+
+`auth.Current(r)` gives the `Authenticated` with `Source` `auth.SourceField` and `Field`, a `*auth.FieldPrincipal`.
+
+</TabItem>
 <TabItem label="Java">
 
 ```java
@@ -158,16 +168,6 @@ routes.post("/api/v1/gates/open", gates::open,
 
 Optional<FieldPrincipal> worker = Auth.current(request).orElseThrow().field();
 ```
-
-</TabItem>
-<TabItem label="Go">
-
-```go
-rt.HandleContext("POST /api/field/only", handler, httpfw.With(auth.RequireSource(auth.SourceField)))
-rt.HandleContext("POST /api/field/never", handler, httpfw.With(auth.RequireSource(auth.SourceSession, auth.SourceBearer)))
-```
-
-`auth.Current(r)` gives the `Authenticated` with `Source` `auth.SourceField` and `Field`, a `*auth.FieldPrincipal`.
 
 </TabItem>
 </LangTabs>
@@ -195,13 +195,6 @@ nothing. If it **throws or returns an error**, the request answers `503 UNAVAILA
 resolver given wins.
 
 <LangTabs>
-<TabItem label="Java">
-
-```java
-FieldOptions.builder().permissionResolver((request, worker) -> /* permissions */ ...)
-```
-
-</TabItem>
 <TabItem label="Go">
 
 ```go
@@ -209,6 +202,13 @@ auth.FieldWorkers(auth.FieldPermissionsFrom(
 	func(ctx context.Context, p auth.FieldPrincipal) ([]string, error) {
 		return roles.PermissionsOf(ctx, p.WorkerID, p.ClientIdentifier) // your database
 	}))
+```
+
+</TabItem>
+<TabItem label="Java">
+
+```java
+FieldOptions.builder().permissionResolver((request, worker) -> /* permissions */ ...)
 ```
 
 </TabItem>
@@ -225,6 +225,13 @@ action that cannot wait (opening a gate, releasing a load), add the live check. 
 `platform:iam:field-token:introspect`.
 
 <LangTabs>
+<TabItem label="Go">
+
+```go
+rt.HandleContext("POST /api/gate/open", open, httpfw.With(fc.RequireLiveField(30*time.Second)))
+```
+
+</TabItem>
 <TabItem label="Java">
 
 ```java
@@ -232,13 +239,6 @@ routes.post("/api/v1/gates/open", gates::open,
     RouteOptions.requiresContext()
         .with(Auth.requireSource(Authenticated.Source.FIELD))
         .with(RequireLiveField.of(app, Duration.ofSeconds(30))));
-```
-
-</TabItem>
-<TabItem label="Go">
-
-```go
-rt.HandleContext("POST /api/gate/open", open, httpfw.With(fc.RequireLiveField(30*time.Second)))
 ```
 
 </TabItem>
@@ -262,23 +262,6 @@ needs is rejected, not retried; an error returned from the handler is a transien
 again. See [receivers](/framework/flowcatalyst/receivers/).
 
 <LangTabs>
-<TabItem label="Java">
-
-```java
-Receivers receivers = app.get(Receivers.class);
-receivers.onFieldRevocation((ctx, event) -> {
-  switch (event) {
-    case FieldRevocation.WorkerSuspended w -> assignments.dropFor(w.workerId());
-    case FieldRevocation.DeviceRevoked d -> gates.closeFor(d.deviceId());
-    case FieldRevocation.SessionRevoked s -> gates.closeSession(s.sessionId());
-  }
-});
-```
-
-Subscribe with `FieldRevocation.subscription(code, "/fc/dispatch")`. To end a revoked worker's push streams from the same
-handler: `pushes.endStreams(PushHolders.of(event))`.
-
-</TabItem>
 <TabItem label="Go">
 
 ```go
@@ -296,6 +279,23 @@ Declare the subscription with `Definitions.Subscription`. To end the worker's pu
 flowcatalyst.PushHolder(e))`.
 
 </TabItem>
+<TabItem label="Java">
+
+```java
+Receivers receivers = app.get(Receivers.class);
+receivers.onFieldRevocation((ctx, event) -> {
+  switch (event) {
+    case FieldRevocation.WorkerSuspended w -> assignments.dropFor(w.workerId());
+    case FieldRevocation.DeviceRevoked d -> gates.closeFor(d.deviceId());
+    case FieldRevocation.SessionRevoked s -> gates.closeSession(s.sessionId());
+  }
+});
+```
+
+Subscribe with `FieldRevocation.subscription(code, "/fc/dispatch")`. To end a revoked worker's push streams from the same
+handler: `pushes.endStreams(PushHolders.of(event))`.
+
+</TabItem>
 </LangTabs>
 
 `SessionRevoked` carries the login family (`sessionId`) only when one family was revoked (a refresh token presented
@@ -305,23 +305,6 @@ session id.
 ## Testing
 
 <LangTabs>
-<TabItem label="Java">
-
-```java
-TestOidcProvider provider = TestOidcProvider.start(clock);
-TestFieldDevice device = TestFieldDevice.create(clock);
-String token = provider.fieldToken("orders", device.jkt(), Map.of());          // any claim can be overridden
-String proof = device.proof("GET", "https://app.example/api/me", nonce, token);
-client.get("/api/me").header("Authorization", "DPoP " + token).header("DPoP", proof).send();
-```
-
-`TestFieldDevice.proof(...)` is valid unless you pass a `Flaw` (`OTHER_DEVICE_KEY`, `BAD_SIGNATURE`, `WRONG_METHOD`,
-`WRONG_URL`, `WRONG_ATH`, `STALE`, `NO_JTI`, `NO_NONCE`, `WRONG_TYP`, `WRONG_ALG`, `PRIVATE_MEMBER`). To get a nonce as
-a device does, send without one and read `DPoP-Nonce` from the `401` (`TestFieldDevice.nonceFrom`).
-`AuthTesting.of(app).fieldRequest(worker, device, provider::signField, "POST", "/api/things")` returns the
-`Authorization` and `DPoP` headers. Like all of `AuthTesting` it is refused unless `APP_ENV` is `test`.
-
-</TabItem>
 <TabItem label="Go">
 
 ```go
@@ -337,6 +320,23 @@ removes it); `FieldTokenFor(device, claims)` also binds it to a device. A device
 opts...)` takes options that break one rule each (`ProofHTM`, `ProofHTU`, `ProofATH`, `ProofJTI`, `ProofIssuedAt`,
 `ProofWithoutNonce`, `ProofWithoutJTI`, `ProofSignedBy(other)`, `ProofTamperedSignature`, ...). `Testing.FieldNonce()`
 returns a current nonce, and `authtest.NonceFrom(header)` reads the `DPoP-Nonce` of a response.
+
+</TabItem>
+<TabItem label="Java">
+
+```java
+TestOidcProvider provider = TestOidcProvider.start(clock);
+TestFieldDevice device = TestFieldDevice.create(clock);
+String token = provider.fieldToken("orders", device.jkt(), Map.of());          // any claim can be overridden
+String proof = device.proof("GET", "https://app.example/api/me", nonce, token);
+client.get("/api/me").header("Authorization", "DPoP " + token).header("DPoP", proof).send();
+```
+
+`TestFieldDevice.proof(...)` is valid unless you pass a `Flaw` (`OTHER_DEVICE_KEY`, `BAD_SIGNATURE`, `WRONG_METHOD`,
+`WRONG_URL`, `WRONG_ATH`, `STALE`, `NO_JTI`, `NO_NONCE`, `WRONG_TYP`, `WRONG_ALG`, `PRIVATE_MEMBER`). To get a nonce as
+a device does, send without one and read `DPoP-Nonce` from the `401` (`TestFieldDevice.nonceFrom`).
+`AuthTesting.of(app).fieldRequest(worker, device, provider::signField, "POST", "/api/things")` returns the
+`Authorization` and `DPoP` headers. Like all of `AuthTesting` it is refused unless `APP_ENV` is `test`.
 
 </TabItem>
 </LangTabs>

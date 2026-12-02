@@ -45,6 +45,37 @@ Handlers are plain `net/http` handlers. Endpoint options: `fn.Timeout`, `fn.MaxB
 Subscription options: `fn.Mode`, `fn.MaxRetries`, `fn.DataOnly`, `fn.SubTimeout`. Schedule options:
 `fn.Timezone`, `fn.Payload`.
 </TabItem>
+<TabItem label="Java">
+A JVM function has no registration API. Its describe document is a file in the jar,
+`META-INF/flowcatalyst/function.json`, plus a `jvm` block naming the entrypoint class:
+
+```json
+{
+  "abi": 1,
+  "jvm": { "entrypoint": "io.example.shop.OrdersFunction" },
+  "endpoints": [
+    { "method": "GET",  "path": "/healthz", "auth": "none" },
+    { "method": "GET",  "path": "/orders/{id}", "auth": "platform" },
+    { "method": "POST", "path": "/events/order-created", "auth": "webhook", "timeoutMs": 10000 }
+  ],
+  "subscriptions": [
+    { "eventType": "shop:orders:order:created", "path": "/events/order-created", "mode": "IMMEDIATE" }
+  ],
+  "schedules": [
+    { "cron": "0 */15 * * * *", "timezone": "Africa/Johannesburg", "path": "/events/order-created" }
+  ],
+  "config": ["GREETING"],
+  "secrets": ["STRIPE_KEY"],
+  "db": ["main"],
+  "httpAllow": ["api.stripe.com"],
+  "emits": ["shop:orders:order:invoiced"]
+}
+```
+The other keys are `dispatches`, `platformToken` and `traceContexts`. A method-less endpoint matches
+every method; list one endpoint per method otherwise. Publishing reads this entry without running
+anything (at most 1 MiB, at most 50,000 jar entries, the jar itself at most 64 MiB) and refuses a jar
+without it or without `jvm.entrypoint`.
+</TabItem>
 <TabItem label="TypeScript">
 ```ts
 import { fn } from "@flowcatalyst/fn";
@@ -81,37 +112,6 @@ flowcatalyst_fn::export!(|app: &mut App| {
 ```
 The Rust builder declares subscriptions and schedules with the platform defaults; it has no
 per-subscription mode, retry or timeout options and no per-endpoint limit options.
-</TabItem>
-<TabItem label="Java">
-A JVM function has no registration API. Its describe document is a file in the jar,
-`META-INF/flowcatalyst/function.json`, plus a `jvm` block naming the entrypoint class:
-
-```json
-{
-  "abi": 1,
-  "jvm": { "entrypoint": "io.example.shop.OrdersFunction" },
-  "endpoints": [
-    { "method": "GET",  "path": "/healthz", "auth": "none" },
-    { "method": "GET",  "path": "/orders/{id}", "auth": "platform" },
-    { "method": "POST", "path": "/events/order-created", "auth": "webhook", "timeoutMs": 10000 }
-  ],
-  "subscriptions": [
-    { "eventType": "shop:orders:order:created", "path": "/events/order-created", "mode": "IMMEDIATE" }
-  ],
-  "schedules": [
-    { "cron": "0 */15 * * * *", "timezone": "Africa/Johannesburg", "path": "/events/order-created" }
-  ],
-  "config": ["GREETING"],
-  "secrets": ["STRIPE_KEY"],
-  "db": ["main"],
-  "httpAllow": ["api.stripe.com"],
-  "emits": ["shop:orders:order:invoiced"]
-}
-```
-The other keys are `dispatches`, `platformToken` and `traceContexts`. A method-less endpoint matches
-every method; list one endpoint per method otherwise. Publishing reads this entry without running
-anything (at most 1 MiB, at most 50,000 jar entries, the jar itself at most 64 MiB) and refuses a jar
-without it or without `jvm.entrypoint`.
 </TabItem>
 </LangTabs>
 

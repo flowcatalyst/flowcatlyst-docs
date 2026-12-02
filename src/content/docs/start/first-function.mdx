@@ -34,18 +34,18 @@ deploy it to your local `fcdev`, and call it.
 - The toolchain for your language:
 
 <LangTabs>
-  <TabItem label="TypeScript">
-    Node.js with npm. The build is `esbuild`, installed by the project.
-  </TabItem>
   <TabItem label="Go">
     Go 1.24 or later (the build is `GOOS=wasip1 GOARCH=wasm`, built in).
-  </TabItem>
-  <TabItem label="Rust">
-    Rust with the WebAssembly target: `rustup target add wasm32-unknown-unknown`.
   </TabItem>
   <TabItem label="Java">
     JDK 25 and Maven, and a checkout of the platform repository (the function API is installed
     from it into your local Maven repository).
+  </TabItem>
+  <TabItem label="TypeScript">
+    Node.js with npm. The build is `esbuild`, installed by the project.
+  </TabItem>
+  <TabItem label="Rust">
+    Rust with the WebAssembly target: `rustup target add wasm32-unknown-unknown`.
   </TabItem>
 </LangTabs>
 
@@ -63,12 +63,6 @@ repository.
 name is the function name (lower-case letters, digits and hyphens).
 
 <LangTabs>
-  <TabItem label="TypeScript">
-    ```sh
-    fcdev fn init hello --lang ts --app orders --sdk-path ~/src/flowcatalyst/clients
-    cd hello && npm install
-    ```
-  </TabItem>
   <TabItem label="Go">
     ```sh
     fcdev fn init hello --lang go --app orders
@@ -79,32 +73,27 @@ name is the function name (lower-case letters, digits and hyphens).
     The template's `go.mod` requires the SDK at a placeholder version (`v0.0.0`); `go get` pins a
     real one. With `--sdk-path` it uses a checkout through a `replace` instead.
   </TabItem>
-  <TabItem label="Rust">
-    ```sh
-    fcdev fn init hello --lang rust --app orders --sdk-path ~/src/flowcatalyst/clients
-    ```
-  </TabItem>
   <TabItem label="Java">
     `fcdev fn init` does not scaffold Java. Start from the platform repository's example
     `ingestor/examples/function-hello` (a Maven project), and install the function API once from
     the checkout: `make function-api-install`.
+  </TabItem>
+  <TabItem label="TypeScript">
+    ```sh
+    fcdev fn init hello --lang ts --app orders --sdk-path ~/src/flowcatalyst/clients
+    cd hello && npm install
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```sh
+    fcdev fn init hello --lang rust --app orders --sdk-path ~/src/flowcatalyst/clients
+    ```
   </TabItem>
 </LangTabs>
 
 The generated function has two endpoints and reads one configuration value:
 
 <LangTabs>
-  <TabItem label="TypeScript">
-    ```ts
-    // src/index.ts
-    import { fn } from "@flowcatalyst/fn";
-
-    const greeting = fn.config("GREETING");
-
-    fn.open("GET /healthz", () => fn.text(200, "ok"));
-    fn.platform("GET /hello/{name}", (req) => fn.text(200, `${greeting.get() ?? "Hello"}, ${req.params.name}`));
-    ```
-  </TabItem>
   <TabItem label="Go">
     ```go
     // main.go
@@ -132,28 +121,6 @@ The generated function has two endpoints and reads one configuration value:
         }
         w.Header().Set("Content-Type", "text/plain")
         w.Write([]byte(g + ", " + r.PathValue("name")))
-    }
-    ```
-  </TabItem>
-  <TabItem label="Rust">
-    ```rust
-    // src/lib.rs
-    use flowcatalyst_fn::{App, Context, Error, Request, Response};
-
-    flowcatalyst_fn::export!(|app: &mut App| {
-        app.open("GET /healthz", health)
-            .platform("GET /hello/{name}", hello)
-            .config("GREETING");
-    });
-
-    fn health(_req: &Request, _ctx: &Context) -> Result<Response, Error> {
-        Ok(Response::new(200).with_body(b"ok".to_vec()))
-    }
-
-    fn hello(req: &Request, ctx: &Context) -> Result<Response, Error> {
-        let greeting = ctx.config_get("GREETING").ok().flatten().unwrap_or_else(|| "Hello".into());
-        let name = req.path_param("name").unwrap_or("world");
-        Ok(Response::new(200).with_body(format!("{greeting}, {name}").into_bytes()))
     }
     ```
   </TabItem>
@@ -186,6 +153,39 @@ The generated function has two endpoints and reads one configuration value:
     }
     ```
   </TabItem>
+  <TabItem label="TypeScript">
+    ```ts
+    // src/index.ts
+    import { fn } from "@flowcatalyst/fn";
+
+    const greeting = fn.config("GREETING");
+
+    fn.open("GET /healthz", () => fn.text(200, "ok"));
+    fn.platform("GET /hello/{name}", (req) => fn.text(200, `${greeting.get() ?? "Hello"}, ${req.params.name}`));
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    // src/lib.rs
+    use flowcatalyst_fn::{App, Context, Error, Request, Response};
+
+    flowcatalyst_fn::export!(|app: &mut App| {
+        app.open("GET /healthz", health)
+            .platform("GET /hello/{name}", hello)
+            .config("GREETING");
+    });
+
+    fn health(_req: &Request, _ctx: &Context) -> Result<Response, Error> {
+        Ok(Response::new(200).with_body(b"ok".to_vec()))
+    }
+
+    fn hello(req: &Request, ctx: &Context) -> Result<Response, Error> {
+        let greeting = ctx.config_get("GREETING").ok().flatten().unwrap_or_else(|| "Hello".into());
+        let name = req.path_param("name").unwrap_or("world");
+        Ok(Response::new(200).with_body(format!("{greeting}, {name}").into_bytes()))
+    }
+    ```
+  </TabItem>
 </LangTabs>
 
 Every endpoint names how callers authenticate, and there is no default:
@@ -202,12 +202,16 @@ reads the function's describe document exactly as publishing will, so what build
 ## 2. Run it locally
 
 <LangTabs>
-  <TabItem label="TypeScript">
+  <TabItem label="Go">
     ```sh
     fcdev fn dev --config GREETING=Hi
     ```
   </TabItem>
-  <TabItem label="Go">
+  <TabItem label="Java">
+    `fcdev fn dev` and `fcdev fn run` run WebAssembly and JavaScript only. A jar is tried out by
+    deploying it to your local `fcdev` (next step), where the ingestor runtime serves it.
+  </TabItem>
+  <TabItem label="TypeScript">
     ```sh
     fcdev fn dev --config GREETING=Hi
     ```
@@ -216,10 +220,6 @@ reads the function's describe document exactly as publishing will, so what build
     ```sh
     fcdev fn dev --config GREETING=Hi
     ```
-  </TabItem>
-  <TabItem label="Java">
-    `fcdev fn dev` and `fcdev fn run` run WebAssembly and JavaScript only. A jar is tried out by
-    deploying it to your local `fcdev` (next step), where the ingestor runtime serves it.
   </TabItem>
 </LangTabs>
 
@@ -242,17 +242,7 @@ Stop `fn dev` (`q` and Enter), then publish the function to the `fcdev` you are 
 fn` commands use the local credential `fcdev start` wrote for them.
 
 <LangTabs>
-  <TabItem label="TypeScript">
-    ```sh
-    fcdev fn deploy orders.hello . --create
-    ```
-  </TabItem>
   <TabItem label="Go">
-    ```sh
-    fcdev fn deploy orders.hello . --create
-    ```
-  </TabItem>
-  <TabItem label="Rust">
     ```sh
     fcdev fn deploy orders.hello . --create
     ```
@@ -264,6 +254,16 @@ fn` commands use the local credential `fcdev start` wrote for them.
     ```
     The `.jar` extension makes it a JVM function (served by the ingestor runtime `fcdev` runs on
     port `8091`); a function's runtime is fixed by its first version.
+  </TabItem>
+  <TabItem label="TypeScript">
+    ```sh
+    fcdev fn deploy orders.hello . --create
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```sh
+    fcdev fn deploy orders.hello . --create
+    ```
   </TabItem>
 </LangTabs>
 

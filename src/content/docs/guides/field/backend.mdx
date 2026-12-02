@@ -90,6 +90,24 @@ rather than as 401s at runtime. To verify by hand, call
 `v.Verify(ctx, authorizationHeader, dpopHeader, method, fullURL)`; it returns a `*FieldPrincipal` or
 a `*FieldError` whose `Reason` is one of the `auth.FieldReason*` constants.
   </TabItem>
+  <TabItem label="Java">
+```java
+var verifier = FieldTokenVerifier.builder()
+        .issuer("https://platform.example.com")
+        .appCode("yard-gate")
+        .build();
+
+switch (verifier.verify(authorization, dpop, "POST", "https://api.example.com/api/gates/open")) {
+    case FieldVerification.Valid v -> handle(v.principal());
+    case FieldVerification.Invalid i -> respond(401, i.reason());
+    case FieldVerification.Unavailable u -> respond(503, "unavailable");
+}
+```
+
+You pass the full public URL yourself (scheme, host and path; the query is ignored). The verifier
+is thread-safe and caches the platform's keys. Other builder options: `jwksUrl`, `httpClient`,
+`jwksRefreshInterval`, `clockSkew`, `proofMaxAge`, `clock`.
+  </TabItem>
   <TabItem label="TypeScript">
 ```ts
 import Fastify from "fastify";
@@ -144,24 +162,6 @@ failure `503`. To verify directly:
 returns a `FieldPrincipal` or throws `FieldTokenException` (`->reason`). Optional settings:
 `FLOWCATALYST_FIELD_PROOF_MAX_AGE` (seconds, default 300) and `FLOWCATALYST_FIELD_CLOCK_SKEW`
 (default 60).
-  </TabItem>
-  <TabItem label="Java">
-```java
-var verifier = FieldTokenVerifier.builder()
-        .issuer("https://platform.example.com")
-        .appCode("yard-gate")
-        .build();
-
-switch (verifier.verify(authorization, dpop, "POST", "https://api.example.com/api/gates/open")) {
-    case FieldVerification.Valid v -> handle(v.principal());
-    case FieldVerification.Invalid i -> respond(401, i.reason());
-    case FieldVerification.Unavailable u -> respond(503, "unavailable");
-}
-```
-
-You pass the full public URL yourself (scheme, host and path; the query is ignored). The verifier
-is thread-safe and caches the platform's keys. Other builder options: `jwksUrl`, `httpClient`,
-`jwksRefreshInterval`, `clockSkew`, `proofMaxAge`, `clock`.
   </TabItem>
 </LangTabs>
 

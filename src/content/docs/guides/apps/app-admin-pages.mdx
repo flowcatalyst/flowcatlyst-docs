@@ -60,6 +60,14 @@ If the role was extended after your token was minted, fetch a new token.
 ## Read them
 
 <LangTabs>
+  <TabItem label="Go">
+    The Go client has no events or dispatch-job read resource yet; use its authenticated `Get`:
+    ```go
+    var page map[string]any
+    q := url.Values{"status": {"FAILED"}, "since": {weekAgo}, "until": {now}}
+    err := c.Get(ctx, "/api/dispatch-jobs?"+q.Encode(), &page)
+    ```
+  </TabItem>
   <TabItem label="Java">
     ```java
     var events = client.events().list(EventsResource.Filters.page(50, 0));          // newest first
@@ -92,14 +100,6 @@ If the role was extended after your token was minted, fetch a new token.
     $failed   = $api->listDispatchJobs(['status' => 'FAILED', 'since' => $weekAgo, 'until' => $now]);
     $attempts = $api->listDispatchJobAttempts($jobId);
     $users    = $api->listApplicationUsers('orders', ['pageSize' => 50]);
-    ```
-  </TabItem>
-  <TabItem label="Go">
-    The Go client has no events or dispatch-job read resource yet; use its authenticated `Get`:
-    ```go
-    var page map[string]any
-    q := url.Values{"status": {"FAILED"}, "since": {weekAgo}, "until": {now}}
-    err := c.Get(ctx, "/api/dispatch-jobs?"+q.Encode(), &page)
     ```
   </TabItem>
 </LangTabs>

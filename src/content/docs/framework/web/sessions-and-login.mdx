@@ -30,6 +30,13 @@ pass.
 ## What you get
 
 <LangTabs>
+<TabItem label="Go">
+
+Package `auth` holds the module, relying party, token verifier and session stores. Subpackages: `auth/authdb`
+(database store), `auth/authredis` (Redis store), `auth/authtest` (a real test identity provider) and
+`auth/storetest` (a store contract suite). `httpfw/sessionapi` holds the two session operations.
+
+</TabItem>
 <TabItem label="Java">
 
 | Piece | Artifact |
@@ -44,39 +51,11 @@ pass.
 platform (discovery, keys, the token endpoint) use the JDK's HTTP client.
 
 </TabItem>
-<TabItem label="Go">
-
-Package `auth` holds the module, relying party, token verifier and session stores. Subpackages: `auth/authdb`
-(database store), `auth/authredis` (Redis store), `auth/authtest` (a real test identity provider) and
-`auth/storetest` (a store contract suite). `httpfw/sessionapi` holds the two session operations.
-
-</TabItem>
 </LangTabs>
 
 ## Wiring it
 
 <LangTabs>
-<TabItem label="Java">
-
-```java
-App.builder()
-    .module(new JettyHttpModule())
-    .module(new DatabaseModule())
-    .module(new AuthDatabaseModule())              // the default store: fw_session in the default database
-    .module(AuthModule.builder()
-        .application(new ApplicationCode("orders"))
-        .permissions(PermissionMapper.scopes().and(PermissionMapper.byRole(Map.of(
-            "orders:clerk", Set.of("orders:thing:create", "orders:thing:view")))))
-        .build())
-    .module(new OrdersModule())
-    .start();
-```
-
-`AuthModule` provides the `ContextResolver`, so every route declared with `RouteOptions.requiresContext()` is now
-authenticated. Do not provide your own as well (two providers fail start-up); see [Your own
-resolver](#your-own-resolver).
-
-</TabItem>
 <TabItem label="Go">
 
 ```go
@@ -96,6 +75,27 @@ srv, err := httpfw.NewServer(b, web, []*httpfw.Routes{mod.Routes(), mine}, httpf
 
 Go has no implicit default store: the store is named (`auth.SessionStore`). `Module.Routes()` is a table to pass to
 `httpfw.NewServer`.
+
+</TabItem>
+<TabItem label="Java">
+
+```java
+App.builder()
+    .module(new JettyHttpModule())
+    .module(new DatabaseModule())
+    .module(new AuthDatabaseModule())              // the default store: fw_session in the default database
+    .module(AuthModule.builder()
+        .application(new ApplicationCode("orders"))
+        .permissions(PermissionMapper.scopes().and(PermissionMapper.byRole(Map.of(
+            "orders:clerk", Set.of("orders:thing:create", "orders:thing:view")))))
+        .build())
+    .module(new OrdersModule())
+    .start();
+```
+
+`AuthModule` provides the `ContextResolver`, so every route declared with `RouteOptions.requiresContext()` is now
+authenticated. Do not provide your own as well (two providers fail start-up); see [Your own
+resolver](#your-own-resolver).
 
 </TabItem>
 </LangTabs>
@@ -164,6 +164,15 @@ A failed callback answers the JSON error envelope by default: `INVALID_CALLBACK`
 `PLATFORM_UNAVAILABLE`. To send people to a page of yours instead:
 
 <LangTabs>
+<TabItem label="Go">
+
+```go
+auth.RedirectFailuresTo("/signed-out") // 302 /signed-out?error=CODE; the default is auth.JSONFailures
+```
+
+Also: `auth.DefaultLanding`, `auth.ReturnTo`, `auth.PostLogoutRedirect`, `auth.Scope` and `auth.LoginTheme`.
+
+</TabItem>
 <TabItem label="Java">
 
 ```java
@@ -173,15 +182,6 @@ AuthModule.builder().loginFailure(LoginFailureHandler.redirectTo("/signed-out"))
 
 Also: `.defaultLanding("/home")`, a `ReturnToPolicy` of your own, and `.loginTheme("acme")`, which adds `client=acme` to
 the authorize URL so the platform shows that client's login branding.
-
-</TabItem>
-<TabItem label="Go">
-
-```go
-auth.RedirectFailuresTo("/signed-out") // 302 /signed-out?error=CODE; the default is auth.JSONFailures
-```
-
-Also: `auth.DefaultLanding`, `auth.ReturnTo`, `auth.PostLogoutRedirect`, `auth.Scope` and `auth.LoginTheme`.
 
 </TabItem>
 </LangTabs>
@@ -216,6 +216,14 @@ OpenAPI document with fixed components (`AuthSession`, a union of `AuthSessionAu
 ## Protecting routes
 
 <LangTabs>
+<TabItem label="Go">
+
+`auth.Require("perm")` is route middleware answering `403 FORBIDDEN`. `auth.Current(r)` returns the `Authenticated`
+(source, expiries), and `Sessions.Current(r)` reads the session on a route that does not require a context.
+`Module.CarriesCredentials(r)` reports whether a request presents credentials at all, for a route that also serves
+callers without them and must still answer a bad credential `401`.
+
+</TabItem>
 <TabItem label="Java">
 
 ```java
@@ -227,14 +235,6 @@ routes.post("/api/things", handler,
 `Auth.current(request)` returns the `Authenticated` (principal, roles, client, permissions, the source: session,
 bearer token or field worker's token, and the expiries). `Auth.requireSource(Authenticated.Source.FIELD)` (or
 `SESSION`, `BEARER`) answers `403 FORBIDDEN` unless the request was authenticated that way.
-
-</TabItem>
-<TabItem label="Go">
-
-`auth.Require("perm")` is route middleware answering `403 FORBIDDEN`. `auth.Current(r)` returns the `Authenticated`
-(source, expiries), and `Sessions.Current(r)` reads the session on a route that does not require a context.
-`Module.CarriesCredentials(r)` reports whether a request presents credentials at all, for a route that also serves
-callers without them and must still answer a bad credential `401`.
 
 </TabItem>
 </LangTabs>
@@ -294,6 +294,20 @@ To check platform tokens **without** sessions (one endpoint of a service that ha
 yourself. Keep one per platform, because it caches the keys; with the auth module listed, use the provided one.
 
 <LangTabs>
+<TabItem label="Go">
+
+```go
+tokens, err := auth.NewPlatformTokens("https://platform.example.com", 10*time.Second, b.Clock(), logger)
+switch r := tokens.Verify(ctx, bearer).(type) {
+case auth.Valid:        // r.Token.Principal, r.Token.MayActFor("acme"), r.Token.MayUse("orders"), r.Token.ExpiresAt
+case auth.Invalid:      // 401; r.Reason is the specification's name (alg, signature, expired, token_use, ...)
+case auth.Unavailable:  // 503: the keys cannot be read right now; not a verdict on the token
+}
+```
+
+An `http://` issuer is refused unless you pass `auth.AllowPlainHTTP()`, only for `APP_ENV` `local` or `test`.
+
+</TabItem>
 <TabItem label="Java">
 
 ```java
@@ -308,20 +322,6 @@ switch (tokens.verify(bearer)) {
 
 `create` refuses an `http://` issuer (`IllegalArgumentException`). In a local or test environment use
 `PlatformTokens.createAllowingPlainHttp(issuer, timeout, clock)`; the call site is the opt-in.
-
-</TabItem>
-<TabItem label="Go">
-
-```go
-tokens, err := auth.NewPlatformTokens("https://platform.example.com", 10*time.Second, b.Clock(), logger)
-switch r := tokens.Verify(ctx, bearer).(type) {
-case auth.Valid:        // r.Token.Principal, r.Token.MayActFor("acme"), r.Token.MayUse("orders"), r.Token.ExpiresAt
-case auth.Invalid:      // 401; r.Reason is the specification's name (alg, signature, expired, token_use, ...)
-case auth.Unavailable:  // 503: the keys cannot be read right now; not a verdict on the token
-}
-```
-
-An `http://` issuer is refused unless you pass `auth.AllowPlainHTTP()`, only for `APP_ENV` `local` or `test`.
 
 </TabItem>
 </LangTabs>
@@ -465,6 +465,14 @@ In Go, pass your own resolver to `httpfw.WithResolver(...)` and delegate to `mod
 the cookie. It works only when `APP_ENV` is `test`.
 
 <LangTabs>
+<TabItem label="Go">
+
+```go
+cookie, _ := mod.Testing().Cookie(ctx, auth.User("prn_1", "ingestor:operator"))
+// auth.ClientUser for a one-client user; send the Cookie and, for an unsafe method, Sec-Fetch-Site: same-origin
+```
+
+</TabItem>
 <TabItem label="Java">
 
 ```java
@@ -476,20 +484,21 @@ String acmeCookie = auth.cookie(AuthTesting.clientUser("prn_C", "clt_1", "acme")
 ```
 
 </TabItem>
-<TabItem label="Go">
-
-```go
-cookie, _ := mod.Testing().Cookie(ctx, auth.User("prn_1", "ingestor:operator"))
-// auth.ClientUser for a one-client user; send the Cookie and, for an unsafe method, Sec-Fetch-Site: same-origin
-```
-
-</TabItem>
 </LangTabs>
 
 **Bearer tokens and the login flow.** A test identity provider is a real HTTP server shaped like the platform
 (discovery, keys, authorize, token, end-session). It mints access tokens and can be told to misbehave.
 
 <LangTabs>
+<TabItem label="Go">
+
+`authtest.Provider` serves discovery, JWKS, `/oauth/authorize` (signs the configured user in at once),
+`/oauth/token` (PKCE and `redirect_uri` checked, single-use codes, public and confidential clients) and
+`/auth/oidc/session/end`. Misbehaviour knobs: `IDTokenSigning` (`SigningNone`, `SigningHS256WithPublicKey`,
+`SigningOtherKey`, `SigningTamperedSignature`, `SigningTamperedPayload`), `IDTokenChanges`, `IDTokenHeaderChanges`,
+`DiscoveryChanges`, `AuthorizeError`, `TokenStatus`, `RotateKey` and `Down`. Share the application's clock.
+
+</TabItem>
 <TabItem label="Java">
 
 ```java
@@ -501,15 +510,6 @@ provider.down(true);
 ```
 
 `TestOidcProvider` is in the `framework-auth` test-jar (`<type>test-jar</type>`, `<scope>test</scope>`).
-
-</TabItem>
-<TabItem label="Go">
-
-`authtest.Provider` serves discovery, JWKS, `/oauth/authorize` (signs the configured user in at once),
-`/oauth/token` (PKCE and `redirect_uri` checked, single-use codes, public and confidential clients) and
-`/auth/oidc/session/end`. Misbehaviour knobs: `IDTokenSigning` (`SigningNone`, `SigningHS256WithPublicKey`,
-`SigningOtherKey`, `SigningTamperedSignature`, `SigningTamperedPayload`), `IDTokenChanges`, `IDTokenHeaderChanges`,
-`DiscoveryChanges`, `AuthorizeError`, `TokenStatus`, `RotateKey` and `Down`. Share the application's clock.
 
 </TabItem>
 </LangTabs>

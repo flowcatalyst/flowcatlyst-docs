@@ -20,6 +20,14 @@ pass it explicitly to use cases, lock keys and handlers. The framework never sto
 a thread-local or a `context.Context`, so there is no ambient context to forget about.
 
 <LangTabs>
+<TabItem label="Go">
+
+`fw.Context` is a struct with accessors, passed as a parameter beside `context.Context`. Its fields
+are read through `Client()`, `Correlation()`, `Principal()`, `PrincipalKind()`, `Application()`,
+`Causation()`, `Execution()`, `Actor()`, `SubjectName()` and `Permissions()`; the optional ones return
+`(value, ok)`.
+
+</TabItem>
 <TabItem label="Java">
 
 ```java
@@ -35,14 +43,6 @@ public record Context(
     @Nullable Actor actor,
     @Nullable String subjectName) { ... }
 ```
-
-</TabItem>
-<TabItem label="Go">
-
-`fw.Context` is a struct with accessors, passed as a parameter beside `context.Context`. Its fields
-are read through `Client()`, `Correlation()`, `Principal()`, `PrincipalKind()`, `Application()`,
-`Causation()`, `Execution()`, `Actor()`, `SubjectName()` and `Permissions()`; the optional ones return
-`(value, ok)`.
 
 </TabItem>
 </LangTabs>
@@ -112,6 +112,19 @@ you meant. Nothing in the type can tell the two apart, because both are valid st
 ## Building one
 
 <LangTabs>
+<TabItem label="Go">
+
+```go
+cx := fw.ContextFor(fw.MustClientID("acme")).
+	WithPrincipal(fw.MustPrincipalID("usr_1"))
+```
+
+`fw.ContextFor(client)` generates a correlation id; `fw.NewContext(client, correlation)` takes one.
+The `With...` methods return a copy: `WithPrincipal`, `WithPrincipalOfKind`, `WithApplication`,
+`WithCorrelation`, `WithCausation`, `WithExecution`, `WithPermissions`, `WithActor`,
+`WithSubjectName`. As in Java, a new principal drops the kind, actor and subject name.
+
+</TabItem>
 <TabItem label="Java">
 
 ```java
@@ -126,19 +139,6 @@ a copy: `withPrincipal`, `withApplication`, `withCorrelationId`, `withCausationI
 principal.
 
 </TabItem>
-<TabItem label="Go">
-
-```go
-cx := fw.ContextFor(fw.MustClientID("acme")).
-	WithPrincipal(fw.MustPrincipalID("usr_1"))
-```
-
-`fw.ContextFor(client)` generates a correlation id; `fw.NewContext(client, correlation)` takes one.
-The `With...` methods return a copy: `WithPrincipal`, `WithPrincipalOfKind`, `WithApplication`,
-`WithCorrelation`, `WithCausation`, `WithExecution`, `WithPermissions`, `WithActor`,
-`WithSubjectName`. As in Java, a new principal drops the kind, actor and subject name.
-
-</TabItem>
 </LangTabs>
 
 ### A service's context
@@ -149,6 +149,15 @@ principal with kind `SERVICE`, a generated correlation id. A use case that only 
 so in its authorisation step.
 
 <LangTabs>
+<TabItem label="Go">
+
+```go
+cx := fw.ServiceContextFor(fw.MustClientID("acme"), fw.MustPrincipalID("svc_uber"))
+```
+
+The use case authorises with `usecase.RequireService(cx)`.
+
+</TabItem>
 <TabItem label="Java">
 
 ```java
@@ -157,15 +166,6 @@ c.principalKind(); // SERVICE
 ```
 
 A use case that only a service may run says so with `Authorize.SERVICE`.
-
-</TabItem>
-<TabItem label="Go">
-
-```go
-cx := fw.ServiceContextFor(fw.MustClientID("acme"), fw.MustPrincipalID("svc_uber"))
-```
-
-The use case authorises with `usecase.RequireService(cx)`.
 
 </TabItem>
 </LangTabs>
@@ -193,16 +193,6 @@ the service only. It is not written to the outbox.
 platform's rule, so a permission the platform grants (`billing:*:view`) means the same here.
 
 <LangTabs>
-<TabItem label="Java">
-
-```java
-Context c = Context.of(new ClientId("acme")).withPermissions(Set.of("billing:*:view"));
-c.hasPermission("billing:invoice:view");      // true
-c.hasPermission("billing:invoice:edit");      // false
-c.hasPermission("billing:invoice:line:view"); // false: a wildcard is one segment, never more
-```
-
-</TabItem>
 <TabItem label="Go">
 
 ```go
@@ -211,6 +201,16 @@ cx := fw.ContextFor(fw.MustClientID("acme")).
 cx.HasPermission(fw.MustPermission("billing:invoice:view"))      // true
 cx.HasPermission(fw.MustPermission("billing:invoice:edit"))      // false
 cx.HasPermission(fw.MustPermission("billing:invoice:line:view")) // false
+```
+
+</TabItem>
+<TabItem label="Java">
+
+```java
+Context c = Context.of(new ClientId("acme")).withPermissions(Set.of("billing:*:view"));
+c.hasPermission("billing:invoice:view");      // true
+c.hasPermission("billing:invoice:edit");      // false
+c.hasPermission("billing:invoice:line:view"); // false: a wildcard is one segment, never more
 ```
 
 </TabItem>
@@ -231,6 +231,11 @@ context's correlation id with the request's `X-Correlation-Id` (or the one it ge
 events and the audit row agree.
 
 <LangTabs>
+<TabItem label="Go">
+
+`httpfw` takes a `ContextResolver` when the server is built; see [HTTP](/framework/web/http/).
+
+</TabItem>
 <TabItem label="Java">
 
 A placeholder for tests that treats every request as one fixed user:
@@ -240,11 +245,6 @@ app.provide(
     ContextResolver.class,
     lookup -> request -> Context.of(new ClientId("demo")).withPrincipal(new PrincipalId("usr_demo")));
 ```
-
-</TabItem>
-<TabItem label="Go">
-
-`httpfw` takes a `ContextResolver` when the server is built; see [HTTP](/framework/web/http/).
 
 </TabItem>
 </LangTabs>
@@ -259,19 +259,6 @@ failure is recorded for that client and the others still run, and it stops start
 thread is interrupted (Java) or the context is done (Go).
 
 <LangTabs>
-<TabItem label="Java">
-
-```java
-// SlaSweep: the clients come from one deliberate, unscoped query that returns client codes only
-List<ClientId> clients = TicketQueries.overdueClients(database, clock.instant());
-Map<ClientId, PerClient.Outcome<int[]>> outcomes = PerClient.each(ctx, clients, this::sweepClient);
-// sweepClient(Context forClient): scoped queries, then useCases.run(flagSlaBreach, forClient, command)
-```
-
-`context.forClient(clientId)` is the copy; `PerClient.each(base, clients, task)` returns an ordered map
-of outcomes.
-
-</TabItem>
 <TabItem label="Go">
 
 ```go
@@ -285,6 +272,19 @@ res := fw.EachClient(ctx, log, base, clients, func(ctx context.Context, cx fw.Co
 `[]fw.ClientResult[R]` (client, value, error) in the order the clients ran. A task that returns an
 error or panics (`*fw.PanicError`) is logged to `log` (nothing when `log` is nil) and recorded as failed
 for that client; clients not started are absent.
+
+</TabItem>
+<TabItem label="Java">
+
+```java
+// SlaSweep: the clients come from one deliberate, unscoped query that returns client codes only
+List<ClientId> clients = TicketQueries.overdueClients(database, clock.instant());
+Map<ClientId, PerClient.Outcome<int[]>> outcomes = PerClient.each(ctx, clients, this::sweepClient);
+// sweepClient(Context forClient): scoped queries, then useCases.run(flagSlaBreach, forClient, command)
+```
+
+`context.forClient(clientId)` is the copy; `PerClient.each(base, clients, task)` returns an ordered map
+of outcomes.
 
 </TabItem>
 </LangTabs>

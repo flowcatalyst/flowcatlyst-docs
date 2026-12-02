@@ -31,6 +31,35 @@ redirects and Datastar streams stay plain routes. See [HTTP](/framework/web/http
 Operations are values written once.
 
 <LangTabs>
+<TabItem label="Go">
+
+```go
+ListOrdersOp = httpfw.Get[Page[OrderSummaryView]]("/api/orders").
+	ID("listOrders").Summary("List the client's orders").Tag("orders").
+	Query(status, limit, after).Permission(Read).Build()
+
+PlaceOrderOp = httpfw.Post[PlaceOrderBody, OrderView]("/api/orders", placeOrderRules).
+	ID("placeOrder").Summary("Place an order").Tag("orders").
+	Status(http.StatusCreated).Permission(Manage).Build()
+```
+
+`Get`, `Delete` and `PostNoBody` take the response type. `Post`, `Put` and `Patch` take the body type, its
+validator and the response type. A response of `httpfw.NoBody` is `204`.
+
+- The id is `[a-z][A-Za-z0-9]*` and unique (it becomes the TypeScript function name). Tags are `[a-z][a-z0-9-]*`.
+- `Status` is 200, 201, 202 or 204. `Error(status, code, message)` documents an expected failure.
+- `RequiresContext()` resolves the `fw.Context` and documents the security schemes and the 401 and 403.
+  `Permission(p)` implies it, is enforced (`403 FORBIDDEN`) before anything about the request is read, and is
+  written into the document as `x-fw-permission`.
+- `Build` never panics. A mistake (a path parameter missing from the pattern, a 204 with a body type) is
+  listed with the operation and reported as a start-up problem and by the `openapi` command.
+
+Parameters are typed values: `httpfw.Path[int64]("id")`, `httpfw.Query[OrderStatus]("status")`, then
+`.Optional()`, `.Default(v)` or `.List()`. The type is a string, `int32`, `int64`, `bool` or a string type with
+`EnumValues()`. The handler reads them with `status.Value(in.Params)`. A missing or malformed parameter is one
+`400 VALIDATION` naming every bad one (`REQUIRED`, `INVALID`).
+
+</TabItem>
 <TabItem label="Java">
 
 ```java
@@ -73,35 +102,6 @@ public static final Operation<AddLineBody, OrderView> ADD_LINE =
 and the `openapi` command with every problem named, so a `static final` never breaks class loading.
 
 </TabItem>
-<TabItem label="Go">
-
-```go
-ListOrdersOp = httpfw.Get[Page[OrderSummaryView]]("/api/orders").
-	ID("listOrders").Summary("List the client's orders").Tag("orders").
-	Query(status, limit, after).Permission(Read).Build()
-
-PlaceOrderOp = httpfw.Post[PlaceOrderBody, OrderView]("/api/orders", placeOrderRules).
-	ID("placeOrder").Summary("Place an order").Tag("orders").
-	Status(http.StatusCreated).Permission(Manage).Build()
-```
-
-`Get`, `Delete` and `PostNoBody` take the response type. `Post`, `Put` and `Patch` take the body type, its
-validator and the response type. A response of `httpfw.NoBody` is `204`.
-
-- The id is `[a-z][A-Za-z0-9]*` and unique (it becomes the TypeScript function name). Tags are `[a-z][a-z0-9-]*`.
-- `Status` is 200, 201, 202 or 204. `Error(status, code, message)` documents an expected failure.
-- `RequiresContext()` resolves the `fw.Context` and documents the security schemes and the 401 and 403.
-  `Permission(p)` implies it, is enforced (`403 FORBIDDEN`) before anything about the request is read, and is
-  written into the document as `x-fw-permission`.
-- `Build` never panics. A mistake (a path parameter missing from the pattern, a 204 with a body type) is
-  listed with the operation and reported as a start-up problem and by the `openapi` command.
-
-Parameters are typed values: `httpfw.Path[int64]("id")`, `httpfw.Query[OrderStatus]("status")`, then
-`.Optional()`, `.Default(v)` or `.List()`. The type is a string, `int32`, `int64`, `bool` or a string type with
-`EnumValues()`. The handler reads them with `status.Value(in.Params)`. A missing or malformed parameter is one
-`400 VALIDATION` naming every bad one (`REQUIRED`, `INVALID`).
-
-</TabItem>
 </LangTabs>
 
 ## Declare at declaration time, bind at build time
@@ -110,6 +110,28 @@ Declaring is what lets the document be written with no configuration and no data
 services, so it happens later.
 
 <LangTabs>
+<TabItem label="Go">
+
+```go
+func DeclareAPI(web *httpfw.Declared) {
+	web.Info("orders-demo", "1")
+	web.Operations(ListOrdersOp, GetOrderOp, PlaceOrderOp, AddOrderLineOp, CancelOrderOp)
+}
+```
+
+```go
+rt.Bind(httpfw.Handle(ListOrdersOp, a.list))
+```
+
+A handler is `func(ctx context.Context, cx fw.Context, in httpfw.In[Body]) (Resp, error)`. `in.Body` is decoded
+and validated, `in.Params` holds the parsed parameters, `in.Request` is the request, and `in.Header` collects
+headers for the success response (`Location`, two `Set-Cookie`s). A returned `ServiceError` is answered with its
+envelope (a `*usecase.Error` passes straight through).
+
+An optional value is a pointer field with `omitzero`, and a nil one is left out of the JSON. The emitter refuses a
+pointer field without it, so the document and the wire agree.
+
+</TabItem>
 <TabItem label="Java">
 
 Declare in `register`, bind in `boot`:
@@ -157,28 +179,6 @@ The handler gets an `OperationRequest`: `body()` (decoded and validated; `NoBody
 RouteOptions.none().with(middleware))` adds route middleware such as a [rate limit](/framework/web/rate-limiting/).
 
 </TabItem>
-<TabItem label="Go">
-
-```go
-func DeclareAPI(web *httpfw.Declared) {
-	web.Info("orders-demo", "1")
-	web.Operations(ListOrdersOp, GetOrderOp, PlaceOrderOp, AddOrderLineOp, CancelOrderOp)
-}
-```
-
-```go
-rt.Bind(httpfw.Handle(ListOrdersOp, a.list))
-```
-
-A handler is `func(ctx context.Context, cx fw.Context, in httpfw.In[Body]) (Resp, error)`. `in.Body` is decoded
-and validated, `in.Params` holds the parsed parameters, `in.Request` is the request, and `in.Header` collects
-headers for the success response (`Location`, two `Set-Cookie`s). A returned `ServiceError` is answered with its
-envelope (a `*usecase.Error` passes straight through).
-
-An optional value is a pointer field with `omitzero`, and a nil one is left out of the JSON. The emitter refuses a
-pointer field without it, so the document and the wire agree.
-
-</TabItem>
 </LangTabs>
 
 Start-up fails for an operation declared but not bound, bound but not declared, bound twice, two operations with
@@ -209,19 +209,6 @@ The body's validator is the only source of constraints, and each standard rule d
 decode, validate and appear in the document.
 
 <LangTabs>
-<TabItem label="Java">
-
-```java
-record PlaceOrderBody(String customer) {
-  static final Validator<PlaceOrderBody> V =
-      Validator.of(PlaceOrderBody.class)
-          .field("customer", PlaceOrderBody::customer, Rules.notBlank(), Rules.maxLength(100));
-}
-```
-
-`Rule.describe()` returns a `Constraint` and `Validator.fields()` lists them per field.
-
-</TabItem>
 <TabItem label="Go">
 
 `httpfw/validate`:
@@ -239,6 +226,19 @@ The rules are `NotBlank`, `NotNull`, `MinLength`, `MaxLength`, `Pattern` (whole 
 string type with `EnumValues()`) accepts only the declared values without any rule; anything else is `400
 VALIDATION` with `INVALID_JSON: wrong type or format` at the member's path. `OneOf` is then only for narrowing
 the set.
+
+</TabItem>
+<TabItem label="Java">
+
+```java
+record PlaceOrderBody(String customer) {
+  static final Validator<PlaceOrderBody> V =
+      Validator.of(PlaceOrderBody.class)
+          .field("customer", PlaceOrderBody::customer, Rules.notBlank(), Rules.maxLength(100));
+}
+```
+
+`Rule.describe()` returns a `Constraint` and `Validator.fields()` lists them per field.
 
 </TabItem>
 </LangTabs>
@@ -265,6 +265,26 @@ rules overlap, the tighter bound wins and an explicit pattern replaces `notBlank
 The emitter walks the types your operations name, once.
 
 <LangTabs>
+<TabItem label="Go">
+
+| Go | Schema |
+|---|---|
+| `string`, `bool`, `int32`, `int64`, `float64` | the contract's table rows |
+| `time.Time` | `date-time` |
+| `[]byte` | base64 string |
+| `jsontext.Value` | any JSON |
+| slices, `map[string]V` | `array`, `object` with `additionalProperties` |
+| a struct | one component named after its type (`Page[OrderSummaryView]` is `PageOrderSummaryView`) with `additionalProperties: false`. A field is required unless it is a pointer or `omitzero`/`omitempty` |
+| a string type with `EnumValues() []string` | an enum |
+| a type with `JSONSchema() openapi.Schema` | its own schema |
+| a slice type with `UniqueItems()` | a set |
+
+`int`, unsigned integers, `float32`, arrays, maps with other keys, pointer elements, embedded structs, unknown
+`json` options and types that write their own JSON are refused with the path from the operation. Registrations
+(`Declared.Schema`, `Name`, `Property`) cover the rest, including `openapi.Union` (a discriminated union over
+struct variants) and `openapi.OneOf`.
+
+</TabItem>
 <TabItem label="Java">
 
 | Java | Schema |
@@ -300,26 +320,6 @@ The emitter walks the types your operations name, once.
   aggregate.
 
 </TabItem>
-<TabItem label="Go">
-
-| Go | Schema |
-|---|---|
-| `string`, `bool`, `int32`, `int64`, `float64` | the contract's table rows |
-| `time.Time` | `date-time` |
-| `[]byte` | base64 string |
-| `jsontext.Value` | any JSON |
-| slices, `map[string]V` | `array`, `object` with `additionalProperties` |
-| a struct | one component named after its type (`Page[OrderSummaryView]` is `PageOrderSummaryView`) with `additionalProperties: false`. A field is required unless it is a pointer or `omitzero`/`omitempty` |
-| a string type with `EnumValues() []string` | an enum |
-| a type with `JSONSchema() openapi.Schema` | its own schema |
-| a slice type with `UniqueItems()` | a set |
-
-`int`, unsigned integers, `float32`, arrays, maps with other keys, pointer elements, embedded structs, unknown
-`json` options and types that write their own JSON are refused with the path from the operation. Registrations
-(`Declared.Schema`, `Name`, `Property`) cover the rest, including `openapi.Union` (a discriminated union over
-struct variants) and `openapi.OneOf`.
-
-</TabItem>
 </LangTabs>
 
 ## Errors, statuses and security
@@ -346,17 +346,6 @@ The HTTP module claims the `openapi` command. It runs after declaration only: no
 environment, no database, nothing listens.
 
 <LangTabs>
-<TabItem label="Java">
-
-```
-java -jar app.jar openapi                          # to standard output
-java -jar app.jar openapi --out web/openapi.json   # to the file
-```
-
-Your `main` passes the arguments to `launch`. Tools and tests get the same without the command:
-`OpenApi.document(builder.declarations())` returns `OpenApiDocument.Written(json)` or `Refused(problems)`.
-
-</TabItem>
 <TabItem label="Go">
 
 ```
@@ -366,6 +355,17 @@ orders-demo openapi --out web/openapi.json
 
 This is a *declaration-phase command*: `Launch` runs it right after the `Declare` functions and never calls the
 build function. Any other argument prints the usage and exits 2.
+
+</TabItem>
+<TabItem label="Java">
+
+```
+java -jar app.jar openapi                          # to standard output
+java -jar app.jar openapi --out web/openapi.json   # to the file
+```
+
+Your `main` passes the arguments to `launch`. Tools and tests get the same without the command:
+`OpenApi.document(builder.declarations())` returns `OpenApiDocument.Written(json)` or `Refused(problems)`.
 
 </TabItem>
 </LangTabs>
@@ -382,6 +382,12 @@ the document rather than a type: a missing `info`, and an operation that require
 scheme was contributed. An application that declares no operation is not checked.
 
 <LangTabs>
+<TabItem label="Go">
+
+`fwtest.OpenAPI(t, web)` builds the document as the command does, both checks included, fails the test listing
+every problem, and returns the document for a drift check.
+
+</TabItem>
 <TabItem label="Java">
 
 To fail a unit test on any problem the command would print, with no committed file:
@@ -389,12 +395,6 @@ To fail a unit test on any problem the command would print, with no committed fi
 ```java
 OpenApiTesting.assertBuilds(OpenApiFixture.app(a -> OpenApiFixture.register(a, OpenApiFixture.ALL)));
 ```
-
-</TabItem>
-<TabItem label="Go">
-
-`fwtest.OpenAPI(t, web)` builds the document as the command does, both checks included, fails the test listing
-every problem, and returns the document for a drift check.
 
 </TabItem>
 </LangTabs>
@@ -405,6 +405,12 @@ Commit the document (`web/openapi.json`) and let a test fail the build when it i
 then checked against the same file; see [the UI package](/framework/ui/ui-package/#generating-the-client).
 
 <LangTabs>
+<TabItem label="Go">
+
+The orders demo commits `web/openapi.json` and a test fails when it is stale, using the document returned by
+`fwtest.OpenAPI`.
+
+</TabItem>
 <TabItem label="Java">
 
 ```java
@@ -413,12 +419,6 @@ OpenApiTesting.assertCommitted(OrdersWeb.builder(), DOCUMENT);
 
 It regenerates the document from the builder's modules and fails with a line diff when the file differs. Run the
 test with `-Dopenapi.update=true` to rewrite the file, then review the diff and commit.
-
-</TabItem>
-<TabItem label="Go">
-
-The orders demo commits `web/openapi.json` and a test fails when it is stale, using the document returned by
-`fwtest.OpenAPI`.
 
 </TabItem>
 </LangTabs>

@@ -27,20 +27,6 @@ and a test compares them.)
 ## Building limiters
 
 <LangTabs>
-<TabItem label="Java">
-
-```java
-RateLimiter api = MemoryRateLimiter.create("api", new RateLimitPolicy(100, Duration.ofMinutes(1), 20));
-RateLimiter login = RedisRateLimiter.create("login", app.get(RedisConnections.class).defaultInstance(), RateLimitPolicy.of(5, Duration.ofMinutes(1)));
-```
-
-- `MemoryRateLimiter.create(name, policy)`, or `create(name, policy, maxKeys)` (default 100 000), or with a clock
-  for tests.
-- `RedisRateLimiter.create(name, connection, policy)`, or with a key prefix as a fourth argument (default
-  `fw:rl:`), in artifact `framework-ratelimit-redis`. The connection comes from the Redis module. Building it
-  loads the script, so build it in `boot` or a provider, when Redis is connected.
-
-</TabItem>
 <TabItem label="Go">
 
 ```go
@@ -55,6 +41,20 @@ login, err := redisrl.FromClient(ctx, "login", redis, ratelimit.MustPolicy(5, ti
 - `Limiter.Acquire(ctx, key, cost)` returns an `Allowed` (remaining, time to full) or `Limited` (retry after, time
   to full). A store that cannot answer is an error wrapping `ErrStore`. `PolicyLimiter.AcquireWith(ctx, key,
   cost, policy)` decides under another policy against the same stored state; both limiters implement it.
+
+</TabItem>
+<TabItem label="Java">
+
+```java
+RateLimiter api = MemoryRateLimiter.create("api", new RateLimitPolicy(100, Duration.ofMinutes(1), 20));
+RateLimiter login = RedisRateLimiter.create("login", app.get(RedisConnections.class).defaultInstance(), RateLimitPolicy.of(5, Duration.ofMinutes(1)));
+```
+
+- `MemoryRateLimiter.create(name, policy)`, or `create(name, policy, maxKeys)` (default 100 000), or with a clock
+  for tests.
+- `RedisRateLimiter.create(name, connection, policy)`, or with a key prefix as a fourth argument (default
+  `fw:rl:`), in artifact `framework-ratelimit-redis`. The connection comes from the Redis module. Building it
+  loads the script, so build it in `boot` or a provider, when Redis is connected.
 
 </TabItem>
 </LangTabs>
@@ -78,6 +78,12 @@ login, err := redisrl.FromClient(ctx, "login", redis, ratelimit.MustPolicy(5, ti
 To tune numbers per environment, declare your own settings and pass the values in.
 
 <LangTabs>
+<TabItem label="Go">
+
+Read your own settings in the build function (see [config](/framework/core/config/)) and pass the values to
+`ratelimit.PolicyOf` or `ratelimit.NewPolicy`.
+
+</TabItem>
 <TabItem label="Java">
 
 ```java
@@ -103,29 +109,11 @@ public void register(AppBuilder app) {
 `ingest.rate-limit: 20` in `application.yaml` (or `INGEST_RATE_LIMIT=20`) then gives 20 per minute.
 
 </TabItem>
-<TabItem label="Go">
-
-Read your own settings in the build function (see [config](/framework/core/config/)) and pass the values to
-`ratelimit.PolicyOf` or `ratelimit.NewPolicy`.
-
-</TabItem>
 </LangTabs>
 
 ## Using the middleware
 
 <LangTabs>
-<TabItem label="Java">
-
-```java
-MemoryRateLimiter l = limiter(10, Duration.ofSeconds(10), 2);
-Routes routes = new Routes();
-routes.get("/x", handler, RouteOptions.none().with(RateLimit.by(l, KeyResolvers.clientAddress()).metrics(metrics).build()));
-```
-
-In an application the limiter is the one you built and the metrics come from `app.get(Metrics.class)`. Options:
-`.headers(false)`, `.cost(n)`, `.onStoreFailure(OnStoreFailure.DENY)`, `.metrics(...)`, `.policy(...)`.
-
-</TabItem>
 <TabItem label="Go">
 
 ```go
@@ -136,6 +124,18 @@ routes.Handle("POST /login", handler, httpfw.With(limit))
 
 `Middleware` returns an `httpfw.Middleware`. Options: `WithHeaders(false)`, `WithCost(n)` (1 to the burst),
 `WithOnStoreFailure(ratelimit.Deny)`, `WithMetrics`, `WithLogger`, `WithPolicy`.
+
+</TabItem>
+<TabItem label="Java">
+
+```java
+MemoryRateLimiter l = limiter(10, Duration.ofSeconds(10), 2);
+Routes routes = new Routes();
+routes.get("/x", handler, RouteOptions.none().with(RateLimit.by(l, KeyResolvers.clientAddress()).metrics(metrics).build()));
+```
+
+In an application the limiter is the one you built and the metrics come from `app.get(Metrics.class)`. Options:
+`.headers(false)`, `.cost(n)`, `.onStoreFailure(OnStoreFailure.DENY)`, `.metrics(...)`, `.policy(...)`.
 
 </TabItem>
 </LangTabs>
@@ -163,6 +163,12 @@ When the limit depends on the caller and changes at run time (each ingestion has
 plane), give the middleware a policy resolver.
 
 <LangTabs>
+<TabItem label="Go">
+
+`WithPolicy(func(r) (Policy, ok, error))` decides each request with a policy of its own. `ok=false` means the
+limiter's default policy. Returning `ratelimit.Unlimited` means no limit (below).
+
+</TabItem>
 <TabItem label="Java">
 
 ```java
@@ -181,12 +187,6 @@ RateLimit.by(limiter(1, Duration.ofMinutes(1), 1), KeyResolvers.header("X-Ingest
 
 `.policy(...)` needs a limiter whose `supportsPerRequestPolicy()` is true (both shipped ones are). A hand-written
 limiter that does not override it is refused when the middleware is built.
-
-</TabItem>
-<TabItem label="Go">
-
-`WithPolicy(func(r) (Policy, ok, error))` decides each request with a policy of its own. `ok=false` means the
-limiter's default policy. Returning `ratelimit.Unlimited` means no limit (below).
 
 </TabItem>
 </LangTabs>

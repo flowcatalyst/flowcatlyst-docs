@@ -28,6 +28,38 @@ Each client is named in code with how it behaves. Configuration gives only its *
 policy is code (see [config and code](/framework/core/config/)).
 
 <LangTabs>
+<TabItem label="Go">
+
+```go
+d := module.Declare(app)                                   // in main
+clients, err := module.Build(ctx, b, d,                    // in the build function
+	module.WithClient("billing", module.DefaultClientOptions().
+		WithRequestTimeout(10*time.Second).
+		WithRetry(httpclient.DefaultRetry().WithMaxAttempts(5)).
+		WithAuth(module.ClientCredentials().WithScope("billing"))))
+billing, err := clients.For("billing", cx) // sends X-Correlation-Id from the context
+```
+
+```yaml
+http-clients:
+  instances:
+    billing:
+      base-url: https://billing.example.com/api
+      auth:
+        token-url: https://login.example.com/oauth/token
+        client-id: orders-service
+        # client-secret: from HTTP_CLIENTS_INSTANCES_BILLING_AUTH_CLIENT_SECRET
+```
+
+`ClientOptions` is a value with `With...` copies, checked by `Build`: connect timeout 5s, request timeout 30s
+(per attempt, the whole exchange), `MaxResponseBytes` 10 MiB (1 B to 1 GiB), the retry policy and the
+`ClientAuth`. `WithClientFrom(name, f)` resolves the policy from the application's own settings once
+configuration is loaded.
+
+`Clients.Get(name)`, `For(name, cx)`, `Register(name, baseURL, opts...)` (a client built in code, measured too)
+and `Names()` look clients up. The engine is closed at shutdown.
+
+</TabItem>
 <TabItem label="Java">
 
 ```java
@@ -72,38 +104,6 @@ from the context (the client id is not sent to other services).
 engine defaults with no named client.
 
 </TabItem>
-<TabItem label="Go">
-
-```go
-d := module.Declare(app)                                   // in main
-clients, err := module.Build(ctx, b, d,                    // in the build function
-	module.WithClient("billing", module.DefaultClientOptions().
-		WithRequestTimeout(10*time.Second).
-		WithRetry(httpclient.DefaultRetry().WithMaxAttempts(5)).
-		WithAuth(module.ClientCredentials().WithScope("billing"))))
-billing, err := clients.For("billing", cx) // sends X-Correlation-Id from the context
-```
-
-```yaml
-http-clients:
-  instances:
-    billing:
-      base-url: https://billing.example.com/api
-      auth:
-        token-url: https://login.example.com/oauth/token
-        client-id: orders-service
-        # client-secret: from HTTP_CLIENTS_INSTANCES_BILLING_AUTH_CLIENT_SECRET
-```
-
-`ClientOptions` is a value with `With...` copies, checked by `Build`: connect timeout 5s, request timeout 30s
-(per attempt, the whole exchange), `MaxResponseBytes` 10 MiB (1 B to 1 GiB), the retry policy and the
-`ClientAuth`. `WithClientFrom(name, f)` resolves the policy from the application's own settings once
-configuration is loaded.
-
-`Clients.Get(name)`, `For(name, cx)`, `Register(name, baseURL, opts...)` (a client built in code, measured too)
-and `Names()` look clients up. The engine is closed at shutdown.
-
-</TabItem>
 </LangTabs>
 
 Configuration of a client `<n>` lives under `http-clients.instances.<n>`: `base-url` (required; an absolute
@@ -135,6 +135,13 @@ A client authenticated with something only known at run time (for example the pl
 with `register`:
 
 <LangTabs>
+<TabItem label="Go">
+
+```go
+api, err := clients.Register("platform", baseURL, /* options */)
+```
+
+</TabItem>
 <TabItem label="Java">
 
 ```java
@@ -144,13 +151,6 @@ ServiceClient api =
             ServiceOptions.builder("platform", app.config().get(FlowCatalystModule.BASE_URL))
                 .auth(Auth.bearer(platformClient::accessToken, platformClient::clearToken))
                 .build());
-```
-
-</TabItem>
-<TabItem label="Go">
-
-```go
-api, err := clients.Register("platform", baseURL, /* options */)
 ```
 
 </TabItem>
@@ -178,6 +178,25 @@ directly with `ServiceClients.create(HttpClients.create(), Metrics.memory(1000, 
 ## Requests and responses
 
 <LangTabs>
+<TabItem label="Go">
+
+```go
+engine, err := httpclient.NewEngine(httpclient.MaxConnectionsPerHost(50))
+defer engine.Close()
+orders, err := engine.Service("orders", baseURL, httpclient.Retry(httpclient.DefaultRetry()))
+order, err := httpclient.ReceiveJSON[Order](ctx, orders.Get("/orders/{id}").PathParam("id", "42"))
+```
+
+A `Request` is built with `PathParam`, `Query`, `Header`, `JSON`, `Body`, `Form`, `IdempotencyKey`, `Retryable`
+and `Timeout`.
+
+- `Send(ctx)` returns an error only when there is no response. A status is a `Response` (`Status`, `Header`,
+  `Headers`, `Bytes`, `Text`, `JSON`, `IsSuccess`).
+- `ReceiveJSON[T]` decodes a 2xx body (unknown members ignored) and returns an `*Error` of `KindUnexpectedStatus`
+  otherwise, with the status and the error envelope's code, never the body.
+- JSON bodies are written by the framework's own writer, formatted as the Java side does.
+
+</TabItem>
 <TabItem label="Java">
 
 ```java
@@ -200,25 +219,6 @@ Order order =
 - `getJson(path, type, pathParams...)` and `postJson(path, body, type)` are shorthands.
 - JSON is the framework's Jackson 3, **tolerant of unknown properties** when reading, because other services add
   fields.
-
-</TabItem>
-<TabItem label="Go">
-
-```go
-engine, err := httpclient.NewEngine(httpclient.MaxConnectionsPerHost(50))
-defer engine.Close()
-orders, err := engine.Service("orders", baseURL, httpclient.Retry(httpclient.DefaultRetry()))
-order, err := httpclient.ReceiveJSON[Order](ctx, orders.Get("/orders/{id}").PathParam("id", "42"))
-```
-
-A `Request` is built with `PathParam`, `Query`, `Header`, `JSON`, `Body`, `Form`, `IdempotencyKey`, `Retryable`
-and `Timeout`.
-
-- `Send(ctx)` returns an error only when there is no response. A status is a `Response` (`Status`, `Header`,
-  `Headers`, `Bytes`, `Text`, `JSON`, `IsSuccess`).
-- `ReceiveJSON[T]` decodes a 2xx body (unknown members ignored) and returns an `*Error` of `KindUnexpectedStatus`
-  otherwise, with the status and the error envelope's code, never the body.
-- JSON bodies are written by the framework's own writer, formatted as the Java side does.
 
 </TabItem>
 </LangTabs>
@@ -313,6 +313,12 @@ in the Go client.
 ## Without the framework
 
 <LangTabs>
+<TabItem label="Go">
+
+Use `httpclient.NewEngine` and `engine.Service(...)` as shown under [Requests and
+responses](#requests-and-responses); close the engine with `engine.Close()`.
+
+</TabItem>
 <TabItem label="Java">
 
 ```java
@@ -324,12 +330,6 @@ try (HttpClients clients = HttpClients.create()) {
 
 `HttpClients` owns the engine (Vert.x and its connection pools). Create one and close it at the end; using a
 client after that is `IllegalStateException`.
-
-</TabItem>
-<TabItem label="Go">
-
-Use `httpclient.NewEngine` and `engine.Service(...)` as shown under [Requests and
-responses](#requests-and-responses); close the engine with `engine.Close()`.
 
 </TabItem>
 </LangTabs>

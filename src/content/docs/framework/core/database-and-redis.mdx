@@ -54,21 +54,6 @@ Start-up opens a connection per instance and fails, naming the instance and the 
 Each instance gets a critical health check `database:<name>`, and pools close at shutdown.
 
 <LangTabs>
-<TabItem label="Java">
-
-`DatabaseModule` provides `Databases` (the registry: `get(name)`, `defaultInstance()`, `names()`) and a
-`Database` per instance, each a HikariCP pool over the PostgreSQL JDBC driver. A `Database` exposes
-`name()`, `dataSource()`, `ping()`, `tableExists(qualifiedName)`, `requireTable(qualifiedName, needer)`
-(for a capability that needs a table on a non-default instance) and `migrates()`.
-
-```java
-App.builder().module(new DatabaseModule())
-```
-
-A start-up that fails on a timeout says so: `cannot connect to database instance '<name>': ... (limits:
-pool.connect-timeout ..., pool.login-timeout ...; the database is not answering, ...)`.
-
-</TabItem>
 <TabItem label="Go">
 
 `database.Declare(app)` registers the settings; `database.Connect(ctx, b, declared)` opens a pgx v5
@@ -83,6 +68,21 @@ that needs a table on a non-default instance.
 Application code uses its `Conn()` inside a plan step and can never begin one: the constructor is
 internal. `database.Filter` accumulates positional conditions for dynamic list queries; column names
 must be constants.
+
+</TabItem>
+<TabItem label="Java">
+
+`DatabaseModule` provides `Databases` (the registry: `get(name)`, `defaultInstance()`, `names()`) and a
+`Database` per instance, each a HikariCP pool over the PostgreSQL JDBC driver. A `Database` exposes
+`name()`, `dataSource()`, `ping()`, `tableExists(qualifiedName)`, `requireTable(qualifiedName, needer)`
+(for a capability that needs a table on a non-default instance) and `migrates()`.
+
+```java
+App.builder().module(new DatabaseModule())
+```
+
+A start-up that fails on a timeout says so: `cannot connect to database instance '<name>': ... (limits:
+pool.connect-timeout ..., pool.login-timeout ...; the database is not answering, ...)`.
 
 </TabItem>
 </LangTabs>
@@ -109,6 +109,13 @@ Registration order is migration order: list the module whose tables you depend o
 before your own.
 
 <LangTabs>
+<TabItem label="Go">
+
+A package contributes a set with `Declarer.Migrations(fs)`, usually an embedded directory
+(`dblock.Migrations()` is the lock table's). `database.Migrate(ctx, b, dbs)` applies every set.
+`database.ApplyMigrations` runs the runner outside an application (tests, tools).
+
+</TabItem>
 <TabItem label="Java">
 
 ```java
@@ -117,13 +124,6 @@ MigrationSet.contribute(app, OrdersModule.class, "db/migration/orders");
 
 Call it from `register`. The class is used only for its class loader, so pass any class from the jar
 that holds the SQL directory.
-
-</TabItem>
-<TabItem label="Go">
-
-A package contributes a set with `Declarer.Migrations(fs)`, usually an embedded directory
-(`dblock.Migrations()` is the lock table's). `database.Migrate(ctx, b, dbs)` applies every set.
-`database.ApplyMigrations` runs the runner outside an application (tests, tools).
 
 </TabItem>
 </LangTabs>
@@ -151,17 +151,17 @@ Redis is **standalone only**: no Cluster or Sentinel. Each instance has a critic
 `redis:<name>` and closes at shutdown.
 
 <LangTabs>
-<TabItem label="Java">
-
-`RedisModule` provides `RedisConnections` (`get(name)`, `defaultInstance()`, `names()`), each a
-`RedisConnection` with `name()`, `client()` (a Jedis `RedisClient`) and `ping()`.
-
-</TabItem>
 <TabItem label="Go">
 
 `redisfw.Declare(app)` and `redisfw.Connect(ctx, b, declared)` make one go-redis v9 client per instance
 and ping it. User info without a `:` in the URL is the password, as in Java. `Client.Redis()` is the
 go-redis client.
+
+</TabItem>
+<TabItem label="Java">
+
+`RedisModule` provides `RedisConnections` (`get(name)`, `defaultInstance()`, `names()`), each a
+`RedisConnection` with `name()`, `client()` (a Jedis `RedisClient`) and `ping()`.
 
 </TabItem>
 </LangTabs>

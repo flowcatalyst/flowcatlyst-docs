@@ -31,15 +31,6 @@ filters, variable `IN` lists) are written by hand, see [Dynamic queries](#dynami
 ## The workflow
 
 <LangTabs>
-<TabItem label="Java">
-
-1. Put queries in `src/main/sql/<package path>/<ClassName>.sql`. The path below `src/main/sql` is the
-   Java package, the file name the generated class.
-2. Run the generator (Docker running, or an empty database given by `FW_SQL_DATABASE_URL`).
-3. Commit `src/main/java-generated/`.
-4. `./mvnw verify` runs `check` and fails, naming the files, if the committed code is stale.
-
-</TabItem>
 <TabItem label="Go">
 
 1. Put queries in `.sql` files with sqlc's `-- name: X :one` headers and `@name` parameters
@@ -49,11 +40,59 @@ filters, variable `IN` lists) are written by hand, see [Dynamic queries](#dynami
 4. CI runs `go run ./tools/fwsql check`, which fails when anything is stale.
 
 </TabItem>
+<TabItem label="Java">
+
+1. Put queries in `src/main/sql/<package path>/<ClassName>.sql`. The path below `src/main/sql` is the
+   Java package, the file name the generated class.
+2. Run the generator (Docker running, or an empty database given by `FW_SQL_DATABASE_URL`).
+3. Commit `src/main/java-generated/`.
+4. `./mvnw verify` runs `check` and fails, naming the files, if the committed code is stale.
+
+</TabItem>
 </LangTabs>
 
 ## Setting up
 
 <LangTabs>
+<TabItem label="Go">
+
+`sqlc.yaml` follows the platform's style (pgx/v5, pointers for nullable types, db tags) and names typed
+ids per column; a type alias of a generic id works as the override type:
+
+```yaml
+          - column: orders.id
+            go_type: { import: "github.com/flowcatalyst/framework/go/examples/orders-demo/domain", type: OrderID }
+```
+
+Only the application knows its migration sets, so it wires the framework's tool in a few lines
+(`tools/fwsql/main.go`):
+
+```go
+os.Exit(sqlfw.Main(context.Background(), os.Args[1:], sqlfw.Config{
+	Sets: []fw.MigrationSet{
+		{Module: usecase.OutboxModuleID, Files: usecase.OutboxMigrations()},
+		sqlfw.MigrationDir("orders", "orders/migrations"), // by path: the command needs no application code
+	},
+	Jet: &sqlfw.JetConfig{Dir: "internal/jet"},
+}))
+```
+
+The application's own sets are named with `sqlfw.MigrationDir(module, dir)`: read from the directory by
+path, relative to `Config.Dir` (a missing directory fails naming the set and the path). The command
+then imports no application package, so it compiles before the queries generated from a set exist: the
+first `generate` of a new package needs no stub. The directory holds the files the package embeds; the
+module id must be the one the package declares. The framework's own sets are imported as before.
+
+| Command | What it does |
+|---|---|
+| `schema` | writes every set, in apply order, flat into `.fw/schema` (`00_outbox__V000001__create_outbox_messages.sql`; versions are zero-padded because sqlc reads the directory in lexical order and only one level deep), which `sqlc.yaml`'s `schema:` names |
+| `generate` | writes the schema, runs `sqlc generate` (static, no database) and generates the go-jet table code from a PostgreSQL 18 migrated by the framework's own runner |
+| `check` | for CI: fails, one line per problem, when the schema directory, the sqlc code (`sqlc diff`) or the jet code is stale, or when a query does not prepare against the migrated database (`sqlc vet` with the `sqlc/db-prepare` rule; sqlc's own analysis already catches an unknown column, prepare catches what it misses, such as `lower(bigint)`) |
+
+The database is an embedded PostgreSQL 18, or the empty one at `FW_SQL_DATABASE_URL`. `sqlc` v1.31.1
+must be on `PATH`.
+
+</TabItem>
 <TabItem label="Java">
 
 Add the plugin to your `pom.xml` (from `examples/orders-demo/pom.xml`; the version is your
@@ -152,50 +191,19 @@ or bind `generate` in a profile, as the example does:
 Commit the result.
 
 </TabItem>
-<TabItem label="Go">
-
-`sqlc.yaml` follows the platform's style (pgx/v5, pointers for nullable types, db tags) and names typed
-ids per column; a type alias of a generic id works as the override type:
-
-```yaml
-          - column: orders.id
-            go_type: { import: "github.com/flowcatalyst/framework/go/examples/orders-demo/domain", type: OrderID }
-```
-
-Only the application knows its migration sets, so it wires the framework's tool in a few lines
-(`tools/fwsql/main.go`):
-
-```go
-os.Exit(sqlfw.Main(context.Background(), os.Args[1:], sqlfw.Config{
-	Sets: []fw.MigrationSet{
-		{Module: usecase.OutboxModuleID, Files: usecase.OutboxMigrations()},
-		sqlfw.MigrationDir("orders", "orders/migrations"), // by path: the command needs no application code
-	},
-	Jet: &sqlfw.JetConfig{Dir: "internal/jet"},
-}))
-```
-
-The application's own sets are named with `sqlfw.MigrationDir(module, dir)`: read from the directory by
-path, relative to `Config.Dir` (a missing directory fails naming the set and the path). The command
-then imports no application package, so it compiles before the queries generated from a set exist: the
-first `generate` of a new package needs no stub. The directory holds the files the package embeds; the
-module id must be the one the package declares. The framework's own sets are imported as before.
-
-| Command | What it does |
-|---|---|
-| `schema` | writes every set, in apply order, flat into `.fw/schema` (`00_outbox__V000001__create_outbox_messages.sql`; versions are zero-padded because sqlc reads the directory in lexical order and only one level deep), which `sqlc.yaml`'s `schema:` names |
-| `generate` | writes the schema, runs `sqlc generate` (static, no database) and generates the go-jet table code from a PostgreSQL 18 migrated by the framework's own runner |
-| `check` | for CI: fails, one line per problem, when the schema directory, the sqlc code (`sqlc diff`) or the jet code is stale, or when a query does not prepare against the migrated database (`sqlc vet` with the `sqlc/db-prepare` rule; sqlc's own analysis already catches an unknown column, prepare catches what it misses, such as `lower(bigint)`) |
-
-The database is an embedded PostgreSQL 18, or the empty one at `FW_SQL_DATABASE_URL`. `sqlc` v1.31.1
-must be on `PATH`.
-
-</TabItem>
 </LangTabs>
 
 ## A query file
 
 <LangTabs>
+<TabItem label="Go">
+
+sqlc's own syntax applies: `-- name: X :one` (or `:many`, `:exec`, ...) and `@name` parameters. See
+`go/examples/orders-demo/sql/orders.sql` and the [sqlc documentation](https://docs.sqlc.dev/) for the
+full set of query annotations. The generated functions take a `database.DB` or `Tx`-compatible handle,
+and typed ids per column come from the `sqlc.yaml` overrides above.
+
+</TabItem>
 <TabItem label="Java">
 
 From `examples/orders-demo/src/main/sql/.../OrderSql.sql`:
@@ -234,19 +242,25 @@ UPDATE orders
   `-- param:` and `-- column:` lines, which are declarations.
 
 </TabItem>
-<TabItem label="Go">
-
-sqlc's own syntax applies: `-- name: X :one` (or `:many`, `:exec`, ...) and `@name` parameters. See
-`go/examples/orders-demo/sql/orders.sql` and the [sqlc documentation](https://docs.sqlc.dev/) for the
-full set of query annotations. The generated functions take a `database.DB` or `Tx`-compatible handle,
-and typed ids per column come from the `sqlc.yaml` overrides above.
-
-</TabItem>
 </LangTabs>
 
 ## Types and nullability
 
 <LangTabs>
+<TabItem label="Go">
+
+Types come from sqlc, configured in `sqlc.yaml` (pointers for nullable columns, typed ids by column
+override).
+
+**sqlc's nullability.** Columns of an outer-joined table are nullable to sqlc (pointers), even those
+declared `NOT NULL`. But a column with a type override keeps its non-pointer type even when it comes
+from the outer-joined table (a NULL then fails to scan), and an expression with a cast is typed
+non-null although it can be NULL (`min(l.sku)::text` over an order without lines). sqlc is less strict
+than the Java generator here, where every column of an outer-joined query is nullable unless
+overridden. Write such columns so they cannot be NULL (`coalesce(min(l.sku), '')::text`), as the
+demo's `Summaries` query does, or cast an overridden column to text and parse it in the repository.
+
+</TabItem>
 <TabItem label="Java">
 
 | PostgreSQL | Java |
@@ -295,25 +309,17 @@ place only. The generator refuses an alias of 63 bytes or more that contains a `
 calls when the project compiles.
 
 </TabItem>
-<TabItem label="Go">
-
-Types come from sqlc, configured in `sqlc.yaml` (pointers for nullable columns, typed ids by column
-override).
-
-**sqlc's nullability.** Columns of an outer-joined table are nullable to sqlc (pointers), even those
-declared `NOT NULL`. But a column with a type override keeps its non-pointer type even when it comes
-from the outer-joined table (a NULL then fails to scan), and an expression with a cast is typed
-non-null although it can be NULL (`min(l.sku)::text` over an order without lines). sqlc is less strict
-than the Java generator here, where every column of an outer-joined query is nullable unless
-overridden. Write such columns so they cannot be NULL (`coalesce(min(l.sku), '')::text`), as the
-demo's `Summaries` query does, or cast an overridden column to text and parse it in the repository.
-
-</TabItem>
 </LangTabs>
 
 ## The generated code
 
 <LangTabs>
+<TabItem label="Go">
+
+sqlc writes the typed functions and row structs; go-jet writes table definitions for building dynamic
+statements (below). Both are committed, and `check` fails when either is stale. Do not edit them.
+
+</TabItem>
 <TabItem label="Java">
 
 For `OrderSql.sql`, one `public final class OrderSql` in the matching package, with:
@@ -336,12 +342,6 @@ Output is deterministic: same input, same bytes. Do not edit it; it carries a
 `// Generated from <file>. Do not edit.` header.
 
 </TabItem>
-<TabItem label="Go">
-
-sqlc writes the typed functions and row structs; go-jet writes table definitions for building dynamic
-statements (below). Both are committed, and `check` fails when either is stale. Do not edit them.
-
-</TabItem>
 </LangTabs>
 
 ## Dynamic queries
@@ -349,13 +349,6 @@ statements (below). Both are committed, and `check` fails when either is stale. 
 Optional filters and variable `IN` lists cannot be a static query, so they stay hand-written.
 
 <LangTabs>
-<TabItem label="Java">
-
-Use the `Jdbc` helper from the write path module: see [Reading](/framework/core/write-path/#7-reading)
-for its methods and the parameter types it binds. Multi-statement queries, `COPY` and MySQL are out of
-scope.
-
-</TabItem>
 <TabItem label="Go">
 
 The orders read model writes the same list query two ways and one test runs every filter combination
@@ -387,6 +380,13 @@ if q.Search != "" {
 ```
 
 Values are always bound in both.
+
+</TabItem>
+<TabItem label="Java">
+
+Use the `Jdbc` helper from the write path module: see [Reading](/framework/core/write-path/#7-reading)
+for its methods and the parameter types it binds. Multi-statement queries, `COPY` and MySQL are out of
+scope.
 
 </TabItem>
 </LangTabs>
