@@ -1,0 +1,6 @@
+---
+// Site-wide synced cloud tabs. Children must be <TabItem label="AWS" | "Google Cloud" | "Generic">.
+import { Tabs } from '@astrojs/starlight/components';
+---
+
+<Tabs syncKey="cloud"><slot /></Tabs>

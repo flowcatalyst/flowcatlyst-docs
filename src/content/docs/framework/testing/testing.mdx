@@ -1,0 +1,404 @@
+---
+title: "Testing"
+description: "Testing a framework service against real PostgreSQL and Redis: test fixtures, whole-application tests, use cases, HTTP handlers, the fake platform, locks and replacing services."
+sources:
+  - "fw:docs/guide/testing.md"
+  - "fw:docs/guide/go/sessions-and-login.md"
+  - "fw:docs/guide/e2e-kit.md"
+  - "fw:go/fwtest"
+  - "fw:go/usecase/usecasetest"
+  - "fw:go/flowcatalyst/fakeplatform"
+  - "fw:go/auth/authtest"
+  - "fw:go/locks/lockstest"
+  - "fw:examples/orders-demo"
+  - "fw:go/examples/orders-demo"
+---
+
+import { TabItem } from '@astrojs/starlight/components';
+import LangTabs from '../../../../components/LangTabs.astro';
+
+The framework tests itself against **real PostgreSQL 18 and Redis**, and expects you to test your
+application the same way. A mock database proves very little about migrations, transactions, optimistic
+locking and the outbox; a real one proves them. This page covers the helpers each language provides.
+For tests in a browser against the real backend, see [the browser end-to-end kit](/framework/testing/e2e-kit/).
+
+<LangTabs>
+<TabItem label="Java">
+
+JUnit 5 and AssertJ, with Testcontainers (one container per test class). A test needs Docker.
+`TestClient` is in `framework-http`'s ordinary jar; the rest are published as test-jars.
+
+| Helper | Artifact | Gives you |
+|---|---|---|
+| `TestClient`, `TestResponse` | `framework-http` (main) | the full HTTP pipeline in-process, no socket |
+| `PostgresFixture` | test-jar of `framework-database` | a real PostgreSQL 18 for one test class |
+| `RedisFixture` | test-jar of `framework-redis` | a real Redis for one test class |
+| `FakePlatform`, `ReceiverTesting` | test-jar of `framework-flowcatalyst` | an in-process stand-in for the platform; signed dispatch and scheduled-job deliveries for the receivers, built from your outbox rows |
+| `LockStoreContract`, `AdjustableClock` | test-jar of `framework-locks` | the lock driver contract suite; a movable monotonic clock |
+| `AuthTesting`, `TestOidcProvider` | test-jar of `framework-auth` | a real session cookie; a test OIDC provider |
+
+Dependencies for a test-jar (the BOM import manages the version, see [Getting
+started](/framework/getting-started/)):
+
+```xml
+<dependency>
+  <groupId>io.flowcatalyst.framework</groupId>
+  <artifactId>framework-database</artifactId>
+  <type>test-jar</type>
+  <scope>test</scope>
+</dependency>
+<dependency>
+  <groupId>org.testcontainers</groupId>
+  <artifactId>testcontainers-postgresql</artifactId>
+  <scope>test</scope>
+</dependency>
+```
+
+</TabItem>
+<TabItem label="Go">
+
+The standard `testing` package, with the `fwtest` package for real infrastructure:
+
+- **PostgreSQL.** One embedded PostgreSQL 18 per test binary on a free port, in a temporary directory
+  removed at the end. A template database is prepared once and a fresh database is cloned from it for
+  each test, so tests may run in parallel. `FW_TEST_DATABASE_URL` points the tests at another server
+  (a CI service container) instead. No Docker is needed. The PostgreSQL binaries are unpacked once per machine, into
+  `flowcatalyst-framework/pgembed` under the user cache directory (named by version, OS and architecture), and every later
+  start uses that copy; deleting it is always safe. When the cache directory cannot be had, the server unpacks its own copy.
+- **Redis.** A `redis-server` (or `valkey-server`) from `PATH`, started once per test binary on a free
+  port, or the server at `FW_TEST_REDIS_URL`. With neither, a test that asks for Redis **fails** with
+  the instruction to install one: Redis tests need real Lua semantics and are never skipped.
+- **Time.** A fake `fwtest.Clock` that tests set and move.
+
+Nothing here connects to port 15432 or binds port 8080: free ports come from `127.0.0.1:0`, and a
+`FW_TEST_DATABASE_URL` on 15432 is refused.
+
+Other test packages: `usecase/usecasetest` (the repository contract suite and a caller's transaction),
+`flowcatalyst/fakeplatform` (the fake platform and signed deliveries), `auth/authtest` (a test OIDC
+provider) and `locks/lockstest` (the lock driver contract suite).
+
+</TabItem>
+</LangTabs>
+
+## Testing with a real application
+
+Start the real application against a real database, pointing it at your configuration and overriding
+the connection through the environment.
+
+<LangTabs>
+<TabItem label="Java">
+
+From `examples/orders-demo`'s `OrdersDemoTest`:
+
+```java
+static PostgresFixture pg;
+
+@BeforeAll
+static void startPostgres() {
+  pg = PostgresFixture.start();
+}
+
+@AfterAll
+static void stopPostgres() {
+  pg.close();
+}
+
+@BeforeEach
+void start() {
+  pg.reset();
+  app =
+      OrdersDemo.builder()
+          .configDirectory(Path.of("config"))
+          .environment(
+              Map.of(
+                  "DATABASE_INSTANCES_MAIN_URL", pg.jdbcUrl(),
+                  "DATABASE_INSTANCES_MAIN_USERNAME", pg.username(),
+                  "DATABASE_INSTANCES_MAIN_PASSWORD", pg.password()))
+          .instantSource(() -> NOW)
+          .start();
+}
+
+@AfterEach
+void stop() {
+  app.close();
+}
+```
+
+- `builder.environment(Map)` replaces the process environment, so tests never read the real one
+  ([Configuration](/framework/core/config/)). It also supplies `APP_ENV`: when the map has no
+  `APP_ENV`, the environment is `local`, and `local` (like `test`) **reads `config/secrets.local.yaml`**
+  from the config directory. With `configDirectory(Path.of("config"))` a test therefore reads the
+  developer's own secrets file unless the map sets `APP_ENV` to something else (a name for which that
+  file is ignored, such as `ci`), or the test points `configDirectory` at a directory of its own.
+  Include an `APP_ENV` entry in the map to make the config the same on every machine.
+- `builder.instantSource(() -> NOW)` fixes the clock; event times and audit rows follow it.
+  `builder.monotonicClock(...)` does the same for locks and timeouts.
+- `pg.reset()` drops and recreates the `public` schema, so each test starts clean and migrations re-run
+  on `start()`.
+- `PostgresFixture` also has `jdbcUrl(database)`, `execute(sql)`, `createDatabase(name)` and
+  `query(sql)` (a single value), which tests use to assert on rows directly, for instance on
+  `outbox_messages`.
+- Redis: `RedisFixture.start()`, `redis.url()`, `redis.close()`, as `examples/locks-demo`'s
+  `LocksDemoTest` does.
+
+</TabItem>
+<TabItem label="Go">
+
+A package whose tests use PostgreSQL or Redis has a `TestMain`, and may prepare the template database
+once with the migrations it needs (from `go/examples/orders-demo/orders/orders_test.go`):
+
+```go
+func TestMain(m *testing.M) {
+	fwtest.Main(m, fwtest.Template(func(ctx context.Context, url string) error {
+		db, err := database.Open(ctx, "main", url)
+		if err != nil {
+			return err
+		}
+		defer db.Close()
+		return database.ApplyMigrations(ctx, db, []fw.MigrationSet{
+			{Module: usecase.OutboxModuleID, Files: usecase.OutboxMigrations()},
+			{Module: orders.ModuleID, Files: orders.Migrations()},
+		}, slog.New(slog.DiscardHandler))
+	}))
+}
+
+func open(t *testing.T) *database.DB {
+	t.Helper()
+	db, err := database.Open(t.Context(), "main", fwtest.NewDatabase(t).URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(db.Close)
+	return db
+}
+```
+
+- `fwtest.NewDatabase(t)` returns a `Database{Name, URL}`, a fresh clone dropped when the test ends.
+  Calling it without `fwtest.Main` fails the test with the instruction to add it.
+- `fwtest.NewRedis(t)` returns `Redis{URL, Prefix}`: the shared server and a key prefix unique to the
+  test (`fwtest:<pid>:<n>:`); keys under it belong to the test.
+- `fwtest.NewClock(start)` is a fake clock with `Set` and `Advance`; hand it to `fw.NewIds`, to
+  `fw.WithClock(clock)` when you build the application, and to the packages that take a clock.
+- `fw.WithEnvironment(map)` makes the application read that map instead of the process environment, and
+  `fw.WithConfigDir(dir)` points it at a directory of your own. Include `APP_ENV` in the map, so the
+  configuration is the same on every machine.
+- `fwtest.OpenAPI(t, declared)` returns the OpenAPI document an HTTP declaration would serve.
+- `fwtest.FreePort()` returns a free port other than the two reserved ones.
+
+</TabItem>
+</LangTabs>
+
+## Testing use cases
+
+Run the real use case against the real database and assert on the result and on the rows. The write path
+examples test, among others, that a rejected command writes nothing, that another client cannot see or
+change an order, that a database failure while writing lines rolls back the header and the outbox rows,
+and that conflicts behave under each conflict policy (a repository that pauses after its first load lets
+a test commit a competing change in between). The orders demo's tests are the best reference for the
+[write path](/framework/core/write-path/).
+
+<LangTabs>
+<TabItem label="Java">
+
+```java
+UseCaseResult<OrderPlaced> r = useCases.run(orders.placeOrder(), context(acme), new PlaceOrder("Ada"));
+assertThat(r).isInstanceOf(UseCaseResult.Committed.class);
+assertThat(count("SELECT count(*) FROM outbox_messages WHERE type = 'EVENT'")).isEqualTo(1);
+```
+
+</TabItem>
+<TabItem label="Go">
+
+`usecasetest.Repository(t, usecasetest.Harness{...})` runs the repository contract against your
+repository, one subtest per rule (stale writes affect no row, `Find` filters by client, ...). The
+harness supplies `Repo`, `DB`, `New`, `Change` and `Equal`. `usecasetest.Begin(ctx, db)` plays the
+caller that owns a transaction, for testing `RunJoined`.
+
+```go
+runner, err := usecase.NewRunner(b, &usecase.Declared{}, db)
+```
+
+Build the runner on a fresh database, run the use case, and assert on the committed event and on
+`outbox_messages`.
+
+</TabItem>
+</LangTabs>
+
+## Testing HTTP handlers
+
+<LangTabs>
+<TabItem label="Java">
+
+Without a socket, with `TestClient`:
+
+```java
+Routes routes = new Routes();
+routes.get("/ping", r -> Response.text(200, "pong"));
+TestResponse response = TestClient.of(routes).get("/ping").header("X-Correlation-Id", "t-1").send();
+```
+
+`TestClient.of(routes, resolver)` takes a `ContextResolver`, so a test can resolve every request to a
+chosen `Context`:
+
+```java
+TestClient client = TestClient.of(routes, r -> Context.of(new ClientId("acme")));
+```
+
+Calls: `get`, `post`, `put`, `patch`, `delete`, `request(Method, target)`, then `.header(...)`,
+`.body(text)`, `.jsonBody(json-or-object)`, `.send()`. `TestResponse` has `status()`, `header(name)`,
+`body()`, `json(Class)` and `tree()`. `TestClient.of` compiles the routes, so duplicate routes and
+routes needing a missing `ContextResolver` fail there as `StartupException`.
+
+**Signed-in requests.** With `AuthModule` listed, `AuthTesting.of(app).cookie(principal)` gives a real
+session cookie in the configured store, and `TestOidcProvider` mints platform access tokens and plays the
+platform for the login flow. See [Sessions and login](/framework/web/sessions-and-login/).
+
+For a real socket on a free port (virtual-thread behaviour, body limits, health endpoints, graceful
+shutdown) start the app with `JettyHttpModule` and `HTTP_PORT=0`, and read the port from
+`app.get(HttpServer.class).port()`.
+
+</TabItem>
+<TabItem label="Go">
+
+`httpfw.Server.Handler()` returns the dispatcher behind the drain and method guards as an
+`http.Handler`, for `net/http/httptest`; `httpfw.Compile(tables, opts...)` builds a dispatcher from route
+tables alone. Neither needs a socket.
+
+**Signed-in requests.** `authtest.Provider` (from `authtest.Start(clock)`) is a test OIDC provider that
+plays the platform: `Client(id, secret, redirectURI)` registers the client, `SignInAs(claims)` chooses the
+next sign-in, and `AccessToken(changes)` mints a token. With the auth module's `Testing()` (refused unless
+`APP_ENV` is `test`), `t.Cookie(ctx, auth.User("prn_1", "role"))` signs a principal in through the real
+store; send the cookie and, for an unsafe method, `Sec-Fetch-Site: same-origin`. See [Sessions and
+login](/framework/web/sessions-and-login/).
+
+</TabItem>
+</LangTabs>
+
+## The fake platform
+
+An application that talks to the platform (definition sync, the platform client, receivers) is tested
+against a stand-in, not the real platform. The fake runs a local HTTP server that accepts one client id and
+secret, serves a client-credentials token endpoint, and **records every request**. It does **not**
+simulate event ingestion, dispatch jobs or the outbox processor.
+
+<LangTabs>
+<TabItem label="Java">
+
+`FakePlatform.start()` accepts `FakePlatform.CLIENT_ID` and `FakePlatform.CLIENT_SECRET` and serves the
+application sync endpoints:
+
+```java
+try (FakePlatform platform = FakePlatform.start()) {
+  Map<String, String> env =
+      Map.of(
+          "FLOWCATALYST_BASE_URL", platform.baseUrl(),
+          "FLOWCATALYST_APPLICATION", "orders",
+          "FLOWCATALYST_CLIENT_ID", FakePlatform.CLIENT_ID,
+          "FLOWCATALYST_CLIENT_SECRET", FakePlatform.CLIENT_SECRET);
+  // build the app with .environment(env), run sync, then:
+  platform.syncedResources();   // for example [roles, event-types, connections]
+}
+```
+
+Also: `requests()`, `syncRequests()` (each `Recorded` has `json()` and `isSyncOf(resource)`),
+`tokenRequests()`, `clearRequests()`, `failTokens(status)` (make the token endpoint fail), and `respond`
+to script a sync answer. For scheduled jobs it also records the instance callbacks a job makes:
+`instanceCalls("complete")` and `instanceCalls("log")`, `awaitInstanceCalls(action, count,
+timeoutMillis)` to wait for them, and `failInstanceCalls(action, times, status)` to make the next calls
+fail.
+
+`ReceiverTesting` builds signed dispatch and scheduled-job deliveries from your outbox rows
+(`Delivery.ofJob`, `Delivery.ofEvent`, `deliver`, `fire`); see [Receivers](/framework/flowcatalyst/receivers/).
+
+</TabItem>
+<TabItem label="Go">
+
+`fakeplatform.Start()` returns a `*Platform` accepting `fakeplatform.ClientID` and
+`fakeplatform.ClientSecret`; its tokens name the service principal `fakeplatform.ServicePrincipal`.
+
+- `BaseURL()`, `Close()`, `Requests()` (each `Recorded` has `JSON()`), `TokenRequests()`, `Clear()`.
+- `RespondGet(path, status, body)`, `RespondTo(method, path, status, body)` and
+  `RouteMatching(method, pathRegex, handler)` script answers for GET, POST and DELETE routes.
+- Deliveries: `fakeplatform.JobFromOutbox(payload)` and `JobFromEvent(jobID, payload)` build a dispatch job
+  from your outbox rows, `Deliver(ctx, receivers, signing, job)` builds the signed request to a
+  receiver, and `Fire(ctx, receivers, signing, firing)` does the same for a scheduled-job firing.
+  `fakeplatform.Signature(secret, timestamp, body)` computes the signature.
+
+See [Receivers](/framework/flowcatalyst/receivers/).
+
+</TabItem>
+</LangTabs>
+
+## Testing locks
+
+For your own code, use a memory lock store in tests; it is exclusive only within the process, which is
+what a test wants. To test a *driver*, run the lock contract suite against it; that is how the framework's
+drivers are tested, and a custom driver is done when it passes.
+
+<LangTabs>
+<TabItem label="Java">
+
+Extend `LockStoreContract` (supply `newStore()`, `letTimePass(Duration)` and `expireNow(LockKey)`).
+`AdjustableClock` is a `MonotonicClock` that follows real time and can be advanced at once.
+
+</TabItem>
+<TabItem label="Go">
+
+Call `lockstest.Run(t, harness)`. The suite includes the fencing-token rules (tokens increase over
+releases and over expiry) and one-of-many acquisition. `lockstest.OffsetClock` is a clock you advance.
+
+</TabItem>
+</LangTabs>
+
+## Replacing a service
+
+<LangTabs>
+<TabItem label="Java">
+
+`AppBuilder.override(type, instance)` replaces the service a module provides for `type`. The module's
+provider is not run, and every lookup of `type` gets your instance, including other providers that ask
+for it. From `framework-core`'s `OverrideTest`:
+
+```java
+FakeMailer fake = new FakeMailer();
+try (App app = builder("test").module(mailModule()).override(Mailer.class, fake).start()) {
+  assertThat(app.get(Mailer.class)).isSameAs(fake);
+  // Another provider that asked for Mailer got the override too.
+  assertThat(app.get(Notifier.class).mailer()).isSameAs(fake);
+  assertThat(providerRuns).hasValue(0);
+}
+```
+
+where `builder("test")` is `App.builder().configDirectory(dir).environment(Map.of("APP_ENV", "test"))`.
+
+- **Test mode is `APP_ENV=test`** in the environment the builder reads. With any override in another
+  environment, including the default `local`, `start()` (and `launch`) fails with a `StartupException`
+  before any module is registered: an override can never reach a deployed application. `test`, like
+  `local`, also reads `config/secrets.local.yaml` (see the note on `APP_ENV` above).
+- Override the **type modules look up** (`Mailer`, not `SmtpMailer`): overriding a type no module
+  provides fails start-up, because it would otherwise change nothing. The framework's own types
+  (`Config`, `InstantSource`, `Ids`, `MonotonicClock`) cannot be overridden; use `instantSource(...)`,
+  `monotonicClock(...)` and `environment(...)`.
+- Overriding one type twice, or with an instance of the wrong type, throws `IllegalArgumentException` at
+  once.
+- The application does **not** close an override at shutdown; the test owns it. Each override is logged
+  at WARN.
+- Commands started with `launch` see the overrides too.
+
+Driver names are unique per capability, so a framework *driver* cannot be replaced by name, and the
+framework's registries (`Locks`, `Databases`, `RedisConnections`) cannot be built around a fake either;
+configure a test instance instead (a memory lock store). Other techniques are often simpler: construct the
+object under test yourself (`OrdersDemoTest` builds `new OrderUseCases(...)` with a different repository and
+conflict policy, taking `Databases`, `Events` and `Ids` from the running app), start fewer modules, or use
+the real thing in a container.
+
+</TabItem>
+<TabItem label="Go">
+
+Go has no service container to override. Dependencies are passed to constructors, so a test builds the
+object under test with a fake or a real collaborator: `orders.NewService(runner, ids, events)` takes
+whatever runner you built on a test database. Set the clock with `fw.WithClock` and the environment with
+`fw.WithEnvironment`, and use the real database (`fwtest.NewDatabase`) rather than a fake.
+
+</TabItem>
+</LangTabs>

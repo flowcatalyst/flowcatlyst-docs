@@ -1,0 +1,7 @@
+---
+// Site-wide synced language tabs. Children must be <TabItem label="..."> with labels from
+// Go, Java, TypeScript, PHP, Rust, Python (scripts/check-content.mjs enforces this).
+import { Tabs } from '@astrojs/starlight/components';
+---
+
+<Tabs syncKey="lang"><slot /></Tabs>

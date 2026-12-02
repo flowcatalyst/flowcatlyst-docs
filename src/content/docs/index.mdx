@@ -1,0 +1,88 @@
+---
+title: FlowCatalyst documentation
+description: Documentation for the FlowCatalyst platform, its SDKs and its application frameworks.
+template: splash
+hero:
+  tagline: Publish a business event once. FlowCatalyst routes it, delivers it as a signed webhook, retries, orders and rate-limits it, and gives operators one place to see what happened. These pages cover how it works, what it does, and why.
+  actions:
+    - text: Run it locally in 5 minutes
+      link: /start/install-fcdev/
+      icon: right-arrow
+    - text: What is FlowCatalyst
+      link: /overview/what-is-flowcatalyst/
+      variant: minimal
+---
+
+import { CardGrid, LinkCard } from '@astrojs/starlight/components';
+
+## Start here
+
+<CardGrid>
+  <LinkCard
+    title="What is FlowCatalyst"
+    href="/overview/what-is-flowcatalyst/"
+    description="The problem it solves, what it takes off every application, and what it deliberately is not."
+  />
+  <LinkCard
+    title="Your first event, end to end"
+    href="/start/first-event/"
+    description="Declare an event type and a subscription in code, publish through the outbox, and receive the signed webhook."
+  />
+  <LinkCard
+    title="Architecture overview"
+    href="/overview/architecture/"
+    description="How an event travels from a database commit to a consumer's endpoint, and where identity sits beside it."
+  />
+  <LinkCard
+    title="Which library do I need?"
+    href="/overview/family/"
+    description="SDKs, function SDKs, field libraries and the application frameworks, and how to choose between them."
+  />
+</CardGrid>
+
+## By what you are doing
+
+<CardGrid>
+  <LinkCard
+    title="Learning the model"
+    href="/concepts/"
+    description="Events, subscriptions, dispatch jobs, ordering, pools, tenancy, tokens and permissions, each with the reasoning behind it."
+  />
+  <LinkCard
+    title="Building an application"
+    href="/guides/"
+    description="Task guides with code in every SDK language: publish events, receive deliveries, sign users in, declare definitions, schedule jobs."
+  />
+  <LinkCard
+    title="Using an SDK"
+    href="/sdks/"
+    description="Go, Java, TypeScript, PHP (Laravel), Rust and Python, with a feature matrix checked against each SDK's source."
+  />
+  <LinkCard
+    title="Building a new service"
+    href="/framework/"
+    description="The application framework for Java and Go: the use-case write path, checked SQL, receivers, auth, push and feature flags."
+  />
+  <LinkCard
+    title="Running the platform"
+    href="/operations/"
+    description="Topologies, configuration, upgrades, backup, security hardening and runbooks for fc-server."
+  />
+  <LinkCard
+    title="Looking something up"
+    href="/reference/"
+    description="The HTTP API, environment variables, permissions, platform events, metrics, the fcdev CLI and package versions."
+  />
+  <LinkCard
+    title="How the platform works inside"
+    href="/platform/"
+    description="The stream processor, dispatch scheduler, router, outbox processor, function runtime and security model."
+  />
+  <LinkCard
+    title="Why it is built this way"
+    href="/decisions/"
+    description="Decision records: the context, the choice, its consequences and the alternatives that were turned down."
+  />
+</CardGrid>
+
+Looking for the product overview? See [flowcatalyst.tech](https://flowcatalyst.tech).

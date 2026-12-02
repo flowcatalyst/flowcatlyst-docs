@@ -1,0 +1,131 @@
+---
+title: "Show your application's own events, jobs and users"
+description: "Build admin pages inside your application on the platform's application-scoped reads: its events, its dispatch jobs and their attempts, and its users and invitations, called as the application's service account and confined to the application."
+sources:
+  - "go:docs/wire-contract.md (Application admin: scoped reads, users and invitations)"
+  - "go:internal/platform/appusers/api.go"
+  - "go:internal/platform/seed/permissions.go (application-service event:view, dispatch-job:view, user:view, invitation:view)"
+  - "go:api/openapi.lock.json (/api/events, /api/dispatch-jobs query parameters)"
+  - "go:clients/java-sdk/README.md (Application admin pages)"
+  - "go:clients/java-sdk/src/main/java/io/flowcatalyst/sdk/resources/EventsResource.java, DispatchJobsResource.java, ApplicationUsersResource.java"
+  - "go:clients/typescript-sdk/src/generated/sdk.gen.ts (listEvents, listDispatchJobs, listDispatchJobAttempts)"
+  - "go:clients/laravel-sdk/src/Generated/Client.php"
+  - "go:pkg/fcsdk/client/client.go (Get)"
+---
+
+import { TabItem } from '@astrojs/starlight/components';
+import LangTabs from '../../../../components/LangTabs.astro';
+
+Operators of your application want to see, inside it, what it published, what was delivered on its
+behalf and who its users are, without access to the platform console. The platform offers
+**application-scoped reads** for this: your backend calls them as the application's service account
+and gets only the application's own data.
+
+```mermaid
+flowchart LR
+  U[Your admin user] -->|session| App[Your application backend]
+  App -->|checks the user's admin permission| App
+  App -->|service-account token| FC[Platform /api]
+  FC -->|only this application's rows| App
+```
+
+Two checks happen, in this order: **your application** decides whether the signed-in person may see
+the admin pages (a permission of yours, such as `orders:admin:page:view`), then **the platform**
+confines the service account to its application. Never pass a user's token through: it cannot call
+the API, and should not.
+
+## What the service account can read
+
+| Data | Routes | Permission (in the built-in application-service role) |
+|---|---|---|
+| Events | `GET /api/events`, `GET /api/events/{id}` | `event:view` |
+| Dispatch jobs and attempts | `GET /api/dispatch-jobs`, `/{id}`, `/{id}/attempts`, `/event/{eventId}` | `dispatch-job:view` |
+| Users | `GET /api/applications/{appCode}/users`, `/{id}` | `user:view` |
+| Invitations | `GET /api/applications/{appCode}/invitations` | `invitation:view` |
+
+Confinement:
+
+- Events and jobs are filtered to rows whose application (the first segment of the event type or job
+  code) is one the credential is bound to. Your own `applications`, `types` or `codes` filters can
+  only narrow within that.
+- An application's **users** are the CLIENT users homed at a client the application is enabled for
+  who hold at least one of its roles; their `roles` list shows only your application's roles.
+- Another application's code, or a record outside the application, answers `404` exactly like a
+  missing one, so the answers never reveal what else exists.
+- A credential bound to no application gets `403` ("this credential is not bound to an
+  application"), not an empty page.
+
+If the role was extended after your token was minted, fetch a new token.
+
+## Read them
+
+<LangTabs>
+  <TabItem label="Java">
+    ```java
+    var events = client.events().list(EventsResource.Filters.page(50, 0));          // newest first
+    var jobs = client.dispatchJobs().list(DispatchJobsResource.Filters.page(50, 0));
+    var attempts = client.dispatchJobs().attempts(jobs.getFirst().getId());
+
+    var users = client.applicationUsers().list("orders", ApplicationUsersResource.Filters.page(0, 50));
+    var pending = client.applicationUsers().invitations("orders", "PENDING", 0, 50);
+    ```
+  </TabItem>
+  <TabItem label="TypeScript">
+    ```ts
+    import { listDispatchJobAttempts, listDispatchJobs, listEvents } from "@flowcatalyst/sdk";
+
+    const events = await client.request((c, headers) =>
+      listEvents({ client: c, headers, query: { types: ["orders:sales:order:placed"], size: 50 } }));
+
+    const failed = await client.request((c, headers) =>
+      listDispatchJobs({ client: c, headers, query: { status: "FAILED", since: weekAgo, until: now } }));
+
+    const attempts = await client.request((c, headers) =>
+      listDispatchJobAttempts({ client: c, headers, path: { id: jobId } }));
+    ```
+  </TabItem>
+  <TabItem label="PHP">
+    ```php
+    $api = FlowCatalyst::generated();
+
+    $events   = $api->listEvents(['size' => 50]);
+    $failed   = $api->listDispatchJobs(['status' => 'FAILED', 'since' => $weekAgo, 'until' => $now]);
+    $attempts = $api->listDispatchJobAttempts($jobId);
+    $users    = $api->listApplicationUsers('orders', ['pageSize' => 50]);
+    ```
+  </TabItem>
+  <TabItem label="Go">
+    The Go client has no events or dispatch-job read resource yet; use its authenticated `Get`:
+    ```go
+    var page map[string]any
+    q := url.Values{"status": {"FAILED"}, "since": {weekAgo}, "until": {now}}
+    err := c.Get(ctx, "/api/dispatch-jobs?"+q.Encode(), &page)
+    ```
+  </TabItem>
+</LangTabs>
+
+## Things to know when building the pages
+
+- **Dispatch-job lists are time-windowed.** Send `since` and `until` (RFC 3339). Without them the
+  last 24 hours are read; a window wider than 31 days is refused (`WINDOW_TOO_LARGE`). Single-job and
+  per-event lookups are not windowed. See [dispatch jobs](/concepts/dispatch-jobs/#reading-jobs-the-time-window).
+- **Paging.** Events and jobs page with `limit` (or `size`, at most 1000) and `offset`, newest first.
+  Users and invitations page with `page` (from 0) and `pageSize` (default 50, at most 200).
+- **Filters.** Jobs filter by `status` / `statuses`, `code` / `codes`, `messageGroup`,
+  `subscriptionId`, `clientId` and more; events by `type` / `types`, `subject`, `correlationId`,
+  `clientId`. The [HTTP API reference](/reference/http-api/dispatch-jobs/) has the full lists.
+- **Reads only.** Requeueing, redriving, cancelling or editing jobs needs operator permissions the
+  application's service account does not have; those stay in the console
+  ([dispatch operations](/guides/admin/dispatch-operations/)). User **writes** (invite, resend,
+  revoke) are covered in [create users and invitations](/guides/apps/users-and-invitations/).
+- **Multi-tenant applications.** Rows carry their client (`clientId`); show each tenant's
+  administrators only their own client's rows. The platform confines by application, not by which of
+  your users is looking.
+- Users never include password hashes, tokens, links or second-factor state.
+
+## Related
+
+- [Create users and invitations from your app](/guides/apps/users-and-invitations/).
+- [Call the platform API as a service account](/guides/apps/call-the-api/).
+- [Dispatch jobs](/concepts/dispatch-jobs/) and [events](/concepts/events/).
+- Decision: [out-of-scope principals answer 404](/decisions/0024-out-of-scope-principals-404/).

@@ -1,0 +1,28 @@
+{
+  "name": "flowcatalyst-docs",
+  "type": "module",
+  "version": "0.0.1",
+  "scripts": {
+    "dev": "astro dev",
+    "start": "astro dev",
+    "build": "astro build",
+    "preview": "astro preview",
+    "astro": "astro",
+    "generate": "node scripts/generate.mjs",
+    "generate:check": "node scripts/generate.mjs --check",
+    "scaffold": "node scripts/scaffold-stubs.mjs",
+    "check:content": "node scripts/check-names.mjs && node scripts/check-tabs.mjs && node scripts/check-frontmatter.mjs",
+    "check": "pnpm check:content && pnpm build"
+  },
+  "dependencies": {
+    "@astrojs/starlight": "^0.42.10",
+    "@astrojs/vue": "^7.1.2",
+    "astro": "^7.3.6",
+    "astro-mermaid": "^2.2.0",
+    "mermaid": "^12.3.0",
+    "sharp": "^0.35.3",
+    "starlight-links-validator": "^0.27.0",
+    "vue": "^3.5.45"
+  },
+  "private": true
+}

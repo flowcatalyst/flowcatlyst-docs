@@ -1,0 +1,65 @@
+name: Deploy docs
+
+# Checks the content, builds the Starlight site and deploys it to GitHub Pages at
+# https://docs.flowcatalyst.tech. One-time repository setup is in README.md, "Publishing".
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Full history: Starlight reads each page's "last updated" date from git.
+          fetch-depth: 0
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Content checks (names, tab labels, front matter)
+        run: pnpm check:content
+        env:
+          # The private deny-list. Unset on forks: the name check then skips itself and says so.
+          FC_DOCS_NAMES: ${{ secrets.FC_DOCS_NAMES }}
+
+      - name: Build (includes the link validator and the search index)
+        run: pnpm build
+
+      - uses: actions/upload-pages-artifact@v3
+        if: github.event_name != 'pull_request'
+        with:
+          path: dist
+
+  deploy:
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 32" width="200" height="32" role="img" aria-label="FlowCatalyst">
+  <title>FlowCatalyst</title>
+  <rect x="1" y="4" width="24" height="24" rx="6" fill="#102a43"/>
+  <path d="M7 10h12M7 16h8M7 22h4" stroke="#0967d2" stroke-width="2.6" stroke-linecap="round" fill="none"/>
+  <text x="34" y="23" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="20" font-weight="700" letter-spacing="-0.4" fill="#102a43">Flow<tspan fill="#0967d2">Catalyst</tspan></text>
+</svg>

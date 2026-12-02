@@ -1,0 +1,60 @@
+// Overlaid onto the platform module's cmd/fcdev package by scripts/generate/fcdev.mjs; never
+// written to the repository. main.go is overlaid too, with one call inserted before Execute.
+package main
+
+import (
+	"encoding/json"
+	"os"
+
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
+)
+
+type zzFlag struct {
+	Name       string `json:"name"`
+	Shorthand  string `json:"shorthand,omitempty"`
+	Usage      string `json:"usage"`
+	Default    string `json:"default"`
+	Type       string `json:"type"`
+	Hidden     bool   `json:"hidden,omitempty"`
+	Persistent bool   `json:"persistent,omitempty"`
+}
+
+type zzCmd struct {
+	Use        string   `json:"use"`
+	Short      string   `json:"short"`
+	Long       string   `json:"long"`
+	Example    string   `json:"example"`
+	Deprecated string   `json:"deprecated,omitempty"`
+	Aliases    []string `json:"aliases,omitempty"`
+	Hidden     bool     `json:"hidden,omitempty"`
+	Runnable   bool     `json:"runnable"`
+	Flags      []zzFlag `json:"flags,omitempty"`
+	Commands   []zzCmd  `json:"commands,omitempty"`
+}
+
+func zzWalk(c *cobra.Command) zzCmd {
+	o := zzCmd{Use: c.Use, Short: c.Short, Long: c.Long, Example: c.Example, Deprecated: c.Deprecated,
+		Aliases: c.Aliases, Hidden: c.Hidden, Runnable: c.Runnable()}
+	add := func(fs *pflag.FlagSet, persistent bool) {
+		fs.VisitAll(func(f *pflag.Flag) {
+			o.Flags = append(o.Flags, zzFlag{f.Name, f.Shorthand, f.Usage, f.DefValue, f.Value.Type(), f.Hidden, persistent})
+		})
+	}
+	add(c.LocalNonPersistentFlags(), false)
+	add(c.PersistentFlags(), true)
+	for _, s := range c.Commands() {
+		o.Commands = append(o.Commands, zzWalk(s))
+	}
+	return o
+}
+
+func zzDocsDump(root *cobra.Command) {
+	if os.Getenv("FCDEV_DOCS_DUMP") == "" {
+		return
+	}
+	if err := json.NewEncoder(os.Stdout).Encode(zzWalk(root)); err != nil {
+		panic(err)
+	}
+	os.Exit(0)
+}

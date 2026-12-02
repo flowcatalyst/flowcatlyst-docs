@@ -1,0 +1,210 @@
+---
+title: "SDK overview"
+description: "What the FlowCatalyst SDKs do, a feature matrix checked against each SDK's source, the install channel and current version of each, and how to choose."
+sources:
+  - "go:docs/releasing.md (Published artifacts; Java SDK (GitHub Packages))"
+  - "go:docs/releasing.md"
+  - "go:pkg/fcsdk/README.md"
+  - "go:clients/java-sdk/README.md"
+  - "go:clients/typescript-sdk/README.md"
+  - "go:clients/laravel-sdk/README.md"
+  - "go:clients/rust-sdk/README.md"
+  - "go:clients/python-sdk/README.md"
+  - "go: the source of each SDK, for the feature matrix"
+---
+
+import { TabItem } from '@astrojs/starlight/components';
+import LangTabs from '../../../components/LangTabs.astro';
+
+An SDK is how an application talks to FlowCatalyst. Six languages have one: Go, Java, TypeScript, PHP
+(Laravel), Rust and Python. They are not six ports of one library. They share a **wire contract** and
+differ in how much of the platform each wraps, so check the [feature matrix](#feature-matrix) before you
+commit to one.
+
+Only the platform itself is language-neutral. Everything an SDK does is also reachable over the
+[HTTP API](/platform/api-and-console/), which is the fallback for anything an SDK lacks.
+
+## What every SDK does
+
+Whatever the language, an SDK is some combination of these jobs:
+
+| Job | What it means |
+|---|---|
+| **Write** | Put events, dispatch jobs, audit entries and pushes in your own database, in your own transaction, for the outbox relay to send. See [the transactional outbox](/concepts/outbox/). |
+| **Declare** | Describe the roles, event types, connections, subscriptions, pools and more your application owns, and sync them on deploy. See [sync definitions](/guides/apps/sync-definitions/). |
+| **Call** | A typed client for the platform's control-plane API, with token handling and retries. See [call the API](/guides/apps/call-the-api/). |
+| **Receive** | Verify the signature on a delivery or a scheduled-job firing, and run the job. See [delivery](/concepts/delivery/). |
+| **Identify** | Validate bearer tokens, sign users in, verify field-worker tokens. See [tokens](/concepts/tokens/). |
+
+## How they stay compatible
+
+The SDKs are not generated from one source of truth, so compatibility is tested:
+
+- The platform publishes an OpenAPI document, committed as `api/openapi.lock.json`. The Go, Java,
+  TypeScript, PHP and Python clients are checked against it, and several are generated from it.
+- **Outbox rows, TSIDs, webhook signatures and audit redaction** are pinned by shared test vectors. The
+  Go, Java and Rust SDKs write the same bytes for the same input, apart from one deliberate difference
+  noted in the [Go outbox page](/sdks/go/outbox/#row-types).
+- Because the SDKs follow the platform, a platform change can reach the SDKs after it reaches the
+  console. The SDK changelogs say when.
+
+## Feature matrix
+
+Every cell below was checked against the SDK's source, not its README. "Yes" means the SDK has code for
+it. A dash means it does not.
+
+| | Go | Java | TypeScript | PHP (Laravel) | Rust | Python |
+|---|---|---|---|---|---|---|
+| **Status** | Released | Released (tag only) | Released | Released | **Unreleased** | **Preview, unpublished** |
+| **Talking to the platform** | | | | | | |
+| Control-plane API client | Yes | Yes | Yes | Yes | Yes (no field workers) | Partial: roles sync, platform config, ingestions |
+| Client-credentials tokens | Yes | Yes | Yes | Yes | Yes | Yes |
+| Ingestions API | Yes | Yes | Yes | Yes | Yes | Yes |
+| Platform config and secret reveal | Yes | Yes | Yes | Yes | Yes | Yes |
+| Field-worker admin API | Yes | Yes | Yes | Yes | - | - |
+| **Writing** | | | | | | |
+| Transactional outbox: events, dispatch jobs, audit | Yes | Yes | Yes | Yes | Yes | - |
+| Outbox databases | Postgres (pgx, `database/sql`), MySQL | Postgres, MySQL (JDBC) | Postgres | SQL through Laravel (MySQL, Postgres), MongoDB | Postgres, MySQL (sqlx) | - |
+| Push rows in the outbox | Yes | Yes | Yes | Yes | Yes | - |
+| Use-case envelope (validate, authorise, plan, atomic commit) | Yes | - (a separate module builds on the SDK) | Yes (plain and Effect) | Yes | - | - |
+| **Declaring** | | | | | | |
+| Definition sync | 10 categories | 11 categories | 9 categories + push | 9 categories + push | 11 categories | Roles only |
+| Docs pages in the sync | Yes | Yes | - | - | Yes | - |
+| Push topic rules in the sync | - | Yes | Yes | Yes | Yes | - |
+| Annotation or attribute declarations | - | Yes (annotations) | - | Yes (PHP attributes, scanned) | - | - |
+| **Receiving** | | | | | | |
+| Webhook signature verification | Yes | Yes | Yes | Yes (middleware) | Yes | - |
+| Scheduled-job runner | Yes | - | Yes | Yes | - | - |
+| Distributed locks | Yes (memory, Postgres, Redis) | - | Yes (memory, Postgres, Redis) | Yes (Laravel cache) | - | - |
+| Cache | Yes (memory, Postgres, Redis) | - | Yes (memory, Postgres, Redis) | - | - | - |
+| **Identity** | | | | | | |
+| Bearer-token validation (JWKS) | Yes | - | Yes (Fastify) | Yes (guards) | Yes (`auth` feature) | - |
+| Sign-in (OIDC) helpers | Yes (OAuth client only) | - | Yes (Fastify) | Yes (guards, routes) | Yes (`auth` feature) | - |
+| Customer-portal sign-in | - | - | Yes | Yes | - | - |
+| Field-worker token verification | Yes | Yes | Yes | Yes | - | - |
+| Push ticket minting | - | Yes | Yes | Yes | Yes | - |
+| **Agents** | | | | | | |
+| MCP server | - | - | - | - | - | - |
+
+How to read the less obvious rows:
+
+- **Definition sync categories.** Go: roles, event types, dispatch pools, connections, subscriptions,
+  processes, scheduled jobs, principals, the OpenAPI document and docs pages. Java and Rust add push rules.
+  TypeScript and PHP have the same nine without docs pages, plus push rules. Python syncs roles only.
+- **Use-case envelope.** The Go envelope is `usecaseop`; TypeScript has `usecase` and an Effect flavour;
+  Laravel has `UseCase`. The Java SDK is deliberately only the client: the use-case framework is a
+  separate module that builds on it. Rust's crate leaves use cases to the application framework.
+- **Sign-in helpers.** Go gives you the building blocks (`OAuthClient`, PKCE, token validators) and no
+  session handling. TypeScript's Fastify plugin and Laravel's guards manage the whole flow.
+- **MCP.** No SDK contains an MCP server. Agents read platform metadata through `fcdev mcp`; see
+  [MCP server](/platform/mcp/) and [MCP tools](/reference/mcp-tools/).
+- **Push.** Writing a push row and minting a listening ticket are separate rows because only four SDKs
+  do both. Go writes push rows but does not mint tickets or sync topic rules.
+- **Dispatch jobs.** All writers except Rust can set an idempotency key and a connection on a dispatch
+  job. The Rust builder cannot yet.
+
+## Install
+
+Nothing is published to a public language registry (npm, Packagist, Maven Central). The Go, TypeScript and PHP
+SDKs are installed from a git tag; the Java SDK comes from the platform repository's GitHub Packages Maven registry.
+
+<LangTabs>
+  <TabItem label="Go">
+    ```sh
+    go get github.com/flowcatalyst/go-sdk@v0.7.0
+    ```
+
+    The Go module proxy serves the tag. Go 1.27 or later. See the [Go SDK](/sdks/go/).
+  </TabItem>
+  <TabItem label="Java">
+    ```xml
+    <repositories>
+      <repository>
+        <id>github-flowcatalyst</id>
+        <url>https://maven.pkg.github.com/flowcatalyst/flowcatalyst</url>
+      </repository>
+    </repositories>
+
+    <dependency>
+      <groupId>io.flowcatalyst</groupId>
+      <artifactId>flowcatalyst-sdk</artifactId>
+      <version>0.0.38</version>
+    </dependency>
+    ```
+
+    GitHub Packages needs a token with `read:packages` in a `github-flowcatalyst` server entry of
+    `~/.m2/settings.xml`. Published from 0.0.30; not on Maven Central. Java 25 or later. See the
+    [Java SDK](/sdks/java/).
+  </TabItem>
+  <TabItem label="TypeScript">
+    ```sh
+    npm install github:flowcatalyst/typescript-sdk#v0.29.0
+    ```
+
+    The split repository's tag carries the built `dist/`, so no build step is needed. See the
+    [TypeScript SDK](/sdks/typescript/).
+  </TabItem>
+  <TabItem label="PHP">
+    ```json
+    {
+      "repositories": [
+        { "type": "vcs", "url": "https://github.com/flowcatalyst/laravel-sdk" }
+      ],
+      "require": { "flowcatalyst/laravel-sdk": "^0.18" }
+    }
+    ```
+
+    PHP 8.1 or later and Laravel 10 to 13. See the [Laravel SDK](/sdks/php/).
+  </TabItem>
+  <TabItem label="Rust">
+    ```toml
+    flowcatalyst-sdk = { git = "<platform repository URL>", rev = "<commit>" }
+    ```
+
+    **Not released.** No tag, no crates.io. Pin a commit. See the [Rust SDK](/sdks/rust/).
+  </TabItem>
+  <TabItem label="Python">
+    ```sh
+    pip install -e clients/python-sdk/packages/flowcatalyst
+    ```
+
+    **Preview, not published.** Install from a checkout. See the [Python SDK](/sdks/python/).
+  </TabItem>
+</LangTabs>
+
+### Versions
+
+| SDK | Current version | Tag | How it reaches you |
+|---|---|---|---|
+| Go | v0.7.0 | `go-sdk/vX.Y.Z`; the release script publishes `vX.Y.Z` to `flowcatalyst/go-sdk` | Go module proxy |
+| Java | 0.0.38 | `java-sdk/vX.Y.Z`; a workflow deploys to GitHub Packages | GitHub Packages Maven registry |
+| TypeScript | v0.29.0 | `typescript-sdk/vX.Y.Z`; a workflow splits to `flowcatalyst/typescript-sdk` and tags `vX.Y.Z` | Git dependency |
+| PHP (Laravel) | v0.27.0 | `laravel-sdk/vX.Y.Z`; a workflow splits to `flowcatalyst/laravel-sdk` and tags `vX.Y.Z` | Composer `vcs` repository |
+| Rust | 0.1.0 (unreleased) | none | Git dependency on a commit |
+| Python | 0.0.1 (unreleased) | none | Install from a checkout |
+
+All the released SDKs are pre-1.0, so a minor release can change an API. Pin an exact tag, and read the
+changelog before you move (the [Go changelog](/sdks/go/changelog/) is on this site; the others ship
+change notes beside their code). Per-release commands and the full table of release lines are in
+[packages and versions](/reference/packages/).
+
+Other client libraries have their own pages: the [function SDKs](/sdks/functions/typescript/) for code that
+runs inside the function runtime, the [field libraries](/sdks/field/field-js/) for phones and tablets, and
+the [UI packages](/sdks/ui/ui-package/) for application front ends. The Go and Java application
+[frameworks](/framework/) build on the SDKs.
+
+## Choosing an SDK
+
+Use the language your application is written in. Two cases need thought.
+
+- **You need a capability the matrix shows as missing.** Either call the HTTP API for that part, or use
+  another SDK in a small companion service. The Java SDK has no scheduled-job runner, for example, but it
+  verifies a firing's signature and has the API calls to report its outcome.
+- **Your language is not listed.** Write events with the outbox's table schema (the DDL is in the
+  [outbox page](/concepts/outbox/)), run a relay, and call the HTTP API for the rest. Webhook verification
+  is an HMAC; [the reference](/reference/webhook-signatures/) has test vectors.
+
+:::note
+The Rust SDK and the Python SDK are not ready to build a product on. Treat them as previews: read the
+source, pin a commit, and expect gaps. Their pages list exactly which.
+:::

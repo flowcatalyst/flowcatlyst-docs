@@ -1,0 +1,195 @@
+---
+title: "Requirements"
+description: "What a FlowCatalyst deployment needs: PostgreSQL, a dispatch queue, Redis for high availability, object storage for functions, a JRE for the ingestor, and the network paths between them."
+sources:
+  - "go:docs/credential-publishing.md (IAM)"
+  - "go:README.md (Technology stack, Operator notes)"
+  - "go:Dockerfile"
+  - "go:ingestor/Dockerfile"
+  - "go:docker-compose.yml"
+  - "go:.github/workflows/ci.yml (postgres:16 service)"
+  - "go:cmd/fcdev/embedded.go (embedded PostgreSQL 18)"
+  - "go:cmd/fc-server/main.go (needsDB, migrate and seed on start)"
+  - "go:internal/platform/dispatch/settings.go (ResolveSettings: SQS or Postgres)"
+  - "go:internal/server/subsystems.go (queue backends, leader gates)"
+  - "go:internal/standby/election.go"
+  - "go:internal/platform/function/artifact/store.go"
+  - "go:internal/server/wire_services.go (defaultFunctionArtifactDir)"
+  - "go:internal/stream/partition_manager.go"
+  - "go:docs/environment-variables.md"
+  - "go:ingestor/README.md (Running it)"
+---
+
+import { TabItem } from '@astrojs/starlight/components';
+import CloudTabs from '../../../components/CloudTabs.astro';
+
+A minimal production deployment is one `fc-server` container and one PostgreSQL database. Everything
+else on this page is needed only for a particular feature or for high availability.
+
+## At a glance
+
+| Component | Needed for | Version or form |
+|---|---|---|
+| `fc-server` | Everything | A static Linux binary in an Alpine image you build from the repository's `Dockerfile` (see [images](/operations/container-images/)) |
+| PostgreSQL | Everything | 16 or later. CI runs against 16 and local development (fcdev) against 18. **No extensions** |
+| A dispatch queue | Delivering dispatch jobs | SQS FIFO (AWS), or the built-in Postgres broker (any platform) |
+| Redis or Valkey | High availability (leader election); optional distributed rate limits; optional push log driver | Any supported version for election and rate limits; 6.2 or later for the push gateway's Redis driver |
+| SMTP server | Password-reset links, email PINs, invitations | Any; without one, mail is written to the log instead of sent |
+| Object storage | Function artifacts | S3, or a file system every platform replica shares |
+| Java 25 runtime | The ingestor runtime (ingestion, JVM functions) | The ingestor image is built on `eclipse-temurin:25-jre` |
+| A TLS-terminating load balancer or ingress | Public HTTPS | Any. The platform listens on plain HTTP |
+
+## PostgreSQL
+
+The platform keeps all of its state in one database. It needs:
+
+- **A database and a role that owns its objects.** Migrations run automatically every time a
+  database-backed process starts (`fc-server` applies the embedded goose migrations, then seeds the
+  built-in roles and permissions), and the stream processor's partition manager creates and drops
+  monthly partitions at runtime. The role therefore needs to create, alter and drop tables in the
+  database, not just read and write rows.
+- **No extensions.** Partitioning is done by the platform itself, so `pg_partman`, `pg_cron` and the
+  like are not used, and a managed service's extension allow-list does not matter. See
+  [no PostgreSQL extensions](/decisions/0009-no-postgres-extensions/).
+- **Enough connections.** Each `fc-server` process opens a main pool, plus a separate pool for the
+  dispatch scheduler (12 connections by default) and one for the push gateway (10). The main pool
+  defaults to the larger of 4 and the number of CPUs the process sees; set it explicitly with
+  `pool_max_conns` in the connection URL. See [database operations](/operations/database/#connections).
+- **Time.** Partitions are monthly by `created_at` in UTC; nothing depends on the server's time zone.
+
+What runs against the database, and what does not: a process with only the router enabled, or only
+the function runner, needs no database connection at all and skips migrations. With the Postgres
+broker, though, the router reads its queues from the platform database, so a router-only process
+then needs network access to PostgreSQL.
+
+## A dispatch queue
+
+The dispatch scheduler publishes a small pointer message for each job it claims; the router consumes
+those messages and calls the platform back to deliver the job. Two backends exist for the platform's
+own dispatch jobs, chosen with `FC_DISPATCH_QUEUE_TYPE`:
+
+| Value | Backend | Notes |
+|---|---|---|
+| unset (default) | **Postgres broker**: rows in a `queue_messages` table of the platform database, one logical queue per client and priority | Nothing extra to run. It is what fcdev uses, and what any non-AWS deployment uses today |
+| `SQS` | **SQS FIFO queues**, one per client and priority, named `<prefix>-<client>-<priority>.fifo` and created on first publish | Needs `FC_DISPATCH_QUEUE_PREFIX` and an account and region (from `FC_DISPATCH_QUEUE_URL`, or `FC_DISPATCH_QUEUE_REGION`). The server refuses to start without them |
+
+The router can also consume NATS JetStream queues, but only queues that some configuration document
+names; the platform's scheduler publishes to SQS or Postgres only. Google Pub/Sub, RabbitMQ and other
+brokers are not supported for dispatch.
+
+## Redis
+
+Redis holds no data the platform needs to keep. It is used for:
+
+| Use | Setting | Without it |
+|---|---|---|
+| Leader election for the single-active subsystems (router, dispatch scheduler, stream processor, outbox processor, scheduled-job scheduler) | `FC_STANDBY_ENABLED=true`, `FC_STANDBY_REDIS_URL` | Run exactly one copy of each of those subsystems |
+| Distributed rate-limit counters (OAuth token and authorize endpoints, password reset) | `FC_REDIS_URL` | The counters live in a PostgreSQL table instead |
+| The push gateway's Redis log driver | `FC_PUSH_DRIVER=redis`, `FC_REDIS_URL` | The default `postgres` driver |
+
+With standby enabled, election **fails closed**: a process that cannot reach Redis is never leader,
+so a Redis outage pauses every single-active subsystem until Redis is back. Size and protect Redis
+accordingly. See [leader failover](/operations/runbooks/leader-failover/).
+
+## Object storage for functions
+
+Function artifacts (WebAssembly modules, JavaScript bundles, jars) are stored by content digest in
+the store named by `FC_FUNCTIONS_ARTIFACT_STORE`:
+
+- `s3://bucket/prefix`: S3, with credentials from the standard AWS chain.
+- `file:///absolute/path`: a directory. Every platform replica must see the same directory, so with
+  more than one replica it has to be a shared file system.
+
+Unset, the store falls back to `/var/lib/flowcatalyst/functions/artifacts`, which does not exist and
+is not writable in the published image. Set the variable in any deployment that uses functions.
+
+## The ingestor runtime
+
+Optional. It is needed to run ingestions (`FC_INGESTION_ENABLED=true` on the platform) or functions
+written in Java. It is a Java 25 application with its own image, talks to the platform only over the
+platform's HTTP API as a service account, and needs no database of its own. The platform never calls
+it, except to deliver to JVM functions it hosts. See [running ingestor runtimes](/operations/ingestor-fleet/).
+
+## Network paths
+
+| From | To | Why |
+|---|---|---|
+| Load balancer | Platform API port (`FC_API_PORT`, 8080) | API, console, OAuth and OIDC endpoints |
+| Monitoring | Metrics port (`FC_METRICS_PORT`, 9090) | Prometheus scraping; keep it private |
+| Router | Platform API (internal URL) | The router-config document and the delivery callback `/api/dispatch/process` |
+| Platform | Consumer endpoints, function runners | Webhook deliveries (outbound HTTPS) |
+| Platform | Customers' identity providers | OIDC discovery, token exchange, JWKS |
+| Platform, router | SQS, Secrets Manager, Parameter Store (read, and write when credential publishing is on), S3 | AWS deployments only |
+| Ingestor | Platform API, and every source it reads | Polls, reports, jobs; SFTP, databases, APIs and so on |
+| Function runner | Platform API | Desired state, artifacts, tokens |
+
+Outbound deliveries to private, loopback and cloud-metadata addresses are refused by default; see
+[the outbound guard](/operations/configuration/#the-outbound-delivery-guard).
+
+## Platform notes
+
+<CloudTabs>
+<TabItem label="AWS">
+
+Everything is supported. A typical layout:
+
+- **Compute:** ECS on Fargate or EKS.
+- **Database:** RDS for PostgreSQL or Aurora PostgreSQL. Credentials can come from Secrets Manager
+  (`DB_SECRET_ARN` + `DB_HOST`) with in-place rotation.
+- **Dispatch queue:** SQS FIFO (`FC_DISPATCH_QUEUE_TYPE=SQS`).
+- **Redis:** ElastiCache for Redis or Valkey.
+- **Secrets:** Secrets Manager or Parameter Store, injected as environment variables; platform
+  configuration secrets may also hold `aws-sm://` or `aws-ps://` references the platform resolves.
+- **Artifacts:** S3.
+- **Credentials:** a task or pod role. The platform calls SQS (`CreateQueue`, `SendMessage`,
+  `SendMessageBatch`, `ReceiveMessage`, `DeleteMessageBatch`, `ChangeMessageVisibilityBatch`,
+  `GetQueueAttributes`), S3 (`PutObject`, `GetObject`, `HeadObject`, `DeleteObject`), Secrets
+  Manager (`GetSecretValue`) and Parameter Store (`GetParameter`), plus `kms:Decrypt` where those are
+  encrypted with a customer key.
+  If you turn on [credential publishing](/operations/configuration/#publishing-credentials-to-parameter-store)
+  (`FC_CREDENTIAL_PUBLISH=aws-ps`, off by default), the role also needs Parameter Store write access under
+  the publishing prefix (`PutParameter`, `DeleteParameter`, `AddTagsToResource`, `ListTagsForResource`) and,
+  with a customer key set in `FC_CREDENTIAL_PUBLISH_KMS_KEY`, `kms:Encrypt`.
+
+</TabItem>
+<TabItem label="Google Cloud">
+
+Supported, without the AWS-specific features:
+
+- **Compute:** GKE. Cloud Run can host the stateless API tier, but the background subsystems need an
+  always-running process with CPU always allocated and at least one instance; GKE is simpler for them.
+- **Database:** Cloud SQL for PostgreSQL, with the connection string in `FC_DATABASE_URL`. The
+  database secret refresher supports AWS only.
+- **Dispatch queue:** the Postgres broker (leave `FC_DISPATCH_QUEUE_TYPE` unset). There is no Pub/Sub
+  backend.
+- **Redis:** Memorystore for Redis or Valkey.
+- **Secrets:** Secret Manager values injected as environment variables or mounted files. The
+  platform cannot resolve `gcp-sm://` references (writing one is refused with
+  `SECRET_REFERENCE_UNSUPPORTED`); store configuration secrets as encrypted platform values instead.
+- **Artifacts:** there is no Google Cloud Storage backend. Use a `file://` store on a shared file
+  system (Filestore, for example) mounted into every platform replica.
+- **Ingestion:** every source kind works except `s3` and `sqs`, which read AWS services.
+
+</TabItem>
+<TabItem label="Generic">
+
+Any Kubernetes cluster or set of VMs that can run containers:
+
+- **Database:** PostgreSQL 16 or later, managed or self-run.
+- **Dispatch queue:** the Postgres broker.
+- **Redis:** any Redis or Valkey, if you want high availability.
+- **Secrets:** environment variables or mounted files, from whatever secret store you use.
+- **Artifacts:** a `file://` store on a volume every platform replica shares (a ReadWriteMany volume
+  on Kubernetes). An S3-compatible store has not been tested: the store has no endpoint or
+  path-style setting of its own.
+- **Local development** is a different thing entirely: [fcdev](/platform/fcdev/) runs everything in
+  one process with an embedded PostgreSQL and needs none of the above.
+
+</TabItem>
+</CloudTabs>
+
+## Read next
+
+- [Deployment topologies](/operations/topologies/): how to lay these pieces out.
+- [Configuring a deployment](/operations/configuration/): the settings every production deployment needs.
+- [Environment variables](/reference/environment/): every setting, with defaults.

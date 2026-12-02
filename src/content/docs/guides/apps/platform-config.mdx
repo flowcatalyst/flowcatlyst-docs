@@ -1,0 +1,192 @@
+---
+title: "Read configuration and secrets from code"
+description: "Read an application's platform configuration (global or per client), reveal a secret through the audited call, cache it safely, write values, act on behalf of a signed-in user, and handle the errors."
+sources:
+  - "go:docs/published/70-platform-configuration.md"
+  - "go:pkg/fcsdk/README.md (Platform config and secrets); client/platform_config.go; client/on_behalf_of.go"
+  - "go:clients/java-sdk/README.md (Platform configuration); src/main/java/io/flowcatalyst/sdk/resources/PlatformConfigResource.java"
+  - "go:clients/typescript-sdk/README.md (Platform config secrets)"
+  - "go:clients/laravel-sdk/README.md (Platform config, email-domain mappings ...)"
+  - "go:clients/rust-sdk/src/client/platform_config.rs"
+  - "go:internal/platform/seed/permissions.go (application-service config:view, config:update, config:reveal)"
+---
+
+import { TabItem } from '@astrojs/starlight/components';
+import LangTabs from '../../../../components/LangTabs.astro';
+
+Platform configuration holds an application's settings, globally or per client (tenant): an SMTP
+host, a partner's API key, a per-client SFTP password. Administrators manage it in the console;
+your application reads it at run time with its service account. Secrets are encrypted at rest and
+come back masked, except through one audited **reveal** call.
+[Platform configuration and secrets](/concepts/configuration-and-secrets/) explains the model; this
+page is the code.
+
+A value is addressed by **application**, **section** and **property** (`orders` / `smtp` /
+`password`), plus an optional **client** (id or identifier). The global value and a client's value
+are separate: asking for a client's value never falls back to the global one.
+
+## What your service account may do
+
+The built-in application-service role holds `config:view`, `config:update` and `config:reveal` for
+its **own** application, confined to the clients it is linked to (its own client list, else the
+clients its application is enabled for) and the global value. Anything outside that is `403`.
+
+## Read a plain value
+
+<LangTabs>
+  <TabItem label="Go">
+    ```go
+    v, err := c.PlatformConfig().Get(ctx, "orders", "smtp", "host", "" /* global */)
+    host := v.Value
+    perClient, err := c.PlatformConfig().Get(ctx, "orders", "smtp", "host", "acme")
+    ```
+  </TabItem>
+  <TabItem label="Java">
+    ```java
+    var host = client.platformConfig().get("orders", "smtp", "host", null).getValue();
+    var all = client.platformConfig().list("orders");
+    ```
+  </TabItem>
+  <TabItem label="TypeScript">
+    ```ts
+    const r = await client.platformConfig().get("orders", "smtp", "host", { clientId: "acme" });
+    if (r.isOk()) console.log(r.value.value);
+    ```
+  </TabItem>
+  <TabItem label="PHP">
+    ```php
+    $row  = FlowCatalyst::platformConfig()->get('orders', 'smtp', 'host');           // global
+    $row  = FlowCatalyst::platformConfig()->get('orders', 'smtp', 'host', 'acme');   // a client's
+    $rows = FlowCatalyst::platformConfig()->list('orders');
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    let v = client.platform_config().get("orders", "smtp", "host", None).await?;
+    println!("{}", v.value);
+    ```
+  </TabItem>
+</LangTabs>
+
+A **secret** read this way returns the literal `***` as its value, for every caller. That mask is not
+a value.
+
+## Reveal a secret
+
+<LangTabs>
+  <TabItem label="Go">
+    ```go
+    s, err := c.PlatformConfig().RevealSecret(ctx, "orders", "smtp", "password", "" /* or a client */)
+    if err != nil { return err }
+    dial(host, s.Value) // SecretResponse redacts Value in %v, %+v, %#v and slog
+    ```
+  </TabItem>
+  <TabItem label="Java">
+    ```java
+    var secret = client.platformConfig().revealSecret("orders", "smtp", "password", null);
+    connect(secret.value());   // RevealedSecret.toString() does not print the value
+    ```
+  </TabItem>
+  <TabItem label="TypeScript">
+    ```ts
+    const r = await client.platformConfig().revealSecret("orders", "smtp", "password");
+    if (r.isOk()) connect(r.value.value); // non-enumerable: absent from console.log and JSON.stringify
+    ```
+  </TabItem>
+  <TabItem label="PHP">
+    ```php
+    $secret = FlowCatalyst::platformConfig()->revealSecret('orders', 'smtp', 'password'); // 4th arg: client
+    connect($secret->value);   // var_dump, json_encode and toArray() show "***"
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    let secret = client.platform_config().reveal_secret("orders", "smtp", "password", None).await?;
+    connect(&secret.value);
+    ```
+  </TabItem>
+</LangTabs>
+
+Every reveal is **audited** (who, which property, when, on whose behalf; never the value), and the
+SDKs neither cache nor log it. The answer has `Cache-Control: no-store` and an `updatedAt`.
+
+**Caching.** Revealing on every use writes an audit row each time. If you keep a secret in memory,
+keep it briefly, keep it out of logs and error messages, and re-reveal when a use fails with an
+authentication error (the secret may have been rotated) or when `updatedAt` changes.
+
+A secret may also be a **reference** to AWS Secrets Manager or Parameter Store (`aws-sm://...`,
+`aws-ps://...`) when the platform allows it; the reveal returns the secret it points at, resolved by
+the platform. Your code does not change.
+
+## Write a value
+
+```text
+set(app, section, property, value, valueType PLAIN|SECRET, client?)   delete(app, section, property, client?)
+```
+
+- Go: `c.PlatformConfig().Set(ctx, "orders", "smtp", "host", &client.SetConfigPropertyRequest{Value: "smtp.example.com"})`
+- Java: `client.platformConfig().set("orders", "smtp", "host", request)`
+- TypeScript: `client.platformConfig().set("orders", "smtp", "password", { value, valueType: "SECRET" })`
+- PHP: `FlowCatalyst::platformConfig()->set('orders', 'smtp', 'host', 'smtp.example.com')` (plain by
+  default); `delete(...)` is idempotent.
+
+Writing `***` or an empty value to a secret is refused (`400 SECRET_VALUE_MASKED`,
+`SECRET_VALUE_REQUIRED`): to keep a secret unchanged, do not set it.
+
+## Acting for a signed-in user
+
+When your application changes or reveals configuration because one of its users asked (a settings
+page in your application, say), pass who: it is sent as `X-On-Behalf-Of` and recorded in the audit
+row beside your service account. At most 256 printable characters (`400 INVALID_ON_BEHALF_OF`); the
+platform honours it only from service accounts.
+
+<LangTabs>
+  <TabItem label="Go">
+    ```go
+    ctx = client.WithOnBehalfOf(ctx, user.Email)
+    s, err := c.PlatformConfig().RevealSecret(ctx, "orders", "smtp", "password", "")
+    ```
+  </TabItem>
+  <TabItem label="Java">
+    ```java
+    client.platformConfig().revealSecret("orders", "smtp", "password", null, user.email());
+    ```
+  </TabItem>
+  <TabItem label="TypeScript">
+    ```ts
+    await client.platformConfig().revealSecret("orders", "smtp", "password", undefined, { onBehalfOf: user.email });
+    ```
+  </TabItem>
+  <TabItem label="PHP">
+    ```php
+    FlowCatalyst::platformConfig()->set('orders', 'mail', 'from', 'a@b.c', onBehalfOf: $user->email);
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    client.platform_config().on_behalf_of(&user_email)
+        .reveal_secret("orders", "smtp", "password", None).await?;
+    ```
+  </TabItem>
+</LangTabs>
+
+It records who asked; it does not authorise them. Check the person's permission in your application
+first.
+
+## Errors
+
+| Answer | Meaning |
+|---|---|
+| `403` | Not your application, a client your account is not linked to, or no reveal permission |
+| `404` | No such property at that scope (remember: no fall-back from client to global) |
+| `400 NOT_A_SECRET` | `revealSecret` on a plain property; use `get` |
+| `400 SECRET_VALUE_MASKED` / `SECRET_VALUE_REQUIRED` | Writing the mask or an empty secret |
+| `503 SECRET_REFERENCE_UNAVAILABLE`, `SECRET_REFERENCE_*` | An AWS reference could not be resolved |
+
+## Related
+
+- [Platform configuration and secrets](/concepts/configuration-and-secrets/).
+- [Manage configuration and reveal secrets](/guides/admin/platform-config/) in the console.
+- [Platform config HTTP reference](/reference/http-api/platform-config/).
+- Decisions: [platform-config secrets are encrypted](/decisions/0040-platform-config-secrets-encrypted/),
+  [external secret references](/decisions/0039-external-secret-references/).

@@ -1,0 +1,24 @@
+// Overlaid onto the platform module by scripts/generate/events.mjs; never written to the repository.
+package main
+
+import (
+	"encoding/json"
+	"os"
+
+	"github.com/flowcatalyst/flowcatalyst-go/internal/platform/seed"
+)
+
+func main() {
+	type ev struct {
+		Code   string          `json:"code"`
+		Name   string          `json:"name"`
+		Schema json.RawMessage `json:"schema,omitempty"`
+	}
+	var out []ev
+	for _, e := range seed.PlatformEventTypes() {
+		out = append(out, ev{e.Code, e.Name, e.Schema})
+	}
+	if err := json.NewEncoder(os.Stdout).Encode(out); err != nil {
+		panic(err)
+	}
+}
