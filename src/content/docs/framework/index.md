@@ -331,6 +331,9 @@ add a second way to do something the framework already does one way, or hide wir
 2. Read [Framework status](/framework/status/) to see what is released and what is still open.
 3. Follow [Getting started](/framework/getting-started/) to depend on the framework and start the
    smallest application.
+   If a coding agent works in your application's repository, copy the framework's
+   [skills for coding agents](/framework/coding-agents/) into it first: they tell the agent which
+   capability to use for a task and what never to do.
 4. Build the [orders tutorial](/framework/tutorials/orders/). It is one small service that shows the
    use case, the outbox, the `Context` and optimistic locking working together, in both languages.
 5. Read the [support tickets tutorial](/framework/tutorials/support-tickets/) for what a fuller service
