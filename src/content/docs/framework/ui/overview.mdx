@@ -54,7 +54,8 @@ Choose the **Nuxt UI package** when the application needs any of:
 - content a user can write (rich text, other people's markup), because the strict policy has no
   `'unsafe-eval'`;
 - client-side state, forms typed from the OpenAPI document, or the shared admin pages;
-- components the kit does not specify (date pickers, charts, rich tables).
+- components the kit does not specify (rich tables, charts a user explores, uploads straight to an object
+  store); the [component catalogue](/framework/ui/components/#not-in-the-server-rendered-kit) lists them.
 
 Choose **server-rendered pages** when the application is mostly forms, lists and detail pages, nobody on
 the team wants a Node toolchain, and the pages can live with the weaker script policy. The pages work

@@ -10,6 +10,12 @@ sources:
   - "fw:go/ui/kit/kit.go"
   - "fw:go/ui/kit/markdown.templ"
   - "fw:go/ui/kit/picklist.templ"
+  - "fw:go/ui/kit/navigate.templ"
+  - "fw:go/ui/kit/added_test.go"
+  - "fw:framework-ui/src/test/java/io/flowcatalyst/framework/ui/kit/DocumentedCallsTest.java"
+  - "fw:ui-kit/components/context-menu.md"
+  - "fw:ui-kit/components/command-palette.md"
+  - "fw:ui-kit/components/tree.md"
   - "fw:go/ui/ds/ds.go"
   - "fw:go/ui/assets/assets.go"
   - "fw:go/ui/compress"
@@ -288,9 +294,81 @@ their own in code.
   hidden input, and not removable). The pick list takes `bulk` (adds Select shown and Clear) and `embedded` (the
   two panes only, for a picker inside a form that already submits). The multi-select takes `chips`. A `value`
   without a `key` must be id-safe and is refused otherwise; with a `key` it may be any text.
+- **Date, time, number and tag inputs, file upload, calendar.** What each posts and what the server does
+  with it is on [the forms page](/framework/ui/forms/#dates-numbers-tags-and-files-in-a-server-rendered-form).
+  A tag input without a `name` and a calendar whose `month` is not `YYYY-MM` are refused; check a month
+  taken from a request with `kit.ValidMonth` / `Kit.validMonth` first.
+- **Context menu.** The menu takes the same actions as row actions (`kit.RowAction` / `Props.RowAction`),
+  one menu per record with an id built from the record. `kit.ContextRegion` / `Kit.contextRegion` wraps the
+  content that opens it. Where a `<div>` cannot go, such as a table row, `kit.OpenContextMenu(id)` /
+  `Markup.openContextMenu(id)` returns the one attribute to pass as the element's `attrs`. The region must
+  contain something focusable, or a keyboard user cannot open the menu there. See
+  [the example below](#a-context-menu-on-a-table-row).
+- **Command palette.** Render one per page, in the layout, outside any form, with an `id` and a `signal`
+  for the search text. It opens on Ctrl+K and ⌘K unless `noShortcut` is set; a visible button opens it with
+  `kit.OpenModal(id)` / `Markup.openModal(id)`. A mutating item is a button whose action is a POST, never a
+  link, and an item the user has no permission for is left out. For a list searched on the server, put the
+  request on the search box (`inputAttrs`) and answer with `kit.CommandPaletteList` /
+  `Kit.commandPaletteList`, which renders the list alone as the patch.
+- **Tree.** A branch is open when its `open` is set or a node below it is `current`; you do not compute
+  that. For children loaded when a branch opens, give the node `branch`, an `id` and the request in its
+  `attrs` (`data-on:toggle__once`), and answer with `kit.TreeItems` / `Kit.treeItems`, patched into that id
+  in mode `inner`.
+- **Stepper.** The current step is the `value` you pass in `current`; the steps before it are complete and
+  link to their `href`, the rest never link. Decide `current` on the server from the record's state, not
+  from the address alone.
+- **Timeline.** Entries render in the order given. An entry's richer content is a slot named by the entry's
+  `value`: `Bodies`, a map of `templ.Component`, in Go, and the second argument of `Kit.timeline(props,
+  bodies)` in Java. `at` is an instant (`time.Time` / `Instant`), shown in the viewer's locale like the
+  local time component.
+- **Charts.** See [Charts in server-rendered pages](/framework/ui/charts/).
 - **The icon sprite.** Icons reference the sprite by URL. Override the base for a render with
   `kit.WithSpriteURL(ctx, url)` in Go (the views do this for you from the assets' `SpriteURL()`) or
   `Kit.withSpriteUrl(url, body)` in Java.
+
+### A context menu on a table row
+
+The row carries the attribute that opens the menu, and the menu is rendered once per record. Nothing of
+the record enters an expression: the menu's id is validated, and the actions are links and the caller's
+own attributes.
+
+<LangTabs>
+<TabItem label="Go">
+
+```templ
+@kit.TR(kit.TRProps{ID: "row-" + o.ID, Attrs: kit.OpenContextMenu("order-" + o.ID + "-ctx")}) {
+	@kit.TD(kit.TDProps{}) {
+		<a href={ kit.SafeURL("/orders/" + o.ID) }>{ o.Customer }</a>
+	}
+}
+@kit.ContextMenu(kit.ContextMenuProps{ID: "order-" + o.ID + "-ctx", Label: "Actions for order " + o.ID, Items: []kit.RowAction{
+	{Icon: "eye", Label: "Open", Href: "/orders/" + o.ID},
+	{Icon: "trash-2", Label: "Cancel order…", Destructive: true, Attrs: kit.OpenModal("cancel-" + o.ID)},
+}})
+```
+
+</TabItem>
+<TabItem label="Java">
+
+```java
+Kit.tableRow(new Props.TR(false, false, "row-" + o.id(), null, Markup.openContextMenu("order-" + o.id() + "-ctx")), cells)
+
+Kit.contextMenu(
+    new Props.ContextMenu(
+        "order-" + o.id() + "-ctx", "Actions for order " + o.id(),
+        List.of(
+            new Props.RowAction("eye", "Open", "/orders/" + o.id(), null, false, null),
+            new Props.RowAction("trash-2", "Cancel order…", null, Markup.openModal("cancel-" + o.id()), true, null))))
+```
+
+</TabItem>
+</LangTabs>
+
+A context menu is a shortcut. It shows nowhere that it exists, and iOS Safari opens none, so the same
+actions must be reachable from something visible: give the row its
+[row actions](/framework/ui/components/#buttons-and-menus) as well. Render the menu outside the table
+(it opens in the top layer, so its place in the page does not matter), and keep the region off long text
+and links, where the user expects the browser's own menu.
 
 ## Pages: one template, a full page or a patch
 
@@ -917,7 +995,7 @@ uncompressed body) still matches the uncompressed tag. A `HEAD` carries the head
 
 ## Testing and demos
 
-Both languages run the kit's fixtures against their renderers (every fixture directory, 83 today) and carry
+Both languages run the kit's fixtures against their renderers (every fixture directory, 98 today) and carry
 an XSS sweep. Each has an orders demo with the same in-memory orders (23 seeded), pages, URLs, element ids and
 signals, so one browser check runs against both: `go/ui/fwui/examples/orders-demo-templ` and
 `examples/orders-demo-jte`. The demos are the best worked examples of everything on this page. Neither needs a

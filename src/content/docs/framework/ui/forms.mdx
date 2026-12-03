@@ -14,9 +14,20 @@ sources:
   - "fw:ui-kit/components/search-select.md"
   - "fw:go/ui/kit/form_templ.go"
   - "fw:go/ui/kit/searchselect.templ"
+  - "fw:go/ui/kit/dateinput.templ"
+  - "fw:go/ui/kit/calendar.templ"
+  - "fw:go/ui/kit/added_test.go"
+  - "fw:framework-ui/src/main/java/io/flowcatalyst/framework/ui/kit/Kit.java"
+  - "fw:framework-ui/src/test/java/io/flowcatalyst/framework/ui/kit/DocumentedCallsTest.java"
+  - "fw:ui-kit/components/tag-input.md"
+  - "fw:ui-kit/components/file-upload.md"
+  - "fw:ui-kit/components/calendar.md"
   - "fw:go/ui/fwui/failure.go"
   - "fw:framework-ui/src/main/java/io/flowcatalyst/framework/ui/kit/Props.java"
 ---
+
+import { TabItem } from '@astrojs/starlight/components';
+import LangTabs from '../../../../components/LangTabs.astro';
 
 Forms are where most of a business application's mistakes surface: a field the server rejects, a rule
 that belongs to no field, a double click that submits twice, an edit dialog closed with unsaved changes, a
@@ -128,6 +139,181 @@ Set `Embedded: true` inside a `kit.Field`: the field draws the visible label, de
 no `{id}-field` wrapper of its own (so the field may use that id), and its label stays as a visually hidden name,
 because a `<label for>` cannot name a `<summary>`. Specification: `ui-kit/components/search-select.md` in the
 framework repository.
+
+## Dates, numbers, tags and files in a server-rendered form
+
+These controls are form fields like any other: put each one in a `Field` with its label, give it the
+field's `name`, and render it again from the request with `invalid` and `describedBy` when the server
+rejects the value. What differs is what each one posts, and what the server must do with it.
+
+| Control | What the form posts | What the server does |
+|---|---|---|
+| Date input | `YYYY-MM-DD`, or nothing | Parses the date; decides which time zone's day it is |
+| Time input | 24-hour `HH:MM` (`HH:MM:SS` when `step` asks for seconds) | Parses a time of day, which has no date and no zone |
+| Number input | The number as text | Parses it and checks the range again |
+| Calendar in form mode | The chosen day, `YYYY-MM-DD`, under the calendar's `name` | The same as a date input; also checks the day is one that may be chosen |
+| Tag input | One value per tag, **and** the text still in the entry, all under one name | Reads every value of the name through the kit's function, then checks each tag |
+| File upload | The file, in a `multipart/form-data` body | Checks size, count and type again; treats the bytes as untrusted |
+
+**Dates, times and numbers** are the browser's own controls. `min`, `max` and `step` make the browser
+refuse a submit outside them, which is a convenience for the user and not a check: a request written by
+hand skips it, so the use case validates the value as it would from any client. The values are strings
+in the props, because what the server wrote is what the browser must read back (`2.50` stays `2.50`). The
+number input adds a decrease and an increase button that call the browser's own stepping; a number that
+is only typed needs just the plain input with `type="number"`.
+
+<LangTabs>
+<TabItem label="Go">
+
+```templ
+@kit.DateInput(kit.DateInputProps{ID: "due", Name: "due", Value: f.Due, Min: f.Today, Required: true})
+@kit.TimeInput(kit.TimeInputProps{ID: "start", Name: "start", Value: f.Start, Min: "08:00", Max: "17:00", Step: "900"})
+@kit.NumberInput(kit.NumberInputProps{ID: "qty", Name: "qty", Value: f.Qty, Min: "1", Max: "99"})
+```
+
+</TabItem>
+<TabItem label="Java">
+
+```java
+Kit.dateInput(new Props.DateInput("due", "due", f.due(), f.today(), null, true, false, false, null, null, null))
+Kit.timeInput(new Props.TimeInput("start", "start", f.start(), "08:00", "17:00", "900", false, false, false, null, null, null))
+Kit.numberInput(new Props.NumberInput("qty", "qty", f.qty(), "1", "99", null, null, false, false, false, null, null, null))
+```
+
+The records are positional. `Props.DateInput` is `id`, `name`, `value`, `min`, `max`, `required`,
+`disabled`, `invalid`, `describedBy`, `cls`, `attrs`; `Props.TimeInput` adds `step` after `max`, and
+`Props.NumberInput` adds `step` and `placeholder` after `max`.
+
+</TabItem>
+</LangTabs>
+
+**The calendar** is for a date field whose days carry something the browser's picker cannot show: days
+that are full, days with deliveries. Give it a `name` and each day becomes a radio of one group, so it
+posts like any radio group and works without script. The server renders one month; the links to the
+previous and next month are ordinary links to the same page, and with a Datastar request on them the
+month changes in place while the rest of the form stays as it is. The month comes from the request, so
+check it before you render: the calendar refuses a month it cannot draw.
+
+<LangTabs>
+<TabItem label="Go">
+
+`kit.ValidMonth` checks a `YYYY-MM` string and `kit.ShiftMonth` gives the month before or after it.
+
+```templ
+@kit.Calendar(kit.CalendarProps{
+	ID: "pickup", Month: month, Name: "pickupDate", Selected: f.PickupDate, Min: f.Today, Required: true,
+	DisabledDates: fullDays,
+	PrevHref: "/book?month=" + kit.ShiftMonth(month, -1),
+	NextHref: "/book?month=" + kit.ShiftMonth(month, 1),
+	NavAttrs: templ.Attributes{"data-on:click__prevent": "@get(el.href)"},
+})
+```
+
+</TabItem>
+<TabItem label="Java">
+
+`Kit.validMonth` checks a `YYYY-MM` string and `Kit.shiftMonth` gives the month before or after it
+(`null` for a month that is not valid, so check first).
+
+```java
+Kit.calendar(
+    new Props.Calendar(
+        "pickup", month, f.pickupDate(), null, f.today(), null, fullDays, null, null,
+        "pickupDate", null,
+        "/book?month=" + Kit.shiftMonth(month, -1),
+        "/book?month=" + Kit.shiftMonth(month, 1),
+        Map.of("data-on:click__prevent", "@get(el.href)"), null,
+        true, false, null))
+```
+
+The components are `id`, `month`, `selected`, `today`, `min`, `max`, `disabledDates`, `marks`,
+`weekStart`, then `name` and `href` (one of the two), `prevHref`, `nextHref`, `navAttrs`, `dayAttrs`,
+`required`, `disabled` and `cls`.
+
+</TabItem>
+</LangTabs>
+
+Without a `name` the calendar is in link mode: each day is a link whose address your function builds from
+the date, and `selected` marks the day the page is showing. `today` is a prop because the kit reads no
+clock: which day is today depends on the viewer's time zone, and the page decides that.
+
+**The tag input** holds free text, so the server decides what a tag may be. Every tag posts its value
+under the input's name, and so does the entry the user types in. That is deliberate: text typed without
+pressing Enter is not lost, and without script the user can type `urgent, fragile` and submit. The server
+therefore reads **all** the values of the name, splits each on commas, trims the parts and drops empty
+parts and repeats. The kit has that rule as a function, so a handler does not write it again.
+
+<LangTabs>
+<TabItem label="Go">
+
+```templ
+@kit.TagInput(kit.TagInputProps{ID: "labels", Name: "labels", Values: f.Labels, Placeholder: "Add a label", Max: 5, MaxLength: 24})
+```
+
+In the handler, `posted` is every value the form sent for `labels`:
+
+```go
+labels := kit.TagValues(posted)
+```
+
+</TabItem>
+<TabItem label="Java">
+
+```java
+Kit.tagInput(new Props.TagInput("labels", "labels", f.labels(), "Add a label", 5, 24, false, false, null, null, null))
+```
+
+In the handler, `posted` is every value the form sent for `labels`:
+
+```java
+List<String> labels = Kit.tagValues(posted);
+```
+
+</TabItem>
+</LangTabs>
+
+`max` and `maxLength` only stop the page from adding more; the use case enforces the real limits and
+answers a field error like any other.
+
+**The file upload** is a drop zone around the browser's file input. The file travels with the form, so
+the form must be a `multipart/form-data` post to a
+[form route](/framework/ui/server-rendered/#native-form-posts-303-and-the-flash-cookie), and the route's
+body limit bounds what can be sent. `accept` filters the browser's file dialog and `maxBytes` refuses a
+larger file before the upload starts, with a message from the kit's catalogue.
+
+<LangTabs>
+<TabItem label="Go">
+
+```templ
+@kit.FileUpload(kit.FileUploadProps{ID: "doc", Name: "doc", Accept: ".pdf,application/pdf", Hint: "PDF, up to 10 MB", MaxBytes: 10 << 20, Required: true})
+```
+
+</TabItem>
+<TabItem label="Java">
+
+```java
+Kit.fileUpload(new Props.FileUpload("doc", "doc", null, "PDF, up to 10 MB", ".pdf,application/pdf", false, true, false, false, null, 10L << 20, null, null))
+```
+
+The components are `id`, `name`, `title`, `hint`, `accept`, `multiple`, `required`, `disabled`,
+`invalid`, `describedBy`, `maxBytes`, `cls` and `attrs`.
+
+</TabItem>
+</LangTabs>
+
+Three things to know before you use it:
+
+- **Check everything again in the handler.** `accept` is not applied to a dropped file, and both checks
+  are skipped by a request written by hand. Check the size, the number of files and the type, treat the
+  content type as the uploader's claim, and validate the bytes before another user is served them.
+- **It is for files a form can carry.** The whole file passes through your handler, within the route's
+  body limit. In Go, write a large one to the [object store](/framework/core/object-stores/) with its
+  streaming write (`objectstore.Write`) rather than holding it in memory; streaming is not built in Java,
+  where the object store takes a whole value.
+- **A direct upload to the object store is not available in a server-rendered page.** The
+  [page policy](/framework/ui/server-rendered/#the-page-policy) lets a page send data only to the
+  application itself, so it cannot post to a signed object-store URL. A view that needs large or resumable
+  uploads belongs in the Nuxt UI application.
 
 ## Optional fields: `optionalText` and `optionalNumber`
 

@@ -4,6 +4,11 @@ description: "Every UI component of the framework in one list: what the server-r
 sources:
   - "fw:ui-kit/components/README.md"
   - "fw:ui-kit/components/code-editor.md"
+  - "fw:ui-kit/components/calendar.md"
+  - "fw:ui-kit/components/context-menu.md"
+  - "fw:ui-kit/components/command-palette.md"
+  - "fw:ui-kit/components/tag-input.md"
+  - "fw:ui-kit/components/file-upload.md"
   - "fw:ui-kit/components/diagram.md"
   - "fw:ui-kit/fixtures/README.md"
   - "fw:go/ui/kit/conformance_test.go"
@@ -72,7 +77,13 @@ record in `Props` (for example `Kit.formDialog(new Props.FormDialog(...), body)`
 | Filter select | Yes | Native | `USelect` |
 | Password input | Yes | Datastar | - |
 | Secret reference input | Yes | Native | - |
+| Date input | Yes | Native | `UInputDate` |
+| Time input | Yes | Native | `UInputTime` |
 | Date range (two native date inputs) | Yes | Native, Datastar | `UInputDate` with `range` |
+| Calendar (a month grid of links or radios) | Yes | Native, server patch | `UCalendar` |
+| Number input (with step buttons) | Yes | Native, Datastar | `UInputNumber` |
+| Tag input | Yes | Native, Datastar | `UInputTags` |
+| File upload (a drop zone around the file input) | Yes | Native, Datastar | `UFileUpload` (not verified under the strict content policy) |
 | Autocomplete | Yes | Native, server patch | `UInputMenu` |
 | Search select (one choice with search) | Yes | Native, Datastar, server patch | `USelectMenu` |
 | Multi-select (checklist with search) | Yes | Native, Datastar, server patch | `USelectMenu` with `multiple` |
@@ -91,6 +102,8 @@ record in `Props` (for example `Kit.formDialog(new Props.FormDialog(...), body)`
 | Legacy button | Yes | Native | - |
 | Dropdown menu | Yes | Native | `UDropdownMenu` |
 | Row actions | Yes | Native, Datastar | `FwRowActions` |
+| Context menu (a menu, and the region that opens it) | Yes | Native, Datastar | `UContextMenu` |
+| Command palette | Yes | Datastar, native links, server patch | `UCommandPalette` |
 
 ## Feedback
 
@@ -132,6 +145,9 @@ record in `Props` (for example `Kit.formDialog(new Props.FormDialog(...), body)`
 | Tabs | Yes | Datastar, or native links | `UTabs` |
 | Tab list (ARIA tabs kept in the URL) | Yes | Datastar, native links | `UTabs` |
 | Detail field | Yes | Native | `FwDetailList`, `FwDetailField` |
+| Stepper | Yes | Native | `UStepper` |
+| Tree | Yes | Native, server patch | `UTree` |
+| Timeline | Yes | Native | `UTimeline` |
 
 ## Content and display
 
@@ -145,6 +161,7 @@ record in `Props` (for example `Kit.formDialog(new Props.FormDialog(...), body)`
 | Markdown (sanitised) | Yes | Native (rendered on the server) | - |
 | Local time | Yes | Datastar | `FwLocalTime` |
 | Local number, local money, local quantity | Yes | Datastar | - |
+| Bar chart, line chart, sparkline | Yes | Native (SVG drawn on the server) | - |
 | Accordion | Yes | Native | `UAccordion` |
 | Avatar | Yes | Native | `UAvatar` |
 | Breadcrumb | Yes | Native | `UBreadcrumb` |
@@ -186,6 +203,51 @@ short version for the server-rendered kit.
   value in the URL (`?app=orders&app=billing`).
 - **Pick list**: the two-pane picker for assigning many items (roles, application access), normally inside a
   dialog. Save stays disabled until the selection changes.
+
+**Dates and times:**
+
+- **Date input** and **time input**: the browser's own controls with the kit's input styling. Use them for
+  any date or time a person types or picks in a form. The browser shows the value in the user's locale and
+  always submits `YYYY-MM-DD` or 24-hour `HH:MM`. The kit adds no date picker of its own, because the
+  browser's is the one that works with the keyboard, a phone's wheel and a screen reader.
+- **Date range**: two date inputs that keep each other's bounds, for a from-to filter.
+- **Calendar**: one month as a grid that the server renders, for when the days themselves carry something:
+  the day whose schedule the page shows, days with deliveries, days that cannot be booked. Each day is a
+  link, or a radio when the calendar is a field of a form. To only ask for a date, use the date input.
+
+**Numbers:**
+
+- **Input** with `type="number"`: a number that is typed (a price, a reference).
+- **Number input**: a number adjusted in small steps (a quantity, a count). It is the same native input
+  between a decrease and an increase button. The buttons use the browser's own stepping, so `min`, `max` and
+  `step` hold; the arrow keys step it with or without them.
+- **Local number**, **local money**, **local quantity**: for showing a number in the viewer's locale, not for
+  entering one.
+
+**Free text or a fixed set:** a **tag input** takes whatever the user types (labels, e-mail domains) and
+checks nothing; the server decides what a tag may be. To choose from known values use the **multi-select**
+or the **pick list**, which cannot produce a value that does not exist.
+
+**Menus:**
+
+- **Dropdown menu**: a button that opens a list of links or actions.
+- **Row actions**: the trailing cell of a table row, with up to two icon buttons and a menu for the rest.
+- **Context menu**: the same items, opened with the secondary mouse button or the keyboard's menu key on
+  the row or card itself. It is only ever a shortcut: nothing shows that it exists and iOS Safari opens none,
+  so every action in it must also be reachable from something visible, normally the row actions.
+- **Command palette**: a search box over the application's destinations and its few global actions, opened
+  with Ctrl+K (⌘K on a Mac). Also a shortcut: give the page a visible button that opens it.
+
+**Progress through steps, or free movement:** a **stepper** shows where the user is in a fixed sequence
+(a checkout, an onboarding); each step is a page of yours and the server decides which step is current from
+the record's state. Content the user moves between in any order is a **tab list**.
+
+**History and hierarchy:** a **timeline** lists what happened to one record, in order; rows the user sorts
+and filters are a **table**. A **tree** is navigation through a hierarchy (regions and their sites, folders):
+its branches are native disclosures and its items are links. It is not a control for choosing items.
+
+**Pictures of numbers:** see [Charts in server-rendered pages](/framework/ui/charts/) for the bar chart, the
+line chart and the sparkline, and for when a chart belongs in the Nuxt UI application instead.
 
 **Panels over the page:**
 
@@ -241,28 +303,20 @@ The Nuxt UI package has no part for either.
 
 ## Not in the server-rendered kit
 
-The kit has no component for these today. In a server-rendered page use the browser's own control
-where one exists (`<input type="date">`, `<input type="time">`, `<input type="number">`,
-`<input type="file">`), inside the kit's field components.
+Every control in the tables above with "Yes" has a kit component. What the kit still leaves out:
 
-| Missing from the kit | Nuxt UI package |
+| Not in the kit | Use instead |
 |---|---|
-| Date picker and calendar | `UInputDate`, `UCalendar` |
-| Time input | `UInputTime` |
-| Number input with steppers | `UInputNumber` |
-| Tag input | `UInputTags` |
-| File upload | `UFileUpload` (not verified under the strict content policy) |
-| Stepper | `UStepper` |
-| Tree | `UTree` |
-| Context menu | `UContextMenu` |
-| Command palette | `UCommandPalette` |
-| Timeline | `UTimeline` |
-| Charts | - |
+| A date picker of the kit's own, a range of days picked in a calendar | The date input and the date range (the browser's picker); the calendar shows one month |
+| Uploading a file straight to an object store, upload progress, image previews | The file upload inside a form: the file travels with the form to your form route, within the route's body limit. The [page policy](/framework/ui/server-rendered/#the-page-policy) allows a page to send data only to the application itself, so a server-rendered page cannot post to a signed object-store URL. A view that needs large uploads belongs in the Nuxt UI application |
+| A tree with checkboxes, drag and drop, or arrow-key navigation | The tree for navigation; the multi-select or pick list for choosing |
+| Pie charts, horizontal bars, two value axes, charts the user zooms or hovers across | See [what the charts leave out](/framework/ui/charts/#not-built) |
+| A failed step, or steps done in any order | The stepper shows complete, current and upcoming only |
 
 The missing pages are listed under [Layout and pages](#layout-and-pages): a server-rendered
 application writes its own sign-out and failure pages and its own admin pages.
 
-When you build a missing control yourself inside a server-rendered page, follow the kit's rules: prefer the
+When you build a control yourself inside a server-rendered page, follow the kit's rules: prefer the
 browser's own control, keep user data out of Datastar expressions, and give it a signal name of its own.
 
 ## Common mistakes
@@ -276,10 +330,20 @@ browser's own control, keep user data out of Datastar expressions, and give it a
 - **A flash banner for feedback after a Datastar action.** The banner is rendered with a full page; after an
   action, append to the flash stack.
 - **Plain tabs where keyboard and screen-reader users need real tabs.** Use the tab list.
+- **An action that exists only in a context menu or the command palette.** Both are shortcuts that a user
+  must already know about, and a context menu does not open on iOS Safari. Put the action in the row actions
+  or on a button as well.
+- **Reading only the first value of a tag input.** Every tag posts under the same name, and so does the text
+  the user typed without pressing Enter. Read all the values and pass them through the kit's function for it;
+  see [the forms page](/framework/ui/forms/#dates-numbers-tags-and-files-in-a-server-rendered-form).
+- **Trusting what the file upload checked.** `accept` and the size limit run in the browser and can be
+  skipped. The handler checks the size, the count and the type again, and treats the bytes as untrusted.
+- **A chart for one number, or with a series per record.** Write the number; aggregate before you chart.
 - **Using the spec-only `sidebar`.** It has no fixture and no guaranteed renderer; use the app shell.
 
 ## See also
 
 - [UI overview](/framework/ui/overview/): choosing between the two UIs.
+- [Charts in server-rendered pages](/framework/ui/charts/): the bar chart, the line chart and the sparkline.
 - [UI kit and brand theming](/framework/ui/ui-kit/): the specs, the fixtures and the tokens.
 - [Server-rendered UI](/framework/specs/server-rendered-ui/): the normative text.

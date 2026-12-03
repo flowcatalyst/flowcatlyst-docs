@@ -1,0 +1,214 @@
+---
+title: "Charts in server-rendered pages"
+description: "Bar charts, line charts and sparklines that the server draws as SVG: no chart library, no script, the numbers always also in a table. When to use them, how to call them from Go and Java, their limits, and what to do when you need more."
+sources:
+  - "fw:ui-kit/components/chart.md"
+  - "fw:ui-kit/fixtures/bar-chart"
+  - "fw:ui-kit/fixtures/line-chart"
+  - "fw:ui-kit/fixtures/sparkline"
+  - "fw:go/ui/kit/chart.templ"
+  - "fw:go/ui/kit/chartgeom.go"
+  - "fw:go/ui/kit/added_test.go"
+  - "fw:framework-ui/src/test/java/io/flowcatalyst/framework/ui/kit/DocumentedCallsTest.java"
+  - "fw:framework-ui/src/main/java/io/flowcatalyst/framework/ui/kit/Kit.java"
+  - "fw:framework-ui/src/main/java/io/flowcatalyst/framework/ui/kit/Props.java"
+  - "fw:docs/contracts/server-rendered-ui.md"
+---
+
+import { TabItem } from '@astrojs/starlight/components';
+import LangTabs from '../../../../components/LangTabs.astro';
+
+A dashboard page wants a picture of a few numbers: orders per day this week, open tickets per month for
+two queues, a trend beside a total. The usual answer is a JavaScript chart library, and in a
+server-rendered page that answer is expensive. The library is a script of several hundred kilobytes that
+the page must load and the [page policy](/framework/ui/server-rendered/#the-page-policy) must allow, the
+data has to travel to the browser as JSON beside the HTML, the chart is blank until the script has run,
+and a screen reader gets a canvas with nothing in it.
+
+The kit's charts avoid all of that for the plain cases. The server draws the chart as SVG in the page,
+exactly as it renders a table. Nothing runs in the browser. This page covers the three chart
+components, their limits, and where they stop.
+
+## When to use them, and when not to
+
+Use a kit chart for a **small, fixed picture of aggregated numbers**: up to a few dozen categories and at
+most eight series, which the user looks at and does not manipulate.
+
+| You want to | Use | Why |
+|---|---|---|
+| Compare amounts across categories (orders per day, revenue per quarter) | **Bar chart** | Length from a common zero line is the most accurate way to compare amounts |
+| Show parts of a whole per category (deliveries on time, late and failed, per week) | **Bar chart**, `stacked` | The bar's height is the total; only the bottom series can be compared exactly |
+| Show change over time (tickets per month, response time per day) | **Line chart** | The slope shows the change; several lines compare trends |
+| Hint at a trend beside a number in a table cell or a sentence | **Sparkline** | No axes and no numbers: the figure beside it carries the value |
+| Show one number (a total, a percentage) | No chart: write the number, perhaps with a sparkline | A chart of one value says less than the value |
+| Show a share of 100% for one thing | [Progress](/framework/ui/components/#feedback) | It is a bar with a meaning the browser announces |
+| Let the user explore: hover across series, zoom, pan, pick a range, thousands of points | Not the kit. Build that view in the [Nuxt UI application](/framework/ui/ui-package/) with a chart library | The kit's charts hold no state and run no script |
+| Two measures with different units on one chart | Two charts, one above the other | A chart with two value axes can be made to show any relationship; the kit has one axis by decision |
+
+## How a chart is built
+
+A bar chart or a line chart is a `<figure>` with four parts, always in this order:
+
+1. **The title**, as the figure's caption. It also names the picture for a screen reader, so it is
+   required even when you hide the caption.
+2. **A legend**, when there are two or more series. A single series is named by the title.
+3. **The plot**, an SVG that scales to the width of its container. It has a value axis with up to five
+   steps, a category axis, and the marks. Each mark carries a native tooltip with its category and
+   value.
+4. **The numbers in a table**, inside a closed `<details>` labelled "Show data". It is always rendered,
+   so the chart is never the only form of the data: a screen-reader user, someone who cannot tell two
+   colours apart, and someone who wants the exact figure all open the table.
+
+The value axis **always includes zero**, for lines as well as bars, so the picture cannot exaggerate a
+small change. Its steps are 1, 2 or 5 times a power of ten, and large values are shortened on the axis
+(`5K`, `1.5M`, `10B`). Values are kept to three decimals.
+
+Each series takes its colour from its position in the list: the first series is always the first colour,
+in the light and in the dark theme. The eight colours are tokens of the
+[kit's theme](/framework/ui/ui-kit/) (`--fc-chart-1` to `--fc-chart-8`) and were chosen so that
+neighbouring colours stay apart for people with the common forms of colour blindness.
+
+The geometry is part of the kit's spec and is whole-number arithmetic, so Go and Java draw the same
+picture to the last digit, and the kit's fixtures test it.
+
+## Drawing a chart
+
+Aggregate in your query, then pass the categories and one list of values per series. Each series needs
+exactly one value per category.
+
+<LangTabs>
+<TabItem label="Go">
+
+```templ
+@kit.BarChart(kit.BarChartProps{
+	Title:         "Orders by channel",
+	ID:            "channel-chart",
+	Categories:    []string{"Q1", "Q2", "Q3", "Q4"},
+	CategoryLabel: "Quarter",
+	Series: []kit.ChartSeries{
+		{Label: "Web", Values: []float64{1250, 1410, 1380, 1720}},
+		{Label: "Phone", Values: []float64{640, 590, 505.5, 480}},
+	},
+})
+```
+
+`kit.LineChart(kit.LineChartProps{...})` takes the same fields, with `Area` in place of `Stacked`.
+
+</TabItem>
+<TabItem label="Java">
+
+```java
+Kit.barChart(
+    new Props.BarChart(
+        "Orders by channel", false, "channel-chart",
+        List.of("Q1", "Q2", "Q3", "Q4"),
+        List.of(
+            new Props.ChartSeries("Web", List.of(1250.0, 1410.0, 1380.0, 1720.0)),
+            new Props.ChartSeries("Phone", List.of(640.0, 590.0, 505.5, 480.0))),
+        false, 0, 0, null, "Quarter", null))
+```
+
+The record's components are, in order, `title`, `hideTitle`, `id`, `categories`, `series`, `stacked`,
+`width`, `height`, `dataLabel`, `categoryLabel` and `cls`. A width or height of `0` and a `null` label
+mean the default. `Props.LineChart` has the same components with `area` in place of `stacked`, and is
+drawn by `Kit.lineChart`. In a JTE template the call goes in `${...}`.
+
+</TabItem>
+</LangTabs>
+
+The options, the same in both languages:
+
+| Prop | Default | What it does |
+|---|---|---|
+| `title` | required | The caption and the picture's accessible name |
+| `hideTitle` | false | Leaves the caption out, for a chart under a heading that already says it |
+| `id` | - | The figure's id, so a patch can replace the chart |
+| `categories` | - | The labels of the category axis, in order |
+| `series` | - | At most eight; each has a `label` and one value per category |
+| `stacked` (bar chart) | false | Stacks the series of each category. Negative values are refused |
+| `area` (line chart) | false | Fills between each line and zero |
+| `width`, `height` | 480, 200 | The size of the drawing's coordinate space (160 to 2000 by 100 to 2000). The chart still scales to its container: a larger space makes the text and marks relatively smaller, so raise it for a chart shown wide |
+| `dataLabel` | "Show data" | The label of the table's disclosure |
+| `categoryLabel` | "Category" | The heading of the table's first column |
+| `class` | - | Added to the figure, for example a maximum width |
+
+With no categories or no series the chart shows its title and "No data".
+
+To bound a chart's size on the page, give the figure a width through `class` (for example `max-w-xl`)
+or put it in a grid cell. Do not set a height: the plot keeps its proportions.
+
+## A sparkline beside a number
+
+A sparkline is one small SVG with a line and a dot on the last value. Unlike the charts, it is scaled
+between its own smallest and largest value, because its job is the shape, not the amount.
+
+<LangTabs>
+<TabItem label="Go">
+
+```templ
+<p>
+	Orders this fortnight: <strong>276</strong>
+	@kit.Sparkline(kit.SparklineProps{Label: "Orders, last 14 days", Values: []float64{12, 18, 9, 24, 31, 7, 14, 22, 19, 27, 31, 18, 15, 29}})
+</p>
+```
+
+</TabItem>
+<TabItem label="Java">
+
+```java
+Kit.sparkline(
+    new Props.Sparkline(
+        List.of(12.0, 18.0, 9.0, 24.0, 31.0, 7.0, 14.0, 22.0, 19.0, 27.0, 31.0, 18.0, 15.0, 29.0),
+        "Orders, last 14 days", 0, 0, null))
+```
+
+The components are `values`, `label`, `width`, `height` and `cls`.
+
+</TabItem>
+</LangTabs>
+
+Give it a `label` when the trend is information the text does not already state. Without one the
+sparkline is hidden from assistive technology, which is right when the number beside it says everything.
+`width` and `height` are its size in CSS pixels (default 96 by 24).
+
+## Updating a chart
+
+A chart has no state in the page, so updating it is rendering it again. Give it an `id` and answer the
+Datastar request with a [patch](/framework/ui/server-rendered/#pages-one-template-a-full-page-or-a-patch)
+of the same component; the new figure replaces the old one by its id. For a chart that follows live
+data, drive that patch from [push](/framework/ui/server-rendered/#live-updates-from-push) rather than a
+polling loop.
+
+Keep the order of `series` the same on every render. A series' colour is its position, so a filter that
+removes the first series and shifts the others would repaint every remaining line. Pass a filtered-out
+series with zero values, or keep the list fixed and filter the categories.
+
+## Common mistakes
+
+- **Passing rows instead of aggregates.** The chart does not group, sum or sample. Thirty categories read
+  well; three hundred do not. Aggregate in SQL.
+- **A series with the wrong number of values.** Each series must have one value per category. A mismatch
+  is refused when the page renders, like an unknown variant: the request fails with a 500 instead of
+  drawing a chart that is silently wrong. Fill a missing period with `0` in the query.
+- **More than eight series.** Refused. Fold the smallest into an "Other" series, or draw one small chart
+  per group.
+- **Values that are not finite, or beyond ±10,000,000,000.** Refused. Scale the unit and say so in the
+  title ("Revenue (millions)").
+- **Money without its currency.** A value is a plain number. Name the currency in the title, and do not
+  mix currencies in one chart.
+- **Relying on colour.** The legend, the table and the tooltips name every series in text; do not remove
+  the title or describe a series in the surrounding text only by its colour.
+- **Styling a mark with a `style` attribute or a colour of your own.** The colours are classes
+  (`fc-chart-s1` to `fc-chart-s8`) that follow the theme. To change the palette, set the `--fc-chart-*`
+  tokens in your [theme](/framework/ui/ui-kit/).
+
+## Not built
+
+Horizontal bars, pie and doughnut charts, a second value axis, a logarithmic axis, a time axis with
+uneven spacing, annotations, a hover tooltip beyond the browser's own, and anything interactive.
+
+## See also
+
+- [Component catalogue](/framework/ui/components/): every component of the kit.
+- [Server-rendered pages](/framework/ui/server-rendered/): pages, patches and live updates.
+- [Server-rendered UI](/framework/specs/server-rendered-ui/): the normative text.
