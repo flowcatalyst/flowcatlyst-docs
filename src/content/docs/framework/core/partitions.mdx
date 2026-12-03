@@ -45,17 +45,23 @@ recent time window**: readings, telemetry, logs, history, audit. The reason is r
 costs as much WAL (the write-ahead log) and vacuum as the data deleted, and dropping a partition is O(1): it
 costs the same whatever the partition holds.
 
-For applications built on the framework this is a rule, not a suggestion: every append-only or otherwise
-unbounded table (operational records, audit entries, decisions, idempotency or deduplication records) is
-range-partitioned on its time and declared with this module. Do not rely on a scheduled `DELETE` sweep
-for a high-volume table.
+For applications built on the framework this is a rule, not a suggestion: every append-only table that
+only grows (operational records, readings, history, audit entries, decisions) is range-partitioned on its
+time and declared with this module. Do not rely on a scheduled `DELETE` sweep for a high-volume table.
 
 Do not partition:
 
 - master data and small tables (the cost is complexity, the gain nothing);
 - tables mostly queried **without** the key (every query then scans every partition);
 - with an interval so small that there would be thousands of partitions (a table with daily partitions kept a
-  year is 365; hourly is not supported for this reason).
+  year is 365; hourly is not supported for this reason);
+- a deduplication or idempotency table. It is correct only because of a unique key with no time in it,
+  and PostgreSQL requires the partition column in every unique key: partitioned by time, the same key
+  could be written twice, once in each partition. Keep the key and prune the table with a batched
+  `DELETE` on an indexed timestamp. The framework's own `fw_dispatch_once` and `fw_idempotency_keys`
+  are plain tables for this reason;
+- a queue whose rows are deleted when they are delivered, such as the outbox. It holds what is waiting
+  and does not grow.
 
 Some needs look like partitioning but are not served by this module:
 
@@ -291,8 +297,8 @@ month old. The current and future partitions are never removed whatever the cloc
 
 There is no default on purpose: nothing is deleted unless someone wrote down that it may be. To choose:
 
-- **`DropAfter`** is the usual choice, for data nobody needs once it is old: telemetry, technical logs,
-  deduplication records. Set `d` to how long the data is actually used, not to "as long as possible".
+- **`DropAfter`** is the usual choice, for data nobody needs once it is old: telemetry and technical
+  logs. Set `d` to how long the data is actually used, not to "as long as possible".
 - **`ArchiveThenDropAfter`** is for data that must be kept somewhere but not in the live database: an
   audit trail with a legal retention, history someone may ask for once a year. It needs an
   [object store](/framework/core/object-stores/) and costs a read of the whole partition at archive time.
