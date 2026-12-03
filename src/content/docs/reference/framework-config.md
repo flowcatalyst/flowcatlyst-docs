@@ -181,7 +181,8 @@ instructions text, the version and the rate limit are code.
 ## Long-running operations (`longrun.*`) (Go)
 
 The long-running operations module (see [Long-running operations](/framework/core/long-running-operations/)). The kinds with
-their limits, the routes' base path, the permissions and the table's retention are code.
+their limits, the routes' base path, the permissions, the table's retention, the locks the repair loop
+runs behind and the local driver are code.
 
 | Key | Type | Default | Range | Meaning |
 |---|---|---|---|---|
@@ -191,6 +192,8 @@ their limits, the routes' base path, the permissions and the table's retention a
 | `longrun.max-checkpoint-bytes` | integer | `65536` | 1024 to 1048576 | The largest checkpoint, and the largest parameters, of a run, in bytes of JSON. |
 | `longrun.max-result-bytes` | integer | `65536` | 1024 to 1048576 | The largest result stored on a run's record, in bytes of JSON. |
 | `longrun.dispatch-pool-id` | string | none | `[0-9A-Za-z_-]{1,17}` | The platform's id of the dispatch pool the runs' jobs use. |
+| `longrun.repair-interval` | duration | `1h` | `0s`, or `1m` to `24h` | How often the repair loop looks for runs that nothing ended at their deadline. `0s` turns the loop off. |
+| `longrun.repair-grace` | duration | `10m` | `1m` to `24h` | How long past its deadline a run must be before the repair loop ends it. |
 
 ## Object stores (`object-stores.*`) (Go)
 
@@ -200,7 +203,7 @@ multipart uploads; an application whose stores are all S3 needs none of the firs
 
 | Key | Type | Default | Range | Meaning |
 |---|---|---|---|---|
-| `object-stores.signed-urls.key` | secret | none | `<kid>:<base64url of 32 to 64 random bytes>`, comma-separated, at most two | The keys that sign and verify the URLs of the memory and folder stores, the current key first, then the previous one. Without it each process signs with a random key of its own. |
+| `object-stores.signed-urls.key` | secret | none | `<kid>:<base64url of 32 to 64 random bytes>`, comma-separated, at most two | The keys that sign and verify the URLs of the memory and folder stores, the current key first, then the previous one. Without it each process signs with a random key of its own, which is allowed only when `APP_ENV` is `local` or `test`; elsewhere start-up fails when a store signs and the key is missing. |
 | `object-stores.signed-urls.public-base-url` | string | `auth.public-base-url`, when the auth module is declared | `https`, or `http` when `APP_ENV` is `local` or `test` | Where clients reach the application. Without one, a memory or folder store cannot sign URLs. |
 | `object-stores.signed-urls.path` | string | `/object-stores` | literal segments | Base path of the signed routes. |
 | `object-stores.uploads.max-age` | duration | `24h` | 1h to 168h | An unfinished multipart upload older than this is aborted. |

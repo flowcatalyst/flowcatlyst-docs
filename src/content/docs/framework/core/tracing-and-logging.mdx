@@ -55,8 +55,8 @@ tracing specification, linked at the end.
 :::note[Go and Java]
 Tracing is built in Go and in Java and is not yet in a release. The page describes Go; what is the
 same and what differs in Java is in [Tracing in Java](#tracing-in-java). In short, Java has the same
-spans, settings, keep rules and exporter, except that a query generated from checked SQL is named by
-its first keyword, and its log level and layout are those of its SLF4J backend.
+spans, settings, keep rules and exporter, except that its log level and layout are those of its
+SLF4J backend.
 :::
 
 ## When to use it, and when not to
@@ -508,7 +508,7 @@ What differs from Go:
 | | Java |
 |---|---|
 | Database statements | Traced by wrappers around the JDBC `DataSource`, `Connection` and statements; a `ResultSet` is not wrapped, so the span ends when the execution returns |
-| Statement names | A query generated from checked SQL is named by its first keyword (`db SELECT`), not by its name: the Java generator does not write the `-- name:` comment yet |
+| Statement names | A query generated from checked SQL is named by its name, as in Go: the generated text starts with `-- name: findHeader :one`. The name is the one in the query file, so it is lower camel (`db findHeader`) where a sqlc query's is upper camel (`db FindHeader`) |
 | Transactions and batches | No `db BEGIN` (the driver sends it with the first statement). A batch is one span with `db.operation.batch.size`. A statement you cancelled with `Statement.cancel()` is an outcome; a server time-out is an error |
 | Outgoing HTTP calls | Traced only for clients built through `HttpClientModule` |
 | Push messages | Carry no trace context |
@@ -580,9 +580,7 @@ See [Testing](/framework/testing/testing/).
 
 ## Not built
 
-- **In Java:** the name of a generated checked-SQL query on its span and in the `query` label (it is
-  the first keyword), trace context on a push, the log level and format settings, the profiling
-  endpoints.
+- **In Java:** trace context on a push, the log level and format settings, the profiling endpoints.
 - **The platform's pass-through.** The platform does not read the outbox rows' `headers` column or send
   `traceparent` on deliveries, so a delivery starts a new trace. The platform makes no spans of its own.
 - Spans for Redis commands, object-store calls, push publishing and template rendering; a log level

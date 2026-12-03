@@ -394,8 +394,9 @@ The settings, all optional and none of them used by an S3 store:
 
 Without `object-stores.signed-urls.key` each process signs with a random key it makes at start-up, and
 says so in one `INFO` line. That is right for memory (the values are lost with the process too) and for
-a folder on your own machine. Set the key when several processes serve one folder, since one process
-cannot verify what another signed. To rotate it, put the new key first and keep the old one second,
+a folder on your own machine, and it is allowed only when `APP_ENV` is `local` or `test`: anywhere
+else a store that signs through the application's routes needs the key, or start-up fails. Set the
+key when several processes serve one folder, since one process cannot verify what another signed. To rotate it, put the new key first and keep the old one second,
 deploy everywhere, and remove the old one once the longest expiry has passed; a process verifies with
 either key and signs with the first.
 

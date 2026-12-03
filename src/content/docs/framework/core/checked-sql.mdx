@@ -409,7 +409,8 @@ For `OrderSql.sql`, one `public final class OrderSql` in the matching package, w
 - one static method per query taking a `java.sql.Connection` first (a use case's `Tx` and a `Database`
   both give one), then the parameters;
 - the SQL text as it is executed, `public static final String FIND_HEADER_SQL`, with a comment giving
-  the file and line;
+  the file and line; it starts with the query's name line (`-- name: findHeader :one`), which is how
+  the statement's span and metric are named;
 - the query's comment lines as Javadoc.
 
 ```java

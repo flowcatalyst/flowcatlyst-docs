@@ -54,9 +54,9 @@ include the capabilities below unless noted otherwise.
 | Per-client settings | Built | Built |
 | [Feature flags](/framework/core/feature-flags/) (memory, database, Redis, platform) | Built (unreleased) | Built (unreleased) |
 | [Durable timers](/framework/core/events-and-outbox/#durable-timers): a dispatch job held until `scheduledFor` and bounded by `expiresAt` | **Not built** | Built (unreleased) |
-| [Tracing and logging](/framework/core/tracing-and-logging/): spans, OTLP exporter, log fields, `tracing-capture` flag, profiling | Built (unreleased; a generated query is named by its keyword; without push trace context, log settings, or profiling) | Built (unreleased; platform trace pass-through pending) |
+| [Tracing and logging](/framework/core/tracing-and-logging/): spans, OTLP exporter, log fields, `tracing-capture` flag, profiling | Built (unreleased; without push trace context, log settings, or profiling) | Built (unreleased; platform trace pass-through pending) |
 | [MCP tools for agents](/framework/web/mcp-tools/): typed operations as tools over bearer auth with rate limiting | **Not built** | Built (unreleased; per-app token and self-registration need platform work) |
-| [Long-running operations](/framework/core/long-running-operations/): a run record, bounded resumable steps on a dispatch endpoint of its own, `202` and a read route, cancel, time limit, progress pushes | **Not built** | Built 2026-12-03, not yet in a release; no UI progress component |
+| [Long-running operations](/framework/core/long-running-operations/): a run record, bounded resumable steps on a dispatch endpoint of its own, `202` and a read route, cancel, time limit, progress pushes, an end event, a repair loop for lost jobs, a local driver for local and test | **Not built** | Built 2026-12-03, not yet in a release; no UI progress component |
 | [Data protection](/framework/core/data-protection/): field-level encryption with a key per client, a value type that cannot be logged, equality search by a keyed hash, key rotation, erasure by destroying a key | **Not built** | Built 2026-12-03, not yet in a release; not yet run against a live platform |
 | Money, currency and units of measure | Built | Built |
 | HTTP server, typed operations and OpenAPI 3.1, SPA serving, rate limiting, concurrency limits, HTTP client + circuit breakers | Built | Built |

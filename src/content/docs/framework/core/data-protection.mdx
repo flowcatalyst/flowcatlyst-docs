@@ -387,6 +387,7 @@ sequenceDiagram
   participant S as Secret store
   participant R as Other replicas
   Off->>Off: export what must be kept
+  Note over Off: the stated wait: offboarding can still be cancelled
   Off->>P: Destroy(cx)
   P->>S: replace the key with the erased marker
   P-->>Off: destroyed at, complete after
@@ -396,7 +397,9 @@ sequenceDiagram
   Note over R: every value now reads as erased
 ```
 
-The diagram shows the order that matters: export first, then destroy the key. The module replaces
+The diagram shows the order that matters: export first, then the wait your offboarding promises,
+then destroy the key as the first step of deleting. Until the key is destroyed an offboarding can be
+cancelled with nothing lost; afterwards it cannot. The module replaces
 the client's secret with a **marker**, `erased:` followed by the instant, and drops the key from its
 own cache. Other replicas stop opening the client's values when their secret cache lets go of the
 key.
@@ -567,7 +570,7 @@ framework repository), so that a Java replica will open what a Go replica sealed
 - **"Create only if absent" on the platform.** The platform cannot yet refuse a write to a secret
   that exists, so the framework's lock stands in. It protects replicas of one application that share
   a lock store, and nothing else.
-- **The offboarding flow.** Export, destroy the key, purge after the wait: the steps are yours until
+- **The offboarding flow.** Export, wait, destroy the key, purge the rows: the steps are yours until
   tenant lifecycle is built. The platform does not yet announce a client's offboarding.
 - **A key service or a cloud KMS driver**, a data key per record, search beyond equality,
   tokenisation and masking for display, protection of files in object stores, key escrow and
