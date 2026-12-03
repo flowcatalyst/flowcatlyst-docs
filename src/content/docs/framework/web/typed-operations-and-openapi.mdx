@@ -286,11 +286,37 @@ decode, validate and appear in the document.
 
 ```go
 placeOrderRules = validate.Of(
-	validate.Field("customer", func(b PlaceOrderBody) string { return b.Customer }, validate.NotBlank(), validate.MaxLength(200)))
+	validate.FieldOf(func(b *PlaceOrderBody) *string { return &b.Customer }, validate.NotBlank(), validate.MaxLength(200)))
 addLineRules = validate.Of(
-	validate.Field("sku", func(b AddLineBody) string { return b.SKU }, validate.NotBlank(), validate.MaxLength(64), validate.Pattern("[A-Z0-9][A-Z0-9-]*")),
-	validate.Field("quantity", func(b AddLineBody) int32 { return b.Quantity }, validate.Range[int32](1, 10_000)))
+	validate.FieldOf(func(b *AddLineBody) *string { return &b.SKU }, validate.NotBlank(), validate.MaxLength(64), validate.Pattern("[A-Z0-9][A-Z0-9-]*")),
+	validate.FieldOf(func(b *AddLineBody) *int32 { return &b.Quantity }, validate.Range[int32](1, 10_000)),
+	validate.FieldOf(func(b *AddLineBody) *int64 { return &b.UnitPriceCents }, validate.Range[int64](0, 100_000_000)))
 ```
+
+**Naming a field.** `validate.FieldOf` takes a function that returns the address of a field
+(`&b.SKU`). The field's name in an error and in the document is read from that field's `json` tag
+when the validator is declared, so the name cannot disagree with the value that is checked, and you
+write no string. This matters because validators are written by copying a line: with a name written
+as text beside a getter, a copy where only one of the two was edited checks one field, reports
+another, and puts the wrong constraints in the document your clients are generated from.
+
+`validate.Field("step", func(b Body) string { return string(b.Step) }, ...)` is the other form: the
+name as text and a getter that returns a value. Use it only for a value that is not the field as it
+stands, such as a converted one. The framework then checks what it can: the name must be a field of
+the body, and the getter's type must be the field's type (or the same but for the name of a basic
+type, as with `string(b.Step)`); either is a problem that stops start-up and fails `fwtest.OpenAPI`.
+
+Three things are refused when the validator is declared, by a panic that names the fault, so the
+first test run finds them:
+
+- a `FieldOf` function that does not return the address of exactly one exported field of the body
+  (a copy, a package variable, a field of a nested struct: validate those with `Nested`), or a field
+  tagged `json:"-"`;
+- a field given twice in one `validate.Of`: put all of a field's rules in one `FieldOf`;
+- a pattern that does not compile.
+
+The cost is at declaration only. On a request, `FieldOf` reads the field through its address; a
+validator with a `FieldOf` copies the body once per validation.
 
 The rules are `NotBlank`, `NotNull`, `MinLength`, `MaxLength`, `Pattern` (whole string), `Range`, `Size`, `OneOf`,
 `Each`, `Nested`, `Custom` (documents nothing) and `Ptr` (a nil pointer passes). A body field of an enum type (a
@@ -308,6 +334,13 @@ record PlaceOrderBody(String customer) {
           .field("customer", PlaceOrderBody::customer, Rules.notBlank(), Rules.maxLength(200));
 }
 ```
+
+In Java the name stays text (`"customer"`) beside the method reference, and nothing ties the two
+together: Java cannot read a record component's name from a method reference without reflection the
+framework does not use. Read the pair together when you copy a line. The name must be a component of
+the record (a problem at start-up otherwise), and `field` called twice with one name is refused when
+the validator is declared (`IllegalArgumentException`), which catches a copied line whose getter was
+edited and whose name was not. A name may be given once to `field` and once to `nested`.
 
 `Rule.describe()` returns a `Constraint` and `Validator.fields()` lists them per field. The orders demo's
 `AddLineBody` validator gives `"sku": {"type": "string", "pattern": "^(?:[A-Z0-9][A-Z0-9-]*)$", "minLength": 1,
@@ -544,6 +577,9 @@ bounds, so a form value stays a number that `JSON.stringify` can send. `z.int()`
 
 - **Declaring without binding, or binding without declaring.** Either fails start-up, as does binding one operation
   twice or giving two operations one id. Add the operation to the declaration list and bind it in the same change.
+- **Naming a field as text beside its getter (Go).** `validate.Field("refs", func(b Body) []string { return b.Refs }, ...)`
+  works until the line is copied and half edited. Use `validate.FieldOf`, which takes the name from the field;
+  keep `Field` for a converted or computed value ([Validation as data](#validation-as-data)).
 - **Exposing an aggregate as the response.** A record with public `getX()` methods (Java), or a type with fields the
   document cannot describe, fails the dump. Give the API its own view records; that also keeps internal fields off
   the wire.
