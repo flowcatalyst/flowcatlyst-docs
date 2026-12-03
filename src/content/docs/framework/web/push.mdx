@@ -14,6 +14,7 @@ sources:
   - "fw:docs/push-load-test-results.md"
   - "fw:docs/contracts/token-spelling.md"
   - "fw:go/push"
+  - "fw:framework-push/src/test/java/io/flowcatalyst/framework/push/LogParts.java"
   - "fw:go/usecase"
   - "fw:go/push/module.go (settings)"
   - "fw:go/push/hub.go"
@@ -129,7 +130,7 @@ close the gap between loading a page and listening, use the [snapshot with a cur
 
 | `push.driver` | Where the log lives | Notes |
 |---|---|---|
-| `postgres` (default) | Tables `fw_push_outbox` and `fw_push_log` in the default database; ids `max(id)+1`, `pg_notify('fw_push_log')` | Both languages |
+| `postgres` (default) | Tables `fw_push_outbox` and `fw_push_log` in the default database; `fw_push_log` is partitioned by day and [registered with the partition manager](#the-logs-table-and-the-partition-manager); ids from the counter row `fw_push_log_head`, `pg_notify('fw_push_log')` | Both languages |
 | `redis` | A Redis stream `<prefix>fw:push` and channel `<prefix>fw:push:end`; the database still holds the outbox and the relay lock | Both languages. Redis 6.2 or Valkey, one standalone server |
 | `platform` | The platform's push gateway holds the log and serves the routes | Go only. See [the platform gateway driver](#the-platform-gateway-driver-go) |
 
@@ -198,6 +199,75 @@ builder.topic("orders:field-worker:{principal}:jobs");
 </TabItem>
 </LangTabs>
 
+### The log's table and the partition manager
+
+With the `postgres` driver every push is a row of `fw_push_log`, so the table only grows. It is
+[partitioned](/framework/core/partitions/) by day, and the partition manager creates the days ahead and
+drops a day 24 hours after it ended. Nothing deletes rows one by one. The application has to tell the
+partition manager about the table, and the push module refuses to start with the `postgres` driver when it
+has not: a forgotten registration is then a start-up problem (module `push`, key `fw_push_log`), not a failed
+insert at the first push after midnight. The `redis` and `platform` drivers need none of this.
+
+<LangTabs>
+<TabItem label="Go">
+
+Give `push.LogTable()` to `partitions.Build`, and the built partitions to the push module's `Build` with
+`push.LogPartitions`. Build the partitions first:
+
+```go
+parts, err := partitions.Build(ctx, b, partsDecl, dbs, partitions.WithTable(push.LogTable()), partitions.WithLocks(lk))
+if err != nil {
+	return nil, err
+}
+pushes, err := pd.Build(ctx, b, db, lk, push.BasePath("/api"), push.LogPartitions(parts))
+if err != nil {
+	return nil, err
+}
+```
+
+(from `examples/push-demo/main.go`; `partsDecl` is what `partitions.Declare(app)` returned and `dbs` what
+`database.Connect` returned.)
+
+</TabItem>
+<TabItem label="Java">
+
+Add `PushModule.logTable()` to the application's `PartitionsModule`. An application that already partitions
+a table of its own adds `.table(PushModule.logTable())` to the builder it has:
+
+```java
+.module(new DatabaseModule())
+.module(PartitionsModule.builder().table(PushModule.logTable()).build())
+```
+
+(from `LogParts` in the module's tests.) The two modules may be listed in either order: the partition
+manager creates the partitions when its service is built, before any module boots and before the relay
+runs. The refusal is reported when the push module boots, so it appears once the problems in the settings
+are fixed, not in the same list.
+
+</TabItem>
+</LangTabs>
+
+What follows from this:
+
+- **Retention has two steps.** A push stops being readable once it is older than `push.retention`: every
+  minute the loop `push-retention` moves an edge, and no read returns a row at or below it. The row itself
+  leaves when its day's partition is dropped, so it exists for between 24 and 48 hours. A client sees the
+  first step only, and it is what it was: a resume from further back than `push.retention` gets a `reset`.
+- **The ids come from a counter.** `fw_push_log_head` holds one row with the highest id ever logged. The
+  relay takes its ids from it inside its transaction, so they stay unique, without gaps and in commit order,
+  and they do not start again when every partition has been dropped. Do not write to that row or to
+  `fw_push_log` from application code.
+- **The clock matters in tests.** A push is written to the partition of the day it is logged in, by the
+  application's clock, and the partition manager creates partitions around that same clock. A test that
+  builds the two with different clocks finds no partition for its row.
+- **Upgrading.** The module's second migration replaces the table and does not copy its rows. Ids carry on
+  from where they were, and a client that resumes afterwards from an older id gets one `reset` and reloads.
+  Instances of the previous version cannot log pushes after the migration ran (their insert is refused and
+  the pushes wait in the outbox), so finish the rollout promptly. A Go and a Java host on one database must
+  both be of the new version.
+- **A host that applies the push migrations itself** (`push.ExternalMigrations()`) copies the second
+  migration file as well and registers the table the same way.
+
 `push.stream.secret` (at least 32 characters, the same on every instance) and `push.ticket.key` are **required
 secrets**. `push.ticket.key` is `<kid>:<base64url of a 32-byte Ed25519 seed>`, comma separated, with the signing key
 first and the previous key second during a rotation. Every range of the specification is checked when the module is
@@ -227,8 +297,9 @@ The other settings have defaults that suit most applications:
 
 The module registers:
 
-- the loops `push-relay` (gated) and `push-retention` (every minute: deletes log rows older than `push.retention`,
-  never the newest);
+- the loops `push-relay` (gated) and `push-retention` (every minute: with the `postgres` driver it moves the
+  retention edge past the rows older than `push.retention`, never the newest, and deletes nothing; with `redis`
+  it deletes the entries);
 - the informational health check `push:log` (Java also `background:push-relay`);
 - the hub, which starts with the application once it follows the log and stops at shutdown;
 - the three routes (below).
@@ -518,7 +589,7 @@ The relay, the hub and the HTTP layer use one interface, so another driver plugs
 `readAfter`, `newest` (the hub's memory at start), `latest`, `trimmed` (the highest id deleted: a `Last-Event-ID` below
 it gets a `reset`), `prune`, `follow` (wake-ups and the ends of streams), `end` and `ping`. A driver outside the database
 appends at once and keeps each entry's outbox id (`Entry.OutboxID` / `outboxId`), and the hub drops an outbox id it has
-already seen. The Postgres driver (`PostgresLog`) appends in the relay's transaction, gives ids `max(id)+1` and
+already seen. The Postgres driver (`PostgresLog`) appends in the relay's transaction, takes its ids from the counter row `fw_push_log_head` and
 notifies `pg_notify('fw_push_log', <id>)`. In Java a driver failure is a `LogException`. Java's builder takes
 `redis(provider)` (used only when `push.driver` is `redis`, ignored when it is `postgres`, as in Go) or `log(provider)`
 (a driver of your own, used whatever `push.driver` says); Go's takes `RedisClients` or `RedisLog`.
