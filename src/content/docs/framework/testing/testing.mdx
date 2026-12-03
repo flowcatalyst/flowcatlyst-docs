@@ -6,6 +6,8 @@ sources:
   - "fw:framework-core/src/test/java/io/flowcatalyst/framework/core/OverrideTest.java"
   - "fw:docs/contracts/write-path.md"
   - "fw:go/fwtest"
+  - "fw:go/internal/pgembed/pgembed.go"
+  - "fw:framework-auth/src/test/java/io/flowcatalyst/framework/auth/Respellings.java"
   - "fw:go/usecase/usecasetest"
   - "fw:go/flowcatalyst/fakeplatform"
   - "fw:go/auth/authtest"
@@ -74,6 +76,12 @@ The standard `testing` package, with the `fwtest` package for real infrastructur
   (a CI service container) instead. No Docker is needed. The PostgreSQL binaries are unpacked once per machine, into
   `flowcatalyst-framework/pgembed` under the user cache directory (named by version, OS and architecture), and every later
   start uses that copy; deleting it is always safe. When the cache directory cannot be had, the server unpacks its own copy.
+- **An older PostgreSQL.** `FW_EMBEDDED_POSTGRES_VERSION` chooses the major version of the embedded server: `17` or
+  `18`. Unset means `18`. Any other value fails at start with a message that names the variable, the value and the
+  accepted values; it never falls back to the default. It has no effect when `FW_TEST_DATABASE_URL` is set, because
+  that server is not started here. 17 is the oldest version the framework supports. Run
+  `FW_EMBEDDED_POSTGRES_VERSION=17 go test ./...` before a release or on a schedule, to learn that your migrations
+  and tests also pass on your oldest version; running it on every build doubles the time for little gain.
 - **Redis.** A `redis-server` (or `valkey-server`) from `PATH`, started once per test binary on a free
   port, or the server at `FW_TEST_REDIS_URL`. With neither, a test that asks for Redis **fails** with
   the instruction to install one: Redis tests need real Lua semantics and are never skipped.
@@ -100,6 +108,7 @@ JUnit 5 and AssertJ, with Testcontainers (one container per test class). A test 
 | `FakePlatform`, `ReceiverTesting` | test-jar of `framework-flowcatalyst` | an in-process stand-in for the platform; signed dispatch and scheduled-job deliveries for the receivers, built from your outbox rows |
 | `LockStoreContract`, `AdjustableClock` | test-jar of `framework-locks` | the lock driver contract suite; a movable monotonic clock |
 | `AuthTesting`, `TestOidcProvider` | test-jar of `framework-auth` | a real session cookie; a test OIDC provider |
+| `Respellings` | test-jar of `framework-auth` | for testing a verifier of your own against the [token spelling contract](/framework/specs/token-spelling/): every other spelling of a base64url value (`of`: another last character for the same bytes, padding, the standard alphabet, whitespace and line breaks), changes that certainly alter the value (`tampered`), and a signed part re-spelled and signed again (`resigned`), which a lenient decoder would accept |
 
 Dependencies for a test-jar (the BOM import manages the version, see [Getting
 started](/framework/getting-started/)):

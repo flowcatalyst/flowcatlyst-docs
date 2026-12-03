@@ -6,6 +6,7 @@ sources:
   - "fw:framework-sql"
   - "fw:framework-sql-maven-plugin"
   - "fw:go/sqlfw"
+  - "fw:go/internal/pgembed/pgembed.go"
   - "fw:examples/orders-demo"
   - "fw:go/examples/orders-demo"
 ---
@@ -157,6 +158,12 @@ are imported directly from their packages.
 
 The database is an embedded PostgreSQL 18, or the empty one at `FW_SQL_DATABASE_URL`. `sqlc` v1.31.1
 must be on `PATH`.
+
+To check that your migrations and queries also work on the oldest PostgreSQL you run, set
+`FW_EMBEDDED_POSTGRES_VERSION=17` for the run. The accepted values are `17` and `18`; unset means `18`,
+and any other value is refused rather than replaced by the default. The variable has no effect when
+`FW_SQL_DATABASE_URL` is set, because that server is not started here. Do this before a release or on a
+schedule, not on every run.
 
 </TabItem>
 <TabItem label="Java">
