@@ -4,9 +4,6 @@ description: "Tell a field worker's device that their jobs changed: publish a pu
 sources:
   - "go:clients/field-js/README.md (Push)"
   - "go:clients/field-react-native/README.md (Push)"
-  - "fw:docs/guide/push.md"
-  - "fw:docs/guide/go/push.md"
-  - "fw:docs/guide/field-workers.md (Revocation events)"
   - "go:docs/push-gateway-spec.md (field workers, section 5)"
 ---
 

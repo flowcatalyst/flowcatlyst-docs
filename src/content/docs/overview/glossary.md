@@ -30,7 +30,6 @@ sources:
   - "go:pkg/fcsdk/README.md"
   - "fw:docs/contracts/push.md"
   - "fw:docs/contracts/write-path.md"
-  - "fw:docs/guide/index.md"
 ---
 
 Identifier prefixes are shown in brackets where an entity has one, for example (`clt_`). Every

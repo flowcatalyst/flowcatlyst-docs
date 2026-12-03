@@ -1,14 +1,23 @@
 ---
 title: "Platform flags"
-description: "Connect framework feature flags to the FlowCatalyst control plane: code-first definition sync, conditional ETag/304 snapshot refresh, live SSE watch stream, and delegated client overrides with X-On-Behalf-Of."
+description: "Run framework feature flags from the FlowCatalyst platform: when to choose the platform driver, code-first definition sync, conditional ETag/304 snapshot refresh, live SSE watch, delegated client overrides with X-On-Behalf-Of, behaviour when the platform is down, and common mistakes."
 sources:
   - "fw:docs/contracts/flags.md"
   - "fw:go/flowcatalyst/platformflags.go"
+  - "fw:go/flowcatalyst/platformflags_test.go"
   - "fw:go/flowcatalyst/module.go"
   - "fw:go/flowcatalyst/sync.go"
+  - "fw:go/flags/module.go"
+  - "fw:go/flags/flags.go"
+  - "fw:go/flags/flagsadmin/flagsadmin.go"
   - "fw:framework-flowcatalyst/src/main/java/io/flowcatalyst/framework/flowcatalyst/PlatformFlags.java"
   - "fw:framework-flowcatalyst/src/main/java/io/flowcatalyst/framework/flowcatalyst/FlowCatalystModule.java"
   - "fw:framework-flowcatalyst/src/main/java/io/flowcatalyst/framework/flowcatalyst/DefinitionSync.java"
+  - "fw:framework-flags/src/main/java/io/flowcatalyst/framework/flags/FlagsModule.java"
+  - "fw:framework-flags-admin/src/main/java/io/flowcatalyst/framework/flags/admin/FlagsAdminModule.java"
+  - "go:internal/platform/shared/auth/auth.go"
+  - "go:internal/platform/featureflag/operations/sync.go"
+  - "go:internal/platform/featureflag/operations/set_client_override.go"
 ---
 
 import { TabItem } from '@astrojs/starlight/components';
@@ -16,49 +25,115 @@ import LangTabs from '../../../../components/LangTabs.astro';
 
 :::note[Not released yet]
 Feature flags are on the development line of the platform, the SDKs and the framework, and are not in a
-released version yet (checked 2026-12-02).
+released version yet.
 :::
 
+A feature flag is only useful if the people who need to flip it can reach it quickly: an operator who
+has to switch off a failing integration during an incident, or a client's administrator who wants to try
+a new feature for their own company. If each service kept its flags in its own database, every service
+would need its own admin screens and audit trail, and an operator would have to know which service holds
+which switch. The FlowCatalyst platform holds the flags of every application in one place, with one
+console, one audit log and one set of operator permissions.
+
 The **`platform` flags driver** (`PlatformFlags`) connects the framework's
-[feature flags module](/framework/core/feature-flags/) directly to the FlowCatalyst platform
-control plane using the application's existing `PlatformClient` service account.
+[feature flags module](/framework/core/feature-flags/) to that control plane, using the application's
+existing service account from the [FlowCatalyst module](/framework/flowcatalyst/module/). This page
+covers when to choose it, how it keeps each replica's flags current, what happens when the platform is
+down, and the mistakes to avoid. Declaring flags and evaluating them is on the
+[feature flags page](/framework/core/feature-flags/); what a flag is for is in
+[Feature flags](/concepts/feature-flags/).
 
 No extra database tables and no Redis instance are required in the application:
 
 1. **Definition sync:** declared flags are included in `DefinitionSync` (`CategoryFlags` /
    `Category.FLAGS`) and synced to `POST /api/applications/{app}/flags/sync`.
-2. **Snapshot pull:** fetches `GET /api/applications/{app}/flags/snapshot` with `If-None-Match` so
-   unchanged snapshots return `304 Not Modified` with zero JSON parsing.
-3. **Live invalidation:** keeps a persistent SSE connection open to
+2. **Snapshot pull:** fetches `GET /api/applications/{app}/flags/snapshot` with `If-None-Match`, so an
+   unchanged snapshot comes back as `304 Not Modified` and nothing has to be parsed.
+3. **Live invalidation:** keeps a persistent server-sent events (SSE) connection open to
    `GET /api/applications/{app}/flags/watch`, triggering an immediate conditional refresh whenever
    an operator or client admin changes a flag in the console, backed by a 30-second poll fallback.
 4. **Delegated client overrides:** implements the admin writer interface for client-managed flags by
    forwarding `PUT` / `DELETE /api/applications/{app}/flags/{key}/clients/{clientId}` with
    `X-On-Behalf-Of` carrying the signed-in user's principal id.
 
+## When to use the platform driver, and when not to
+
+Use the `platform` driver for a service that runs next to a FlowCatalyst platform. Its flags then appear
+in the platform's console beside every other application's, operators use their platform permissions to
+change them, and a change reaches every replica within moments.
+
+The other drivers exist for other situations:
+
+| Your situation | Use instead | Why |
+|---|---|---|
+| The service runs without a platform | The `database` driver (or `redis`) on the [feature flags page](/framework/core/feature-flags/) | They keep the flags in the service's own PostgreSQL or Redis and need no control plane. |
+| Unit and integration tests | The in-memory fake (`flags.NewFake` / `FakeFlags`) | No network, and a test sets a flag directly. |
+| A value that is not on or off, or one of a short fixed list | [Configuration](/framework/core/config/) or [per-client settings](/framework/core/client-settings/) | Flags are deliberately only `BOOL` and closed `ENUM`; see [where a value belongs](/framework/flowcatalyst/platform-config/#where-a-value-belongs). |
+| Deciding who may do something | Permissions and roles | A flag never grants or bypasses a permission. |
+
+## How it keeps flags current
+
+Evaluating a flag never calls the platform. Each replica holds the whole set as an immutable **snapshot**
+in memory and evaluates against it; the driver's only job is to replace that snapshot when it changes.
+
+```mermaid
+sequenceDiagram
+  participant A as Replica
+  participant P as Platform
+  A->>P: GET .../flags/snapshot
+  P-->>A: 200, snapshot and revision
+  A->>P: GET .../flags/watch (kept open)
+  Note over P: an operator changes a flag
+  P-->>A: event: new revision
+  A->>P: GET .../flags/snapshot, If-None-Match: revision
+  P-->>A: 200, new snapshot
+  Note over A: every 30 s also: conditional GET, usually 304
+```
+
+The diagram shows one replica. It loads the snapshot at start-up, then keeps a watch stream open. When a
+flag changes, the platform sends the new revision on the stream, and the replica fetches the snapshot
+again, sending the revision it has so the platform can answer `304` when nothing changed. The poll every
+30 seconds catches anything the stream missed. Evaluation always reads the snapshot in memory, so a slow
+or absent platform never slows a request.
+
+Definitions travel the other way. The application's flag declarations are part of the
+[definition sync](/framework/flowcatalyst/module/#syncing), run at deploy time like the rest of the
+catalog. The sync updates each flag's metadata (type, allowed values, code default, description,
+lifecycle, governance) and never overwrites what operators set at run time: kill switches, global
+defaults, targeting rules and client overrides. A flag that is no longer in code is not deleted; the
+platform marks it **orphaned**, and the sync reports the count (for example `1 orphaned`) so an operator
+can remove it once no running version uses it.
+
 ## Wiring
+
+Give the flag declarations to the FlowCatalyst module, so the sync sends them, and choose the platform
+driver for the flags module, so the snapshot comes from the platform.
 
 <LangTabs>
   <TabItem label="Go">
     ```go
     fcDecl := flowcatalyst.Declare(app)
-    flagsDecl := flags.Declare(app, orders.ExpressCheckout, orders.Routing)
+    flagsDecl := flags.Declare(app, orders.ExpressCheckout.Definition(), orders.Routing.Definition())
 
     // In build:
     fc, err := flowcatalyst.Build(ctx, b, fcDecl,
-        flowcatalyst.WithFlags(flagsDecl.Definitions()))
+        flowcatalyst.WithFlags(flagsDecl))
     if err != nil {
         return err
     }
 
-    pf := flowcatalyst.PlatformFlags(fc.Client(),
-        flowcatalyst.WithFlagsPollInterval(30*time.Second))
-
-    appFlags, err := flagsDecl.Build(ctx, b, pf)
+    appFlags, err := flags.Build(ctx, b, flagsDecl,
+        flags.WithDriver(flowcatalyst.PlatformFlags(fc.Client())),
+        flags.PollInterval(30*time.Second))
     ```
 
-    Pass `pf` to `flagsadmin.New(appFlags, pf)` to enable in-app client self-service toggles on
-    `CLIENT_MANAGED` flags (operator-only mutations remain in the FlowCatalyst console).
+    `WithFlags` takes the `*flags.Declared` (or the built `*flags.Flags`). Building the driver fails with
+    `ErrDisabled` when the FlowCatalyst module is disabled.
+
+    For in-app client self-service toggles on `CLIENT_MANAGED` flags, declare the headless admin section
+    with `flagsadmin.Declare(adm)` and bind it with `Build(routes, appFlags)`. It writes through the
+    flags' driver, so with the platform driver its client overrides go to the platform (operator-only
+    changes remain in the FlowCatalyst console).
   </TabItem>
   <TabItem label="Java">
     ```java
@@ -67,15 +142,33 @@ No extra database tables and no Redis instance are required in the application:
         .module(FlagsModule.builder()
             .flag(OrderFlags.EXPRESS_CHECKOUT)
             .flag(OrderFlags.ROUTING)
-            .source(PlatformFlags::fromLookup)
+            .driver(PlatformFlags.driver())
             .build());
     ```
 
     `FlagsModule` automatically contributes every registered `FlagDefinition` to the application's
     `Lookup`, and `FlowCatalystModule` discovers them for `DefinitionSync` (`Category.FLAGS`) with
-    no duplicate registration.
+    no duplicate registration. The driver fails start-up when `flowcatalyst.enabled` is false.
+
+    For in-app client self-service toggles, list `FlagsAdminModule.of(application)` with the admin
+    module; it writes through the flags' driver in the same way.
   </TabItem>
 </LangTabs>
+
+## Choosing the refresh settings
+
+The defaults suit most services, and you rarely need to change them:
+
+- **Poll interval** (`flags.PollInterval` in Go, `pollInterval` in Java; default 30 seconds) is only the
+  fall-back for a missed watch event. Most polls are answered `304`, so a shorter interval costs little,
+  but it is not how fast changes arrive: the watch stream delivers them at once.
+- **Stale threshold** (`flags.StaleThreshold` / `staleThreshold`; default 5 minutes) is how old the
+  snapshot may get before the `flags` health check reports degraded.
+- **Cold-start policy** (`flags.OnBootError` / `bootErrorPolicy`). The default, `UseDefaultsAndRetry`
+  (`USE_DEFAULTS_AND_RETRY`), starts the application on the code defaults when the platform cannot be
+  reached. Choose `FailBoot` (`FAIL_BOOT`) only when serving a code default could do harm, for example
+  when a flag's code default turns on something that operators currently hold off on the platform; the
+  application then refuses to start without the platform.
 
 ## Required service-account permissions
 
@@ -92,12 +185,41 @@ Operator-level changes (kill switches, global targeting rules, locks, deleting o
 require `platform:admin:flags:manage` in the FlowCatalyst console and cannot be performed by an
 application service account.
 
+The delegated client override is checked twice. The application's admin section checks the signed-in
+user's own permission (`{app}:admin:flags:manage-client`) and client first; the platform then checks that
+the flag is `CLIENT_MANAGED`, that an operator has not locked that client's override, and that the client
+is enabled for the application, and refuses otherwise (for example `FLAG_OPERATORS_ONLY` or
+`FLAG_LOCKED`). Because the platform sees the application's service account, the driver sends the user's
+principal id as `X-On-Behalf-Of`, so the platform's audit log names the person who made the change.
+
 ## Cold start and failure handling
 
 - **Platform unreachable at start-up:** by default (`UseDefaultsAndRetry`), start-up succeeds and
-  flags evaluate to their code-declared defaults while `PlatformFlags` retries with backoff.
-- **SSE stream disconnects:** `Watch` reconnects automatically with exponential backoff and runs a
-  conditional snapshot check on reconnect so no revision is missed.
+  flags evaluate to their code-declared defaults while the background loop keeps trying: a poll every
+  poll interval and a watch reconnect with backoff.
+- **SSE stream disconnects:** `Watch` reconnects automatically with exponential backoff (from one second,
+  doubling up to 30 seconds) and runs a conditional snapshot check on reconnect so no revision is missed.
 - **Platform error while running:** the last good immutable snapshot stays active in memory;
   `fw_flags_refresh_errors_total{driver="platform"}` increments and the `"flags"` health check
   reports `DEGRADED` once snapshot age exceeds the configured threshold (default 5 minutes).
+
+The health check is informational: a platform outage marks the service degraded but does not take it out
+of the load balancer, because evaluation keeps working from the last snapshot (or the code defaults).
+Choose each flag's code default with that in mind: it is the value every replica uses until the platform
+has answered once.
+
+## Common mistakes
+
+- **Expecting a removed flag to disappear.** The sync marks it orphaned; an operator deletes it in the
+  console once no running version still reads it.
+- **Expecting the sync to reset a flag.** It updates metadata only. Changing the code default does not
+  replace a kill switch, global default, rule or override an operator has set.
+- **Trying to flip a kill switch from the application's own admin section.** The service account cannot
+  make operator changes; the platform refuses them. Make them in the FlowCatalyst console.
+- **A code default that is unsafe without the platform.** Until the first snapshot loads, every replica
+  serves the code default. If that is the dangerous value, choose `FailBoot` or invert the flag.
+- **Re-evaluating a flag in the middle of a long workflow.** A flag flipped half-way leaves the record
+  between two behaviours. Evaluate it once when the workflow starts and store the result on the record
+  ([domain pinning](/concepts/feature-flags/#domain-pinning)).
+- **Using a flag to decide who may do something.** Check permissions first; a flag only decides whether
+  a capability is switched on for that context.

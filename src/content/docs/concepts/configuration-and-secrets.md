@@ -13,7 +13,6 @@ sources:
   - "go:internal/secretref/config.go"
   - "go:internal/secretref/resolver.go"
   - "go:internal/secretref/write.go"
-  - "fw:docs/guide/platform-config.md"
 ---
 
 **Platform configuration** is a store of named values that an application keeps on the platform:

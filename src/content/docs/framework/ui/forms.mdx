@@ -1,20 +1,137 @@
 ---
 title: "Forms"
-description: "Building forms with @flowcatalyst/ui and a generated client: optional-field adapters, edit dialogs that save only on change, badge contrast, and one component per variant."
+description: "Building forms in both UIs: the server-rendered form pattern (validated on the server, errors patched next to the fields, native posts as a fallback, the search select), and with @flowcatalyst/ui and a generated client: optional-field adapters, edit dialogs that save only on change, badge contrast, and one component per variant."
 sources:
-  - "fw:docs/guide/ui-forms.md"
+  - "fw:ui/packages/ui/src/theme/index.ts"
   - "fw:ui/packages/ui/src/composables/useOptionalFields.ts"
   - "fw:ui/packages/ui/test/optional-fields.test.ts"
   - "fw:ui/packages/ui/test/theme-css.test.ts"
   - "fw:ui/packages/ui/src/partials/FwFormDialog.vue"
+  - "fw:ui/packages/api-runtime/src/exact-output.ts"
+  - "fw:ui-kit/components/_conventions.md"
+  - "fw:ui-kit/components/form-dialog.md"
+  - "fw:ui-kit/components/dirty-form.md"
   - "fw:ui-kit/components/search-select.md"
+  - "fw:go/ui/kit/form_templ.go"
   - "fw:go/ui/kit/searchselect.templ"
+  - "fw:go/ui/fwui/failure.go"
+  - "fw:framework-ui/src/main/java/io/flowcatalyst/framework/ui/kit/Props.java"
 ---
 
-These notes apply to forms built on [`@flowcatalyst/ui`](/framework/ui/ui-package/) and a generated API
-client. They solve the places where strict TypeScript, Nuxt UI inputs and generated types disagree.
+Forms are where most of a business application's mistakes surface: a field the server rejects, a rule
+that belongs to no field, a double click that submits twice, an edit dialog closed with unsaved changes, a
+value that the browser sends as `""` where the server expects nothing at all. Each of these has one
+right answer in the framework, and this page collects them.
+
+The rule behind every answer is the same in both UIs: **the server validates**. Business rules live in
+the [use cases](/framework/core/write-path/); the form only adds the browser's own constraints
+(`required`, `min`, `maxlength`) as a first line, and shows the server's errors next to the fields they
+belong to.
+
+The page has two parts. [Server-rendered forms](#server-rendered-forms) covers the kit (templ in Go, JTE in
+Java). The rest covers forms built on [`@flowcatalyst/ui`](/framework/ui/ui-package/) and a generated API
+client, where strict TypeScript, Nuxt UI inputs and generated types disagree in a few places.
+
+## Server-rendered forms
+
+The kit has one pattern for every create and edit form, the **form dialog**: a modal dialog holding a
+`<form>` that the server validates. It is built from the dialog, the dirty-form behaviour, the field
+components and the confirm dialog's look for the "discard your changes?" question. In Go the props are
+`kit.FormDialogProps` (`ID`, `Title`, `Description`, `Width`, `Action`, `SubmitLabel`, `Signal`,
+`RequireChange`, `Open`, `Error`, `Hidden`); Java has the matching record in `Props`.
+
+How a submit is answered:
+
+```mermaid
+flowchart LR
+  S[Submit] --> V{Browser constraints pass?}
+  V -- no --> B[Browser shows the message]
+  V -- yes --> P["@post the form, retries off"]
+  P --> H{Handler}
+  H -- validation failure --> F[Patch the fields with their errors, focus the first one]
+  H -- rule or refusal --> E[Patch the form's error region]
+  H -- success --> C[Close the dialog, patch the changed rows, success flash]
+```
+
+The diagram shows the three outcomes after the browser's own checks pass: field errors go back onto the
+fields, an error that belongs to no field goes into the form's error region, and success closes the dialog
+and patches the page.
+
+- **Submit.** The form posts with `@post(el.action, {contentType: 'form', retryMaxCount: 0})`. The URL stays in
+  the form's `action` attribute, never in the expression, and network retries are off, because a POST that
+  reached the server must not be repeated. While the request runs the form is `aria-busy` and Cancel and Submit
+  are disabled, so a double click cannot submit twice.
+- **Validation failure.** The handler patches every field again (each field's root has the id
+  `{control}-field`), with the values echoed and the failing ones carrying their error, clears or fills the
+  error region (`{id}-error`), and moves focus to the first invalid control. A field error sets
+  `aria-invalid="true"` on the control and links the message with `aria-describedby`. Patch the fields, not the
+  whole form: the form keeps its snapshot, so the dirty state survives a failed submit, and the morph keeps the
+  caret in a field the user is still in.
+- **Success.** Close the dialog, patch the changed regions (table rows, a drawer) and append a success flash.
+- **Without Datastar.** The same form posts natively. The handler answers post/redirect/get: `303` to the list
+  with a flash on success, and on a validation failure the page again with the dialog open and the errors, with
+  status `422`.
+- **Dirty state.** With `RequireChange` (edit forms) Submit stays disabled until a value differs from the
+  rendered one, and typing the old value back disables it again. Closing a changed form (Cancel, Escape, a click
+  on the mask) asks before discarding.
+
+Render the fields from one function used by the page, the dialog patch and the error patch, so the three cannot
+drift apart. Map the server's error codes to field ids in the handler, and put anything unmapped into the error
+region. In Go, `fwui`'s `mod.Fail` turns a use-case error into the right answer for both kinds of request (see
+[the framework wiring](/framework/ui/server-rendered/#go-the-framework-wiring)); the route a form posts to
+natively must be a form route (see [native form posts](/framework/ui/server-rendered/#native-form-posts-303-and-the-flash-cookie)).
+
+A destructive or irreversible action does not use this pattern; it uses the confirm dialog.
+
+## Search select in a server-rendered form
+
+The kit's plain select suits a short list, the multi-select several values. The **search select** is for one
+value from a list long enough to need a search box: a closed control that opens into a searchable list. This
+applies to the server-rendered kit (`github.com/flowcatalyst/framework/go/ui` in Go, `framework-ui` in Java, see
+[The server-rendered UI kit](/framework/ui/ui-kit/)), not to the Vue package below. From `go/ui` v0.6.0 the
+search select has two modes. The Java record `Props.SearchSelect` has the same props (`name`, `required`,
+`disabled`, `invalid`, `describedBy`, `embedded` and the rest), rendered by `Kit.searchSelect`.
+
+- **Link mode** (no `Name`): each option is a link built from its value by `Href`, so choosing navigates, or with
+  `OptionAttrs` such as `{"data-on:click__prevent": "@get(el.href)"}` fetches the link live. Nothing is submitted.
+- **Form mode** (`Name` set): the options are native radios of that name, so a GET or POST form sends the chosen value
+  (`?app=orders`). `OptionAttrs` go on each radio, so a filter can auto-submit with
+  `{"data-on:change": "el.form.requestSubmit()"}`. With `Placeholder` set and `Required` false, a first radio with an
+  empty value clears the choice; with `Required` the browser refuses an empty submission and opens the list so it can
+  point at the control. `Disabled`, `Invalid` and `DescribedBy` apply in form mode only.
+
+Choose link mode when choosing is navigation (switching the application a page shows), and form mode when the
+value is part of a form, including a filter form whose URL is the list's state. A filter in form mode that
+auto-submits on change, as in the Go sample:
+
+```go
+kit.SearchSelect(kit.SearchSelectProps{
+	ID: "app", Label: "Application", Name: "app", Signal: "appSearch",
+	Options:     []kit.Option{{Value: "orders", Label: "Orders"}, {Value: "billing", Label: "Billing"}},
+	Selected:    r.URL.Query().Get("app"),
+	Placeholder: "All applications",
+	OptionAttrs: templ.Attributes{"data-on:change": "el.form.requestSubmit()"},
+})
+```
+
+The control keeps no selection of its own: render it again from the request on every page. Options are shown in the
+order given, and the search box filters them in the browser; while the search text matches none of them the list
+shows "No matches" (the catalogue key `kit.search_select.no_matches`). Without Datastar every option is still
+visible and works as a link or a radio.
+
+In form mode, choosing with the pointer closes the list, while the arrow keys move through the options without
+closing it, as native radios do. A `Selected` value that is not among the options counts as no choice. Inside
+the table toolbar's filters popover, which is never patched, the toolbar's Clear All resets a form-mode search
+select's text to its placeholder as well as clearing its radios.
+
+Set `Embedded: true` inside a `kit.Field`: the field draws the visible label, description and error, the control draws
+no `{id}-field` wrapper of its own (so the field may use that id), and its label stays as a visually hidden name,
+because a `<label for>` cannot name a `<summary>`. Specification: `ui-kit/components/search-select.md` in the
+framework repository.
 
 ## Optional fields: `optionalText` and `optionalNumber`
+
+This and the following sections are about the Nuxt UI package.
 
 The workspace's TypeScript is strict, including `exactOptionalPropertyTypes`, and the generated client
 writes an optional field as `include?: string`: the property may be **absent**, never present with the
@@ -25,7 +142,10 @@ compile.
 `optionalText` and `optionalNumber` are the adapter. Each returns a writable ref that shows a missing
 value as an empty field and, when the field is emptied, **removes the property** from the form state
 instead of storing `""` or `undefined`. The state always matches the generated type and serialises
-without the key.
+without the key, so the server sees "not given" rather than an empty string it would have to interpret.
+
+Create one adapter per optional field next to the reactive state, and bind the input to the adapter, not to
+the state:
 
 ```vue
 <script setup lang="ts">
@@ -58,21 +178,34 @@ const limit = optionalNumber(state, "limit");
 
 ## Edit dialogs: `require-change` and number fields
 
-`FwFormDialog` with `require-change` keeps Save disabled until a value differs from the one the dialog
-opened with. `UInputNumber` commits what is typed to the form state only on blur or Enter, so the dialog
-also compares what the fields **show** (their drafts) with what they showed on opening. Save enables as
-soon as a number is typed, without leaving the field, and disables again when the old value is typed back.
-A click on Save blurs the focused field first, so the value being typed is the one that is sent.
+An edit dialog should not let the user save nothing. `FwFormDialog` with `require-change` keeps Save disabled
+until a value differs from the one the dialog opened with. `UInputNumber` commits what is typed to the form
+state only on blur or Enter, so the dialog also compares what the fields **show** (their drafts) with what they
+showed on opening. Save enables as soon as a number is typed, without leaving the field, and disables again when
+the old value is typed back. A click on Save blurs the focused field first, so the value being typed is the one
+that is sent.
 
 `FwFormDialog` also maps a `400` validation response onto the fields (`applyServiceError`), shows a busy
 state while saving, and asks before discarding unsaved edits.
+
+## Sending a validated value to the generated client
+
+A validated form value (Zod's output) is not assignable to the generated request type under
+`exactOptionalPropertyTypes`. Do not cast, because a cast also hides real mismatches. Pass it through
+`exactOutput(...)` from `@flowcatalyst/api-runtime` (see [generating the
+client](/framework/ui/ui-package/#generating-the-client)):
+
+```ts
+const body: IngestionBody = exactOutput(zIngestionBody.parse(form));
+```
 
 ## Badge colours and contrast
 
 `FwStatusBadge` is solid by default and every solid colour passes WCAG AA. The `soft` and `subtle`
 variants put the colour's text on its own 10 % tint. For success and warning that is slightly under 4.5:1
-(4.38 and 4.48), so the theme draws those two variants' text one shade darker in the light theme (green-800
-and orange-800, both above 7:1). The dark theme keeps the alias. A test pins the ratios.
+(4.38 and 4.48), so the package's theme (`fcComponentTheme.badge`) draws those two variants' text one shade darker
+in the light theme (green-800 and orange-800, both above 7:1). The dark theme keeps the alias. A test pins the
+ratios.
 
 ## Forms with variant fields
 
@@ -84,6 +217,8 @@ TypeScript narrows `state.kind` inside a `v-if`, but `vue-tsc` type-checks the t
 function, and in a long template with many blocks the narrowing is lost part-way down: a
 `v-model="state.url"` in the fifth block reports that `url` does not exist on the union. A cast to silence
 it hides real mistakes. A component whose prop is the variant has nothing to narrow.
+
+The parent is the only place that looks at the kind:
 
 ```vue
 <!-- SourceForm.vue: the only place that looks at the kind -->
@@ -100,6 +235,8 @@ const source = defineModel<Source>({ required: true });
   <QueueFields v-else v-model="source" />
 </template>
 ```
+
+Each variant component types its model as one variant, so its fields always exist:
 
 ```vue
 <!-- HttpFields.vue: the model is the HTTP variant, so `url` always exists -->
@@ -121,43 +258,24 @@ const source = defineModel<Extract<Source, { kind: "HTTP" }>>({ required: true }
 - Rules that depend on the variant (patterns, ranges) stay server-side. The server's validation errors
   come back as field errors on the same form.
 
-## Search select in a server-rendered form (Go)
-
-This applies to the server-rendered kit (`github.com/flowcatalyst/framework/go/ui`, see
-[The server-rendered UI kit](/framework/ui/ui-kit/)), not to the Vue package above. From `go/ui` v0.6.0 the
-search select, a closed control that opens into a searchable list, has two modes.
-
-- **Link mode** (no `Name`): each option is a link built from its value by `Href`, so choosing navigates, or with
-  `OptionAttrs` such as `{"data-on:click__prevent": "@get(el.href)"}` fetches the link live. Nothing is submitted.
-- **Form mode** (`Name` set): the options are native radios of that name, so a GET or POST form sends the chosen value
-  (`?app=orders`). `OptionAttrs` go on each radio, so a filter can auto-submit with
-  `{"data-on:change": "el.form.requestSubmit()"}`. With `Placeholder` set and `Required` false, a first radio with an
-  empty value clears the choice; with `Required` the browser refuses an empty submission and opens the list so it can
-  point at the control. `Disabled`, `Invalid` and `DescribedBy` apply in form mode only.
-
-```go
-kit.SearchSelect(kit.SearchSelectProps{
-	ID: "app", Label: "Application", Name: "app", Signal: "appSearch",
-	Options:     []kit.Option{{Value: "orders", Label: "Orders"}, {Value: "billing", Label: "Billing"}},
-	Selected:    r.URL.Query().Get("app"),
-	Placeholder: "All applications",
-	OptionAttrs: templ.Attributes{"data-on:change": "el.form.requestSubmit()"},
-})
-```
-
-The control keeps no selection of its own: render it again from the request on every page. Options are shown in the
-order given, and the search box filters them in the browser; while the search text matches none of them the list
-shows "No matches" (the catalogue key `kit.search_select.no_matches`). Without Datastar every option is still
-visible and works as a link or a radio.
-
-Set `Embedded: true` inside a `kit.Field`: the field draws the visible label, description and error, the control draws
-no `{id}-field` wrapper of its own (so the field may use that id), and its label stays as a visually hidden name,
-because a `<label for>` cannot name a `<summary>`. Specification: `ui-kit/components/search-select.md` in the
-framework repository.
-
 ## Type rules for bound values
 
 With `exactOptionalPropertyTypes`, a value bound with `v-model` must not be able to hold `undefined` when
 the Nuxt UI prop is `modelValue?: T`: form state holds `""`, not `undefined`. `UTable`'s
 `v-model:sorting` cannot be typed at all (the prop excludes `undefined`, the event includes it), so split
 it into `:sorting` and `@update:sorting`. `UCheckbox` emits `boolean | "indeterminate"`.
+
+## Common mistakes
+
+- **Validating only in the browser.** The browser's constraints are a convenience; a rule that matters is a use
+  case's, and the server's error comes back onto the field.
+- **Re-rendering the whole server-rendered form after a failed submit.** Patch the fields and the error region
+  instead, or the dirty state and the caret position are lost.
+- **Leaving Datastar's retries on for a form post.** A dropped connection can then submit twice; the kit's form
+  sends `retryMaxCount: 0`.
+- **Answering a failed Datastar submit with `400` or `422`.** Datastar ignores the body of anything but `200`;
+  patch the errors in with `200`. The `422` is for a native post that re-renders the page.
+- **Expecting the search select to remember its choice.** Render it from the request (`Selected`) on every page.
+- **Binding an optional field straight to `v-model`.** It does not compile; use `optionalText` or `optionalNumber`.
+- **Casting a Zod output to the generated request type.** Use `exactOutput(...)`.
+- **One long template for a form with variants.** Narrowing is lost part-way down; write one component per variant.

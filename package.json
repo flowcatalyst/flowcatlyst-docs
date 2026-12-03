@@ -5,7 +5,8 @@
   "scripts": {
     "dev": "astro dev",
     "start": "astro dev",
-    "build": "astro build",
+    "build": "node scripts/generate-llms.mjs && astro build",
+    "llms": "node scripts/generate-llms.mjs",
     "preview": "astro preview",
     "astro": "astro",
     "generate": "node scripts/generate.mjs",

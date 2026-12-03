@@ -4,9 +4,7 @@ description: "How an application uses @flowcatalyst/ui and @flowcatalyst/api-run
 sources:
   - "fw:ui/packages/ui/src/push/"
   - "fw:ui/packages/push/src/"
-  - "fw:docs/guide/push.md (Reading pushes in a Vue app)"
   - "fw:ui/README.md"
-  - "fw:docs/guide/ui-forms.md"
   - "fw:docs/ui/nuxt-native.md"
   - "fw:ui/packages/ui/src/index.ts"
   - "fw:ui/packages/ui/src/vite.ts"
@@ -15,9 +13,46 @@ sources:
   - "fw:ui/packages/ui/src/theme/theme.css"
   - "fw:ui/packages/ui/src/admin/standard-pages.ts"
   - "fw:ui/packages/ui/package.json"
+  - "fw:ui/packages/api-runtime/src/runtime.ts"
+  - "fw:ui/packages/api-runtime/src/guard.ts"
+  - "fw:ui/packages/api-runtime/src/zod-config.ts"
+  - "fw:ui/pnpm-workspace.yaml"
 ---
 
-The framework's primary UI is a pnpm workspace in `ui/` of the framework repository. It is **Nuxt UI v4
+:::note
+This page is about the Vue package only. The framework's default UI is
+[server-rendered pages](/framework/ui/server-rendered/) (templ in Go, JTE in Java, with Datastar). The
+[component catalogue](/framework/ui/components/) lists every component in each form, including the web
+components.
+:::
+
+A Vue single-page application on its own has to solve the same problems in every application: which
+component library, how to call the server with types that match it, how to keep a browser session and
+send the user to sign in when it expires, how to hide what the user may not do, and how to run under a
+content policy strict enough that an injected script cannot run. Nuxt UI, the component library, does not
+pass that policy out of the box. The framework's Vue packages solve these once, so an application writes
+its pages and nothing else.
+
+This page covers what the packages hold, how an application installs and wires them, the strict content
+policy, the generated client, the strict TypeScript settings and the rules the workspace enforces.
+
+## When to use the package, and when not
+
+Use it when an application needs a rich client (client-side state, many controls on one screen, components
+the server-rendered kit lacks such as date pickers and charts), when users write rich content that must run
+under the strict policy, or when you want the shared [admin pages](/framework/web/admin/).
+
+| You want to | Use instead | Why |
+|---|---|---|
+| Build forms, lists and detail pages without a Node toolchain | [Server-rendered pages](/framework/ui/server-rendered/) | The framework's default UI; no JavaScript build, and the same handler answers a link, a form post and a live update |
+| Use a different front-end framework | Serve your own Vite build through [static assets and the SPA](/framework/web/static-assets-and-spa/) | The SPA serving does not depend on this package, but you give up the `Fw*` parts, the admin pages and the Vite plugin that makes Nuxt UI pass the strict policy |
+| Call the API from another service | The [HTTP client](/framework/web/http-client/) | This package is for a browser application served from the same origin as its API |
+
+See the [UI overview](/framework/ui/overview/) for the whole comparison.
+
+## What the packages hold
+
+The Vue UI is a pnpm workspace in `ui/` of the framework repository. It is **Nuxt UI v4
 on plain Vue 3 and Vite** (no Nuxt, no Nitro) with strict TypeScript. These packages are shared by every
 application:
 
@@ -27,14 +62,17 @@ application:
 | `@flowcatalyst/api-runtime` | The configured generated-client runtime, the error envelope, the browser session and its route guard, Zod's CSP setting, the shared `openapi-ts` configuration, and the generated client of the framework's own endpoints |
 | `@flowcatalyst/push` | The push reader (`PushCore`, `PushStream`), with no DOM. `@flowcatalyst/ui` depends on it, so an application links it as well as the other two; the Vue layer over it is `@flowcatalyst/ui/push` |
 
-Both ship as TypeScript and Vue **source**: the application's Vite build compiles them. They are not
-published to npm; an application links them by path from a checkout of the framework.
+All three ship as TypeScript (and Vue) **source**: the application's Vite build compiles them. They
+are not published to npm; an application links them by path from a checkout of the framework.
 
 The workspace also contains `apps/gallery` (a behaviour checklist of every part, tested with Playwright
 and axe under the strict policy) and two sample applications, `apps/orders` and `apps/tickets`, each
 built against a real framework backend. They are the best worked examples.
 
 ## Install by link
+
+The packages are not published to a registry, so an application links them from a checkout of the
+framework next to it, and declares the libraries they use itself:
 
 ```json
 "dependencies": {
@@ -46,14 +84,17 @@ built against a real framework backend. They are the best worked examples.
 }
 ```
 
-Everything the package imports is a **peer dependency**. pnpm installs nothing for a `link:` package, and
-the bundler resolves the package's imports from its real path, outside your lockfile. So the application
-declares `@nuxt/ui`, `tailwindcss`, `vue`, `vue-router`, `zod`, `@vueuse/core`, `reka-ui` and
-`@fontsource-variable/ibm-plex-sans` itself, at the versions of the workspace catalog
-(`ui/pnpm-workspace.yaml`). A missing peer is an install error. The workspace pins exact versions and
-refuses packages newer than seven days.
+Everything the package imports is a **peer dependency**. Because pnpm installs nothing for a `link:`
+package and the bundler resolves imports from the package's real path outside your lockfile, the
+application declares `@nuxt/ui`, `tailwindcss`, `vue`, `vue-router`, `zod`, `@vueuse/core`,
+`reka-ui` and `@fontsource-variable/ibm-plex-sans` itself at the versions of the workspace catalog
+(`ui/pnpm-workspace.yaml`). A missing peer is an install error. The workspace pins exact versions
+and refuses packages newer than seven days.
 
 ## Wire it up
+
+Three files wire the package in. The Vite configuration adds Nuxt UI and the framework's plugin with the
+same options, so the theme and the strict-policy fixes are applied at build time:
 
 ```ts
 // vite.config.ts
@@ -66,15 +107,25 @@ const options = nuxtUiOptions();   // theme, explicit imports, bundled icons, co
 export default defineConfig({ plugins: [vue(), ui(options), flowcatalystUi(options)] });
 ```
 
+The application's entry creates the API runtime (the configured clients and the browser session), installs
+the route guard and registers the plugins. The order of imports matters, as the first comment says:
+
 ```ts
-// main.ts: api-runtime FIRST, it sets Zod to jitless before any schema exists (strict CSP)
+// main.ts: api-runtime FIRST — it sets Zod to jitless before any schema exists (strict CSP)
 import { createApiRuntime, installSessionGuard } from "@flowcatalyst/api-runtime";
+import { flowcatalystUi } from "@flowcatalyst/ui";
+import ui from "@nuxt/ui/vue-plugin";
+import { createApp } from "vue";
+import App from "./App.vue";
 import { client } from "./api/client.gen";
+import { router } from "./router";
 
 const api = createApiRuntime({ clients: [client] });       // same origin, cookie only, 401 -> sign-in
 installSessionGuard(router, api.session, { notPermitted: () => "/not-permitted" });
 createApp(App).use(router).use(ui).use(flowcatalystUi, { api }).mount("#app");
 ```
+
+The application has one CSS entry, which imports Tailwind, Nuxt UI and the framework's theme in this order:
 
 ```css
 /* the one CSS entry */
@@ -91,8 +142,26 @@ The `flowcatalystUi` Vue plugin takes two options: `api` (the runtime, for the s
 `usePermissions`) and `admin` (the application code and operations for the [standard admin
 pages](/framework/web/admin/)).
 
+### What the session guard does
+
+`installSessionGuard` runs before every navigation:
+
+- Every route needs a signed-in session unless its route meta says `public: true` (a signed-out page, a public
+  landing page). Without a session the guard starts sign-in with the route as the place to return to.
+- A route with `meta.permission` also needs that permission. A deliberate navigation without it goes to
+  `notPermitted`; an automatic landing (the first page load, the page after sign-in) goes to `landing` when you
+  give one, so a user is not greeted with a denial. Without `notPermitted` the navigation is cancelled.
+- When the session cannot be read at all (offline, a 5xx), `onUnavailable` is called and the navigation is
+  cancelled.
+
+The permission check in the browser only shows or hides a page. **The server checks every operation**; the
+guard is a convenience, not the protection. `api.onFailure(listener)` hears request failures (`403`, `5xx`,
+offline), which `useRequestFailureToasts` turns into toasts.
+
 ## The strict content policy
 
+The content policy is the `Content-Security-Policy` header that tells the browser what a page may run. The
+strict one means that even if an attacker gets markup into a page, the browser refuses to run script from it.
 The SPA is served under a policy with no `'unsafe-eval'`, no inline styles and no nonce. The Vite plugin
 exists largely to make Nuxt UI comply:
 
@@ -104,7 +173,9 @@ exists largely to make Nuxt UI comply:
   writes `csp-hashes.json` (`{"scriptHashes": [...]}`) beside `index.html`, which the server's SPA
   support reads for its default policy, so no hash is copied into code.
 - Fonts are never inlined as `data:` URIs (IBM Plex Sans is self-hosted).
-- Zod runs in `jitless` mode, which is why `api-runtime` is imported first.
+- Zod runs in `jitless` mode, which is why `api-runtime` is imported first. Otherwise Zod probes for
+  `new Function` the first time an object schema is built; under the strict policy the probe is caught by Zod
+  but still reported by the browser as a policy violation.
 
 The header values come from `strictContentSecurityPolicy()` and `strictSecurityHeaders()` in
 `@flowcatalyst/ui/csp`. The serving side is described under [static assets and the
@@ -134,7 +205,9 @@ Composables: `useListState` (list filters, sorting and paging held in the URL, w
 
 ## Generating the client
 
-An application's `web/` folder generates its client from its committed `openapi.json` (see [typed
+The client is how the Vue code calls the server with types that match it. It is generated from the server's
+own description of its operations, so a server change that breaks a page fails the type check instead of
+failing in production. An application's `web/` folder generates its client from its committed `openapi.json` (see [typed
 operations and the OpenAPI document](/framework/web/typed-operations-and-openapi/)) with the shared
 settings:
 
@@ -143,6 +216,8 @@ settings:
 import { fwOpenApiConfig } from "@flowcatalyst/api-runtime/openapi-ts";
 export default fwOpenApiConfig({ input: "openapi.json", output: "src/api" });
 ```
+
+Two scripts: one regenerates, the other fails when the committed client is out of date:
 
 ```json
 "scripts": {
@@ -194,7 +269,8 @@ Editors should keep the TypeScript 6 language server for Vue projects for now.
 
 ## Lint rules the workspace enforces
 
-No `any`, casts or non-null assertions; exhaustive switches; no floating promises; typed props, emits and
+The lint rules exist to keep the strict policy and the strict types honest, and to keep every application on
+the same few libraries. No `any`, casts or non-null assertions; exhaustive switches; no floating promises; typed props, emits and
 refs; no `v-html`; no static `style` attribute in a template; no PrimeVue, Pinia, axios or ofetch; none of
 the Nuxt UI components that break the strict policy (`Banner`, `Splitter`, the `color-mode` components);
 and `localStorage` or `sessionStorage` only inside `useLocalState`, tests and scripts.
@@ -207,7 +283,29 @@ above). `pnpm gallery:dev` serves the gallery on port 5174 without the policy.
 
 ## Live data with push
 
-`@flowcatalyst/ui/push` (also exported from `@flowcatalyst/ui`, and importing no Nuxt UI) gives a page one push stream through `providePushHub` and `usePushTopics`, and keeps a list or a record current with `useLiveList` and `useLiveRecord`. The reader underneath is `@flowcatalyst/push`. The application's `tsconfig.app.json` references that package's declarations project. See [Push to clients](/framework/web/push/#reading-pushes-in-a-vue-app).
+A list or a record on screen goes stale as soon as someone else changes it. Rather than reload it on a timer,
+let the server tell the page. `@flowcatalyst/ui/push` (also exported from `@flowcatalyst/ui`, and importing no Nuxt UI) gives a page one push stream through `providePushHub` and `usePushTopics`, and keeps a list or a record current with `useLiveList` and `useLiveRecord`. The reader underneath is `@flowcatalyst/push`. The application's `tsconfig.app.json` references that package's declarations project. See [Push to clients](/framework/web/push/#reading-pushes-in-a-vue-app).
+
+## Common mistakes
+
+- **Importing something before `@flowcatalyst/api-runtime` in `main.ts`.** A schema built before Zod is set to
+  `jitless` triggers the `new Function` probe and a policy violation report. Make the runtime the first import.
+- **Forgetting a peer dependency.** pnpm refuses the install. Declare every peer at the workspace catalog's
+  version.
+- **Extending the shared `tsconfig` by a relative path into the checkout.** Extend it by package name
+  (`@flowcatalyst/ui/tsconfig.base.json`).
+- **Not referencing the runtime's generated project.** Its generated client is then compiled under your
+  settings and reports errors.
+- **Casting a validated form value to the generated request type.** Use `exactOutput(...)`.
+- **Importing the generated `Error` type.** It shadows the global `Error`; import `ErrorEnvelope` or
+  `ServiceError` from `@flowcatalyst/api-runtime`.
+- **Not committing the generated client, or skipping `api:drift` in CI.** The page and the server then drift
+  apart silently.
+- **Treating `meta.permission` as security.** It hides a page; the server's check on each operation is what
+  protects the data.
+- **Polling for live data.** Use `useLiveList` and `useLiveRecord` over push, above.
+- **Using a Nuxt UI component the strict policy breaks** (`Banner`, `Splitter`, the `color-mode` components).
+  The lint refuses them; use `FwColorModeButton` for the colour mode.
 
 ## See also
 

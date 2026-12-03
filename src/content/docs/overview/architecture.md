@@ -27,7 +27,6 @@ sources:
   - "go:ingestor/README.md"
   - "go:Dockerfile"
   - "go:ingestor/Dockerfile"
-  - "fw:docs/guide/flowcatalyst-module.md"
 ---
 
 FlowCatalyst is one Go server, `fc-server`, with a set of subsystems that can run together in one

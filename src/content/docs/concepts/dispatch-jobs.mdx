@@ -115,7 +115,7 @@ can never move a job that has already moved on.
 
 ### Delay, expiry and pool status
 
-An event-raised job gets two absolute times when the fan-out creates it, taken from the subscription and counted from the event's creation: `not_before` (`delaySeconds`) and `expiresAt` (`maxAgeSeconds`, **24 hours** unless the subscription sets it). Editing the subscription later does not move jobs already raised. A job created directly can carry its own `expiresAt`.
+An event-raised job gets two absolute times when the fan-out creates it, taken from the subscription and counted from the event's creation: `not_before` (`delaySeconds`) and `expiresAt` (`maxAgeSeconds`, **24 hours** unless the subscription sets it). Editing the subscription later does not move jobs already raised. A job created directly through the batch endpoint can carry its own `scheduledFor` (it is not delivered before that instant) and its own `expiresAt`, which must be after `scheduledFor`. That pair is how an application sets a durable timer: a deadline or a reminder is a job to its own receiver, scheduled for the instant it is due.
 
 - **Not yet due.** The delivery callback answers a job reached before `not_before` with `{"ack": false, "notBefore": ..., "delaySeconds": ...}` and the job stays `QUEUED`; the router redelivers it at exactly that time. One answer holds for at most 5 minutes, so a long delay is a series of holds, the last ending at `not_before`.
 - **Expired.** A job reached at or after `expiresAt` becomes `EXPIRED` ("expired: not delivered by ..."), is acknowledged and is never attempted. This includes jobs held behind a failed `BLOCK_ON_ERROR` job for longer than the limit. A requeue clears `expiresAt`: an operator's requeue is a delivery now.

@@ -2,9 +2,9 @@
 title: "Testing"
 description: "Testing a framework service against real PostgreSQL and Redis: test fixtures, whole-application tests, use cases, HTTP handlers, the fake platform, locks and replacing services."
 sources:
-  - "fw:docs/guide/testing.md"
-  - "fw:docs/guide/go/sessions-and-login.md"
-  - "fw:docs/guide/e2e-kit.md"
+  - "fw:framework-database/src/test/java/io/flowcatalyst/framework/database/PostgresFixture.java"
+  - "fw:framework-core/src/test/java/io/flowcatalyst/framework/core/OverrideTest.java"
+  - "fw:docs/contracts/write-path.md"
   - "fw:go/fwtest"
   - "fw:go/usecase/usecasetest"
   - "fw:go/flowcatalyst/fakeplatform"
@@ -19,8 +19,49 @@ import LangTabs from '../../../../components/LangTabs.astro';
 
 The framework tests itself against **real PostgreSQL 18 and Redis**, and expects you to test your
 application the same way. A mock database proves very little about migrations, transactions, optimistic
-locking and the outbox; a real one proves them. This page covers the helpers each language provides.
-For tests in a browser against the real backend, see [the browser end-to-end kit](/framework/testing/e2e-kit/).
+locking and the outbox; a real one proves them. This page explains why, what to test at which level,
+and the helpers each language provides. For tests in a browser against the real backend, see [the
+browser end-to-end kit](/framework/testing/e2e-kit/).
+
+## Why a real database, not mocks
+
+Most of what can go wrong in a framework service happens in the database, and a mock only answers
+what its author expected. The write path relies on PostgreSQL's own behaviour at every step:
+
+- **Optimistic locking is a row count.** An update is `... WHERE id = ? AND client_id = ? AND version = ?`;
+  zero rows means someone else changed the record, and the use case's conflict policy decides what
+  happens. A mock returns whatever count you wrote into it.
+- **Database errors become results.** A serialization failure or a deadlock (SQLSTATE `40001`,
+  `40P01`) is treated as a conflict, and a unique-constraint violation (`23505`) fails the use case as
+  `CONFLICT` with the code `UNIQUE_VIOLATION`. Only a real database produces these when it should.
+- **The event, the audit row and the change commit together or not at all.** A test that makes a
+  write fail and then counts the rows in `outbox_messages` proves the rollback; a mock cannot.
+- **Migrations, `CHECK` constraints, the client filter in every query and checked SQL** all meet the
+  real schema only on a real server.
+
+Both languages make this cheap. Go starts one embedded PostgreSQL per test binary and gives each test
+its own database cloned from a template, so tests run in parallel and need no Docker. Java starts a
+container per test class. The price is a slower first start, which is far less than the price of a
+test suite that passes while the service loses events.
+
+## What to test at which level
+
+- **Use cases: most of your tests.** Run the real use case against a real database and assert on the
+  result and on the rows it wrote, the outbox included. This is where business rules, permissions,
+  client isolation and conflicts are proved. See [Testing use cases](#testing-use-cases).
+- **HTTP handlers and typed operations.** Test routing, request validation, the mapping of errors to
+  status codes and the permission on each route, in process and without a socket, with a real session
+  cookie when the route needs a signed-in user. Do not re-test the business rules here. See [Testing
+  HTTP handlers](#testing-http-handlers).
+- **Receivers and the platform's part.** Build signed deliveries from the outbox rows your use case
+  wrote and hand them to the receiver, and check what the definition sync sends, against the fake
+  platform. See [The fake platform](#the-fake-platform).
+- **The single-page application.** A few browser tests against the real backend, with the strict
+  Content Security Policy on. See [the browser end-to-end kit](/framework/testing/e2e-kit/).
+- **Locks.** Your own code uses a memory store in tests. Only a lock *driver* needs the contract suite.
+  See [Testing locks](#testing-locks).
+
+## The helpers in each language
 
 <LangTabs>
 <TabItem label="Go">
@@ -77,13 +118,18 @@ started](/framework/getting-started/)):
 </dependency>
 ```
 
+This combination (the test-jar plus `testcontainers-postgresql`) has been resolved and run from a scratch
+application outside the framework's build.
+
 </TabItem>
 </LangTabs>
 
 ## Testing with a real application
 
 Start the real application against a real database, pointing it at your configuration and overriding
-the connection through the environment.
+the connection through the environment. This is the starting point for use-case and HTTP tests: the
+application is wired exactly as in production, and only the environment, the clock and the database
+differ.
 
 <LangTabs>
 <TabItem label="Go">
@@ -226,6 +272,10 @@ assertThat(count("SELECT count(*) FROM outbox_messages WHERE type = 'EVENT'")).i
 
 ## Testing HTTP handlers
 
+An HTTP test checks the edge: that a request reaches the right handler, that a bad body is refused with
+the documented error, that a failed use case becomes the right status, and that a route refuses a caller
+without the permission. Both languages run the full pipeline in process, without opening a port.
+
 <LangTabs>
 <TabItem label="Go">
 
@@ -269,7 +319,7 @@ platform for the login flow. See [Sessions and login](/framework/web/sessions-an
 
 For a real socket on a free port (virtual-thread behaviour, body limits, health endpoints, graceful
 shutdown) start the app with `JettyHttpModule` and `HTTP_PORT=0`, and read the port from
-`app.get(HttpServer.class).port()`.
+`app.get(HttpServer.class).port()`; `framework-http-jetty`'s own tests show the pattern.
 
 </TabItem>
 </LangTabs>
@@ -344,13 +394,18 @@ releases and over expiry) and one-of-many acquisition. `lockstest.OffsetClock` i
 </TabItem>
 <TabItem label="Java">
 
-Extend `LockStoreContract` (supply `newStore()`, `letTimePass(Duration)` and `expireNow(LockKey)`).
+Extend `LockStoreContract` (supply `newStore()`, `letTimePass(Duration)` and `expireNow(LockKey)`); the
+framework's three lock drivers are tested this way.
 `AdjustableClock` is a `MonotonicClock` that follows real time and can be advanced at once.
 
 </TabItem>
 </LangTabs>
 
 ## Replacing a service
+
+Sometimes a test needs a collaborator that is not real: a service that would call the outside world, or
+one that should fail on purpose. Prefer passing the fake to the object under test; replace a service
+in the running application only when the object is built deep inside a module.
 
 <LangTabs>
 <TabItem label="Go">
@@ -402,3 +457,24 @@ the real thing in a container.
 
 </TabItem>
 </LangTabs>
+
+## Common mistakes
+
+- **Reading the developer's secrets in a test.** `local` and `test` both read
+  `config/secrets.local.yaml`, and when the environment map has no `APP_ENV`, it is `local`. Set
+  `APP_ENV` in the map you pass (`fw.WithEnvironment` or `builder.environment`), or point the test at a
+  config directory of its own, so the test behaves the same on every machine.
+- **Forgetting `fwtest.Main` (Go).** `fwtest.NewDatabase` fails the test and tells you to add it to
+  `TestMain`.
+- **Expecting Redis tests to skip.** Without `redis-server`, `valkey-server` or `FW_TEST_REDIS_URL`, a
+  Go test that asks for Redis fails, on purpose: Redis tests need real Lua semantics. Java tests need
+  Docker for the same reason.
+- **Pointing tests at the platform's development database.** A `FW_TEST_DATABASE_URL` on port 15432 is
+  refused, and no helper binds port 8080.
+- **Reading the clock in your code.** A test can only fix time if the code takes it from the injected
+  clock (`fw.WithClock` and `fwtest.NewClock` in Go, `instantSource(...)` in Java). Code that reads the
+  system clock produces event times and audit rows a test cannot predict.
+- **Overriding a service outside test mode (Java).** `override` is refused unless `APP_ENV` is `test`,
+  and overriding an implementation class instead of the type modules look up fails start-up.
+- **Mocking the repository to test a use case.** It hides the version check, the client filter and the
+  rollback, which are what the test is for. Use the real repository on a test database.

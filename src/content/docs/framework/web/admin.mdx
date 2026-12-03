@@ -2,18 +2,25 @@
 title: "The application admin"
 description: "The small administration area every application gets inside its own SPA: the section registry, the permission gate, navigation and about operations, and the standard data sections for event types, roles, users, activity and configuration."
 sources:
-  - "fw:docs/guide/admin.md"
-  - "fw:docs/guide/go/admin.md"
   - "fw:docs/contracts/admin.md"
   - "fw:go/admin"
   - "fw:go/flowcatalyst/platformadmin"
   - "fw:go/flowcatalyst/admindefs.go"
+  - "fw:go/flowcatalyst/platform.go"
+  - "fw:framework-admin/src/main/java/io/flowcatalyst/framework/admin"
   - "fw:ui/packages/ui/src/admin/standard-pages.ts"
   - "fw:ui/packages/ui/src/index.ts"
 ---
 
 import { TabItem } from '@astrojs/starlight/components';
 import LangTabs from '../../../../components/LangTabs.astro';
+
+Sooner or later every application needs a place where its administrators can answer ordinary questions:
+who has access, which roles exist, which event types the application publishes, whether a delivery to a
+subscriber failed, whether the configuration is what they expect. The platform console has the answers, but
+it is for platform operators and shows every application. Building the pages yourself in each application
+means writing the same permission checks, the same paging over platform calls and the same care with secrets
+and invitation links, every time.
 
 Every application gets the same small administration area, inside its own SPA and behind its own sign-in. It has a
 registry of **sections**, a permission gate in front of every operation, two operations that need no platform data
@@ -22,11 +29,59 @@ server says and what the session may open. The standard data sections plug in th
 **roles**, **configuration**, **users and invitations** and **activity** (the application's events and dispatch
 jobs). The normative text is the [admin specification](/framework/specs/admin/).
 
+This page explains what belongs in the admin area and what does not, how its permission gate works, how to
+wire it and add your own sections in Go and Java, what the standard sections show and refuse to show, and the
+mistakes to avoid.
+
 ## What it is, and what it is not
 
 The **platform console** administers the platform: every client, application, role and subscription. The
 **application admin** administers one application's own slice, from inside that application, with the
 application's own words and permissions.
+
+Use the admin area for pages your application's administrators and support staff need: the standard
+sections, and sections of your own such as an overview of the application's records. Some needs belong
+elsewhere:
+
+| You want to | Use instead | Why |
+|---|---|---|
+| Manage clients, subscriptions, other applications | The platform console | The admin area only ever shows the application's own records |
+| Create or change event types and roles | Declare them in code and run the [definition sync](/framework/flowcatalyst/module/#declaring-definitions) | The event types and roles sections are read-only by design |
+| Change a setting's value | Configuration and the environment; for values the platform holds, the [platform config](/framework/flowcatalyst/platform-config/) section | The config section shows settings and their sources; it never edits them |
+| Give end users features of the application | Your own routes and pages | Every admin operation needs an admin permission and lives under `/api/admin/` |
+| Show data that spans every client, such as database partitions | An [operators-only section](#operators-only-sections) | A client's administrator must never see another client's rows |
+
+## How a request is checked
+
+Every admin request passes the same gate before your handler or the platform is involved:
+
+```mermaid
+flowchart LR
+  R[Request] --> A{Signed in?}
+  A -- no --> U[401]
+  A -- yes --> P{Holds the operation's permission?}
+  P -- no --> F[403 FORBIDDEN]
+  P -- yes --> O{Operators-only operation?}
+  O -- "yes, tier not ANCHOR" --> F2[403 FORBIDDEN]
+  O -- "no, or tier ANCHOR" --> H[Handler]
+  H --> S[Platform call as the application's service account]
+  S --> C[Answer confined to the application's own records]
+```
+
+The diagram shows the order: authentication, the operation's permission, the operator check for an
+operators-only operation, and only then the handler. A platform-backed section calls the platform as the
+application's own **service account** (the application's platform credential, not the signed-in person's),
+so a person who is refused never causes a platform call, and the framework then drops anything in the
+answer that is not the application's own.
+
+Two consequences are worth knowing before you grant access:
+
+- **The pages are application-wide.** They are not narrowed to the signed-in person's client: the service
+  account reaches every client the application is enabled for, and the permission is the gate. Someone with
+  `{app}:admin:users:view` sees the users of every client.
+- **Platform records name the service account.** An invitation sent from the admin area is recorded by the
+  platform against the application's service account, not against the person who clicked, and the framework
+  does not audit admin writes itself.
 
 <LangTabs>
 <TabItem label="Go">
@@ -49,11 +104,12 @@ The Go framework has no platform-config admin section yet; the Java one does.
 | `AdminConfigModule`: the config section (reads the application's own `Config`) | `framework-admin` |
 | `PlatformAdminModule`: the event types and roles sections (read the platform) | `framework-flowcatalyst` |
 | `PlatformUsersAdminModule`: users, invitations, invite / resend / revoke | `framework-flowcatalyst` |
-| `PlatformConfigAdminModule`: the application's [platform config and secrets](/framework/flowcatalyst/platform-config/), with a separate `reveal` permission and an `all-clients` permission | `framework-flowcatalyst` |
+| `PlatformConfigAdminModule`: the application's [platform config and secrets](/framework/flowcatalyst/platform-config/), with a separate `reveal` permission and an `all-clients` permission to name any client (without it, a user's own client only) | `framework-flowcatalyst` |
 | `PlatformActivityAdminModule`: events and dispatch jobs with attempts | `framework-flowcatalyst` |
 
 `framework-admin` depends on `framework-core` and `framework-http` only: no database, no write path and no auth
-module (the gate reads `Context.permissions`, which any context resolver fills).
+module (the gate reads `Context.permissions`, which any context resolver fills). `framework-flowcatalyst` depends
+on it for the sections that read the platform.
 
 </TabItem>
 </LangTabs>
@@ -63,6 +119,10 @@ The shared UI pages call either server unchanged, because the wire is the specif
 (`standardAdminPages`, `replaceAdminPage`, `AdminDataApi`, `adminPermissions`).
 
 ## Wiring it
+
+You list the skeleton first, then the standard sections you want and your own. The order you register
+them in is the order of the navigation. The platform-backed sections need the FlowCatalyst module, because
+they call the platform with its credentials.
 
 <LangTabs>
 <TabItem label="Go">
@@ -126,23 +186,28 @@ code you pass. Map a platform role to the admin permissions in the auth module's
 
 ## Permissions
 
-Names are `{application}:admin:{section}:{action}`: four segments, which is what the platform's definition sync
+Each section has its own permissions, so you can give an auditor read access to activity without letting
+them invite users. Names are `{application}:admin:{section}:{action}`: four segments, which is what the platform's definition sync
 accepts. The platform's wildcard rule applies (same number of segments, `*` in a held segment matches), so
-`orders-demo:admin:*:*` is the administrator.
+`orders-demo:admin:*:*` is the administrator. The orders demo also has an auditor role, `orders-demo:auditor`, that
+holds only the console, users and activity view permissions.
 
 The server decides in three layers:
 
 1. **The operation.** Every operation checks its permission before it parses anything. A caller without it gets `403`
    and the standard error envelope with code `FORBIDDEN` (the message says `this needs the permission {permission}`); an
    unauthenticated one gets `401` first.
-2. **The navigation.** `GET /api/admin/navigation` lists only the sections the caller may use, and needs
-   `{app}:admin:console:view` itself.
+2. **The navigation.** `GET /api/admin/navigation` lists only the sections the caller may use (Go computes them with
+   `admin.VisibleTo(sections, cx)`, using the platform's wildcard rule), and needs
+   `{app}:admin:console:view` itself. A caller without it gets `403`, not an empty list, so the shell can
+   tell "not an administrator" from "an administrator with nothing to see yet".
 3. **The UI.** The shell hides what the session cannot open and the router refuses the route. This is courtesy;
    layers 1 and 2 decide.
 
 ## Adding a section
 
-A section is a value. Its operations are ordinary [typed operations](/framework/web/typed-operations-and-openapi/)
+Add a section for anything your administrators need that the standard sections do not show, such as counts
+of the application's own records. A section is a value. Its operations are ordinary [typed operations](/framework/web/typed-operations-and-openapi/)
 that must carry a permission and live under `/api/admin/`.
 
 <LangTabs>
@@ -160,8 +225,9 @@ var ordersSection = admin.NewSection("orders", "Orders overview", "/admin/orders
 	WithIcon("i-lucide-chart-no-axes-column").Serving(overviewOp)
 ```
 
-A section that breaks a rule does not panic while package variables initialise: `Section.Problems` lists it, and
-`Declared.Build` (a `*fw.StartupError` naming every problem) and the `openapi` command report it.
+`Declared.Section` also declares the section's operations in the OpenAPI document; the handler is bound as for any
+operation. A section that breaks a rule does not panic while package variables initialise: `Section.Problems` lists
+it, and `Declared.Build` (a `*fw.StartupError` naming every problem) and the `openapi` command report it.
 `admin.Permissions(sections)` lists every permission the registry needs.
 
 </TabItem>
@@ -190,8 +256,8 @@ them.
 </LangTabs>
 
 Start-up fails, and so does the `openapi` command, when an operation of a section has no permission or sits outside
-`/api/admin/`, a permission does not have four segments or belongs to another application, or two sections share an
-id or a path.
+`/api/admin/`, a permission does not have four segments or does not start with the application code, a section's path
+is not `/admin` or under it, or two sections share an id or a path.
 
 ## Operators-only sections
 
@@ -272,8 +338,9 @@ With the option the navigation operation and the about operation need a platform
 `Section.OperatorsOnly()`, and a section package can ask `adm.OperatorsOnly()`; Java `AdminSection.operatorsOnly()`, and a
 section module can ask `AdminModule.operatorsOnly()`), or start-up fails naming the section. The configuration section
 (Go `config`, Java `AdminConfigModule`) and the platform sections (`platformadmin`, `PlatformAdminModule` and the others)
-are not operators-only, so they cannot be part of such an area. `console:view` is then an operators-only permission, so a
-client-managed role that holds it fails start-up. Without the option nothing changes.
+are not operators-only, so they cannot be part of such an area. The partitions section is operators-only and works in
+such an area. `console:view` is then an operators-only permission, so a client-managed role that holds it fails
+start-up. Without the option nothing changes.
 
 ## Permissions and roles on the platform
 
@@ -324,17 +391,40 @@ is allowed to read decides what the pages can show.
 | Section | Platform read | The framework adds |
 |---|---|---|
 | Event types | `GET /api/event-types` (`event-type:view`), `GET /api/event-types/{id}` | Own application only. Filters `status`, `subdomain`, `aggregate`, `q`. Sorted by code. Cursor paging |
-| Roles | `GET /api/roles` (`role:view`), `GET /api/roles/{name}` | Own application only. Filter `source`, `q`. Sorted by name. Cursor paging |
+| Roles | `GET /api/roles` (`role:view`), `GET /api/roles/{name}` | Own application only (the platform answers with every role). Filter `source`, `q`. Sorted by name. Cursor paging |
 
 Operations: `GET /api/admin/event-types[/{id}]` and `GET /api/admin/roles[/{name}]`. Both are read-only.
 
 Paging is by keyset cursor: `nextCursor` is the key of the last item; pass it as `after`; `limit` is 1 to 200 (default
-50). A platform refusal, outage or error is `502 PLATFORM_ERROR` with a message that names no host and no token (the
+50). In Go, `admin.PageOf(sorted, key, after, hasAfter, limit)` cuts one such page out of a list sorted by a unique key,
+for sections of your own too. A platform refusal, outage or error is `502 PLATFORM_ERROR` with a message that names no host and no token (the
 cause is logged). A 403 from the platform tells the admin the service account lacks the platform's view permission, so
 the page shows a missing grant instead of an empty list. A platform that explains a refusal (`EMAIL_EXISTS`,
 `ROLE_APP_FORBIDDEN`, ...) is passed on in its own words. A disabled FlowCatalyst module answers `503
 PLATFORM_NOT_CONFIGURED`. **The framework confines every answer to the application's own records**, whatever the
 platform sends; another application's record is `404`.
+
+The calls behind these sections go over plain HTTP with the service account's token, with one retry after a `401`
+with a fresh token, because the platform SDK the module uses has no methods for the application-user and scoped-read
+routes yet. That HTTP layer logs nothing, because an answer can carry an invitation link.
+
+<LangTabs>
+<TabItem label="Go">
+
+`flowcatalyst.PlatformClient` has the methods behind the sections: `EventTypes`, `EventType`, `Roles`, `Role`,
+`Users`, `User`, `Invite`, `Invitations`, `ResendInvitation`, `RevokeInvitation`, `Events`, `Event`, `DispatchJobs`,
+`DispatchJob`, `DispatchJobAttempts` and `DispatchJobsOfEvent`. A failure is a `*flowcatalyst.PlatformError` with
+`Kind()` (`KindForbidden` for a 403 refusing the service account, `KindNotFound`, `KindRejected` for a refusal with a
+code meant for the person, such as `ROLE_APP_FORBIDDEN`, or `KindOther` for anything else), `Status()`, `Code()` and
+`ServerMessage()` (cleaned, at most 300 characters). Use `Kind()` when your own section answers differently by cause.
+
+</TabItem>
+<TabItem label="Java">
+
+The interim HTTP layer is `PlatformHttp` in `framework-flowcatalyst`.
+
+</TabItem>
+</LangTabs>
 
 ### Users and invitations
 
@@ -359,6 +449,12 @@ mint a new token** to carry them after they are granted.
   Anything else is `502 PLATFORM_ERROR` with no platform text.
 - Revoking an invitation deactivates the user on the platform; a console action reactivates.
 
+The standard pages for this section are `AdminUsersPage` (search, and a "Show" filter: everyone, invitation pending,
+invitation expired, inactive; the Invite user form in `FwFormDialog`, with `FwPickList` for the roles and a switch
+for "show me the link", showing the platform's reasons in its error region), `AdminUserDrawer` (fields, roles, the
+invitation's state, and Resend by email, Get a new link and Revoke, each asking first with `useConfirm`) and
+`InviteLinkDialog`.
+
 ### Activity: events and dispatch jobs
 
 Section `activity` (`/admin/activity`), one permission `{app}:admin:activity:view`: `GET /api/admin/events[/{id}]` and
@@ -369,20 +465,22 @@ code's first segment must be the application). A job's attempts are asked for on
 The event drawer lists the event's payload (cut at 20 000 characters) and its jobs. The job drawer lists the attempts with
 the subscriber's answer (cut at 4 000 characters). **A job belongs to the application because its code is the
 application's event type; its target may be another application's subscriber**, so the drawer shows the target under
-"Delivery target". The target URL is shown without user info and query. Payloads and answers are visible to holders of
+"Delivery target" and says so. The target URL is shown without user info and query. Payloads and answers are visible to holders of
 `activity:view`.
 
 ### Configuration and secret status
 
-`GET /api/admin/config` (and `/{key}`) lists the settings your modules declare: the module, the type in words, whether
-it is a secret or required, whether it is set, defaulted or unset, and where each value came from (`environment
+`GET /api/admin/config` (`listAdminConfig`) and `GET /api/admin/config/{key}` (`getAdminConfigSetting`), behind
+`{app}:admin:config:view`, list the settings your modules declare, in declaration order: the module, the type in words, whether
+it is a secret or required, whether it is set, defaulted or unset (`SET`, `DEFAULT` or `UNSET`), and where each value came from (`environment
 variable NAME`, a file, `default` or `not set`), plus the application's health.
 
-**A secret is shown as set or not set, never its value.** The same holds for a setting whose key names a credential
+**A secret is shown as set or not set, never its value**: it has no `value`, and `withheld` is true when it is set. The same holds for a setting whose key names a credential
 (`secret`, `password`, `token`, `api-key`, ...) even if declared as plain text, and URLs lose their user info, query and
-fragment. Durations are ISO-8601. Withhold every value with `AdminConfigModule.of(app).withoutValues()` (Java) or
+fragment. Durations are ISO-8601 (`PT30S`). Withhold every value with `AdminConfigModule.of(app).withoutValues()` (Java) or
 `admin.WithoutValues()` (Go). Not shown: the database and Redis instance sections (they carry passwords and are not
-declared settings), per-client secrets, and range-check results.
+declared settings), per-client secrets, and range-check results (a value out of range fails start-up, so everything
+shown has passed). Go reads the statuses from `fw.Boot.SettingStatuses()`.
 
 ## The two skeleton operations
 
@@ -391,7 +489,8 @@ declared settings), per-client secrets, and range-check results.
 | `GET /api/admin/navigation` | `getAdminNavigation` | `{sections: [{id, title, path, permission, icon?, description?}]}`, only those the caller may use |
 | `GET /api/admin/about` | `getAdminAbout` | `{application, framework?, environment, startedAt, ready, checks: [{name, status, critical}]}` |
 
-The about answer leaves failure messages out on purpose, because they can carry connection strings. `status` is `UP`,
+`environment` is `APP_ENV`, and `ready` is readiness. The about answer leaves failure messages out on purpose,
+because they can carry connection strings. `status` is `UP`,
 `DOWN` or `TIMED_OUT`. The framework version is omitted in Go (the field is optional). Both operations are in the
 committed OpenAPI document, so the SPA's client has them.
 
@@ -417,9 +516,11 @@ export const adminPages: readonly AdminPage[] = [
 - `adminNavigation(pages, sections, can)` shows a page only when the server listed its section and the session holds
   the permission. A listed section without a page is not shown (a development warning names it). A failed or missing
   navigation shows nothing.
-- `FwAdminShell` is `FwAppShell` with that navigation, a Back link, breadcrumbs (Admin, section, record) and an
-  inline "could not be loaded" error with Try again.
-- `FwAdminAbout` is the presentational about page.
+- `FwAdminShell` is `FwAppShell` with that navigation, a Back link, breadcrumbs (Admin, section, record; the current
+  page is text with `aria-current`) and an inline "could not be loaded" error with Try again. The standalone pages
+  (signed out, sign-in failed, unavailable) stay outside any shell.
+- `FwAdminAbout` is the presentational about page; the standard `about` page loads `getAdminAbout` and passes the
+  answer in.
 
 ### The standard data pages
 
@@ -429,7 +530,11 @@ page needs the four platform-config admin operations in the application's API an
 all-clients permissions; see [platform config](/framework/flowcatalyst/platform-config/)). Pass `ids` for a subset when
 your server mounts only some sections (for example `["about", "config"]`).
 
-They are `FwListPage` with `FwRecordDrawer` as child routes over the application's generated operations. The plugin
+They are `FwListPage` with `FwRecordDrawer` as child routes over the application's generated operations:
+`AdminEventTypesPage` and its drawer (fields, and the specification versions with the schema in `FwCodeBlock`),
+`AdminRolesPage` and its drawer (the permissions), `AdminConfigPage` (summary, health, filters), the users pages above,
+and `AdminActivityPage` with `AdminEventDrawer` and `AdminJobDrawer` (an Events / Dispatch jobs switch and two drawer
+routes). The plugin
 option `admin` carries the application code and the generated client's operations, checked by TypeScript where you pass
 them: each generated function must take and answer what the page expects, so a server change that breaks a page fails
 your `typecheck`. Every call is optional (`AdminDataApi`); a page whose operation you did not pass shows an alert
@@ -443,8 +548,35 @@ place, and the navigation, routes and breadcrumbs follow:
 export const adminPages = replaceAdminPage(standardAdminPages("orders-demo"), myUsersPage); // id: "users"
 ```
 
-Icons the pages use are in the package's own list, so an application lists only the icons of its own sections. Generate
+Icons the pages use are in the package's own list, so an application lists only the icons of its own sections (the package's list is `fcIcons`). Generate
 the client from the committed OpenAPI document; see [the UI package](/framework/ui/ui-package/).
+
+## Common mistakes
+
+- **Not mapping a role to the admin permissions.** The platform's role names mean nothing to the framework
+  until the auth module's permission mapping turns them into permissions. Without it, the navigation is `403`
+  for everyone. Map your admin role to `{app}:admin:*:*` (or to narrower permissions).
+- **Forgetting the service account's new token.** After the platform grants the `application-service` role
+  the user and invitation permissions, the users section keeps failing until every application service
+  account mints a new token. The page then shows a missing grant (`502 PLATFORM_ERROR`), not an error in your
+  code.
+- **Giving an operators-only permission to a client-managed role**, directly or through a wildcard such as
+  `{app}:admin:*:*`. Start-up and the definition sync refuse it, naming the role and the permission. Keep
+  operators-only permissions on roles that only platform operators hold.
+- **Relying on the UI to hide a section.** The shell hides what the session cannot open, but that is a
+  courtesy. Every operation of your own section must carry its permission (start-up fails otherwise), and the
+  server is the only authority.
+- **Putting an admin operation outside `/api/admin/`**, or giving it a three-segment permission or another
+  application's permission. Start-up and the `openapi` command fail, naming the problem.
+- **Listing `AdminModule` after the modules that add sections (Java).** Navigation order is registration order,
+  so `about` is first only when the skeleton is listed first.
+- **Logging what the users section returns.** An invitation link is a credential; code you add around these
+  operations must never log an invite result or a platform response.
+- **Renaming the suggested role on a live system.** The platform gets a new role; everyone who held the old one
+  must be given the new one.
+- **Adding the config or platform sections to an operators-only area.** They are not operators-only, so
+  start-up fails naming the section. An application that wants them cannot declare its whole area
+  operators-only.
 
 ## Testing
 
@@ -452,24 +584,43 @@ the client from the committed OpenAPI document; see [the UI package](/framework/
 <TabItem label="Go">
 
 `flowcatalyst/fakeplatform` is the in-process stand-in for the platform (token endpoint, canned and routed answers, every
-request recorded). The shared conformance vectors `conformance/admin/navigation.json`, `config.json`,
-`platform-reads.json`, `users.json` and `activity.json` are what both implementations are compared against.
+request recorded). Both implementations run the same shared test cases, which give requests and the answers they must
+get: `conformance/admin/navigation.json`, `config.json` (including that no secret text appears in an answer),
+`platform-reads.json`, `users.json`, `activity.json` and `operators-only-area.json`.
+
+The Go orders demo shows the three shapes of the area: `ordersweb.Declare(app, ext)` with a nil extension has no admin
+area, with `ordersweb.NoPlatform` it has `about`, `config` and the demo's own `orders` section, and with the
+`flowcatalyst` module's extension the whole area (about, event types, roles, users, activity, config, orders, in that
+order). Its `openapi` output equals `conformance/openapi/orders-demo-admin.json`, and its end-to-end launcher starts a
+stateful fake platform (users and invitations that change as the pages act, and another application's records that
+must never show) with the controls `platform-reads` and `reset`; `make -C go e2e-orders` runs the shared browser suite
+against it.
 
 </TabItem>
 <TabItem label="Java">
 
-`framework-admin`'s tests start an application with the module and a test resolver. An application can use the real
-sessions, roles and mapping with two principals (`AuthTesting.user("prn_admin", "orders-demo:admin")` and a clerk) and a
-fake platform from the flowcatalyst module's test-jar.
+`framework-admin`'s tests start an application with the module and a test resolver (`AdminFixture`). An application can
+use the real sessions, roles and mapping with two principals (`AuthTesting.user("prn_admin", "orders-demo:admin")` and a
+clerk) and a fake platform built on `FakePlatform` from the flowcatalyst module's test-jar; the orders demo's
+`OrdersAdminTest` does, and its `DemoDirectory` is a stateful fake of the user and invitation routes, events and jobs
+(`/control/reset` puts it back; `/control/platform-reads?value=403` makes every read refuse). The dry run of the
+definition sync is shown by `OrdersAdminTest.theAdminRoleAndItsPermissionsAreInTheDefinitionSync`.
+`PlatformAdminTest`, `PlatformUsersAdminTest`, `PlatformActivityAdminTest` and `AdminDefinitionsTest` cover the
+platform sections and the sync; `AdminOperatorsOnlyTest` and `AdminOperatorsOnlyAreaConformanceTest` the operators-only
+rules. The shared test cases are the same files as in Go.
 
 </TabItem>
 </LangTabs>
 
-The SPA side has unit tests for the pure functions and a gallery page for the admin shell under the strict policy and
-axe.
+The SPA side has unit tests for the pure functions and the pages (`ui/packages/ui/test/admin-pages.test.ts`: the list,
+permissions, replacement, the missing-call error, one page on a fake client), a gallery page for the admin shell under
+the strict policy and axe, and browser tests against the real demo servers (`ui/apps/orders/e2e/admin*.spec.ts` for
+all the pages, `ui/apps/tickets/e2e/admin.spec.ts` for about and config).
 
 ## Not built yet
 
-Writes from the event types, roles and config pages (read-only by design), a way to hide event payloads, and the
-database and Redis instance settings on the config page. The platform's application-user and scoped-read routes are
-called over plain HTTP until the platform SDKs expose them. Not verified against a real platform, Firefox or WebKit.
+Writes from the event types, roles and config pages (read-only by design), `inviteRedirectUri` on an invitation, a
+way to hide event payloads, and the database and Redis instance settings on the config page. The platform's
+application-user and scoped-read routes are called over plain HTTP until the platform SDKs expose them. Not verified
+against a real platform (the routes were taken from the platform's source and its wire contract, not called), Firefox
+or WebKit.

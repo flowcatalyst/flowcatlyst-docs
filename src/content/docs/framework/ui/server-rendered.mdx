@@ -1,33 +1,80 @@
 ---
 title: "Server-rendered pages"
-description: "Optional server-rendered UI with the kit, Datastar and templ (Go) or JTE (Java): one template as a full page or a patch, native form posts, flash messages, the page policy and the framework wiring."
+description: "The framework's default UI: the kit, Datastar and templ (Go) or JTE (Java). One template as a full page or a patch, native form posts, flash messages, failure answers, the page policy, live updates from push and the framework wiring."
 sources:
-  - "fw:docs/guide/go/ui-templ.md"
-  - "fw:docs/guide/ui-jte.md"
   - "fw:docs/contracts/server-rendered-ui.md"
+  - "fw:ui-kit/components/_conventions.md"
+  - "fw:ui-kit/components/form-dialog.md"
   - "fw:go/ui/views/views.go"
+  - "fw:go/ui/views/patches.go"
+  - "fw:go/ui/kit/kit.go"
+  - "fw:go/ui/kit/markdown.templ"
+  - "fw:go/ui/kit/picklist.templ"
+  - "fw:go/ui/ds/ds.go"
+  - "fw:go/ui/assets/assets.go"
+  - "fw:go/ui/compress"
+  - "fw:go/ui/look"
+  - "fw:go/ui/fwui/examples/orders-demo-templ"
   - "fw:go/ui/views/flash.go"
   - "fw:go/ui/fwui/module.go"
   - "fw:go/ui/fwui/failure.go"
+  - "fw:go/ui/fwui/live.go"
+  - "fw:go/ui/fwui/live_test.go"
+  - "fw:go/push/watch.go"
   - "fw:go/httpfw/routes.go"
+  - "fw:go/httpfw/request.go"
   - "fw:framework-ui/src/main/java/io/flowcatalyst/framework/ui/Views.java"
   - "fw:framework-ui/src/main/java/io/flowcatalyst/framework/ui/UiModule.java"
+  - "fw:framework-ui/src/main/java/io/flowcatalyst/framework/ui/UiAssets.java"
+  - "fw:framework-ui/src/main/java/io/flowcatalyst/framework/ui/kit/Kit.java"
+  - "fw:framework-ui/src/main/java/io/flowcatalyst/framework/ui/kit/Markup.java"
+  - "fw:framework-ui/src/main/java/io/flowcatalyst/framework/ui/kit/Props.java"
+  - "fw:framework-http/src/main/java/io/flowcatalyst/framework/http/RouteOptions.java"
+  - "fw:examples/orders-demo-jte"
+  - "fw:framework-ui/src/main/java/io/flowcatalyst/framework/ui/PushLive.java"
+  - "fw:framework-ui/src/test/java/io/flowcatalyst/framework/ui/PushLiveTest.java"
+  - "fw:framework-push/src/main/java/io/flowcatalyst/framework/push/Pushes.java"
 ---
 
 import { TabItem } from '@astrojs/starlight/components';
 import LangTabs from '../../../../components/LangTabs.astro';
 
-Server-rendered pages are the **optional** alternative to the [Nuxt UI package](/framework/ui/ui-package/).
-Use them for an application that is mostly forms, lists and detail pages and that does not want a
-JavaScript build. Nothing else in the framework depends on them. The normative text is the
-[server-rendered UI specification](/framework/specs/server-rendered-ui/).
+A typical business screen is a list, a filter, a detail drawer and a form or two. Building it as a
+single-page application means a second program in another language, a Node build, a generated API
+client and a client-side copy of state the server already has. Server-rendered pages keep all of that
+on the server: a handler loads the data, renders HTML from the kit's components and sends it. The page
+works as plain HTML without any script, and [Datastar](https://data-star.dev) 1.0.5, a small script the
+module serves, adds the drawer, the dialogs and in-place updates by asking the server for a fresh piece of
+HTML and morphing it into the page.
 
-Pages are plain HTML that works without JavaScript: links, GET and POST forms, post/redirect/get.
-[Datastar](https://data-star.dev) 1.0.5 adds the drawer, dialogs and live patches. The same kit markup is
-rendered in both languages, so the Go and Java implementations (see [Packages](#packages)) pass
-the same fixtures.
+Server-rendered pages are the framework's **default UI**; the [Nuxt UI package](/framework/ui/ui-package/)
+is the second option (see the [UI overview](/framework/ui/overview/) for how to choose). They are still
+a module the application chooses: nothing else in the framework depends on them. The same kit markup is
+rendered in both languages, so the Go and Java implementations (see [Packages](#packages)) pass the same
+fixtures. The normative text is the [server-rendered UI specification](/framework/specs/server-rendered-ui/).
+
+This page covers the packages, the components and what they refuse, how a page and a patch are answered
+(including failures), native form posts and flash messages, the page policy, live updates from push, the
+Go wiring and testing.
+
+## When to use server-rendered pages, and when not
+
+Use them for screens that are mostly forms, lists and detail pages, where every step can be a round trip
+to the server: an operator console, a back-office application, an admin area of your own. They need no
+JavaScript build, and the same handler code serves a link, a form post and a live update.
+
+| You want to | Use instead | Why |
+|---|---|---|
+| Show rich text or markup that users write | The [Nuxt UI package](/framework/ui/ui-package/) | This page policy allows `'unsafe-eval'`, because Datastar compiles its expressions. Plain user text and Markdown are fine here: text is escaped and the kit sanitises Markdown |
+| Use the seven standard admin pages | The [Nuxt UI package](/framework/ui/ui-package/) and [admin](/framework/web/admin/) | They exist only as Vue pages |
+| Draw charts, a calendar or a rich data grid | The Nuxt UI package, or a browser control inside a kit field | The kit has no such components (see [not in the kit](/framework/ui/components/#not-in-the-server-rendered-kit)) |
+| Offer a JSON API to other programs | [Typed operations](/framework/web/typed-operations-and-openapi/) | Page routes answer HTML and patches; they are not an API |
+| Keep a screen current by reloading it every few seconds | [Live updates from push](#live-updates-from-push) | One open stream, re-rendered only when the data changes |
 
 ## Packages
+
+The Go module and the Java module have the same parts under different names. Pick the tab for your
+language; you add the module, and in Java the template compiler, once per application.
 
 <LangTabs>
 <TabItem label="Go">
@@ -46,18 +93,31 @@ and `go/ui`.
 | `views` | Pages and answers: one template as a full document or a patch, `Patches`, the page policy, the flash cookie, the theme cookies |
 | `i18n` | Catalogs and locale resolution ([languages](/framework/ui/i18n/)) |
 | `compress` | Opt-in Brotli and gzip for pages, Datastar streams and static files |
+| `htmlnorm` | The HTML normaliser the fixture comparison uses |
 | `fwui` | The framework wiring: `Declare` and `Build`, the static routes, the shell user from the session, the use-case error mapper |
 
+Both modules need Go 1.27. Every package except `kit` is plain `net/http` and imports neither the framework's
+lifecycle nor its router. The import paths are `.../go/ui/kit`, `.../go/ui/views`, `.../go/ui/fwui` and so on.
+
 The module is released by tag (`go/ui/vX.Y.Z`; fetch with `go get
-github.com/flowcatalyst/framework/go/ui@vX.Y.Z`). The templ files are compiled by `templ` (v0.3.1118, a `tool` of
+github.com/flowcatalyst/framework/go/ui@vX.Y.Z`). Only `go/ui` is tagged; `fwui` is not released on its own. The templ files are compiled by `templ` (v0.3.1118, a `tool` of
 the module) and the generated `*_templ.go` files are committed. An application that takes this module takes its templ
 version too, and must regenerate its own `*_templ.go` files with it: see [What templ does to attribute
 values](#what-templ-does-to-attribute-values-go).
 
+To work on the kit and your application together before a release, add an **uncommitted** `go.work` in your
+application's repository that points at a checkout of the framework. Your build then uses the working copy,
+and CI, which has no `go.work`, keeps using the tag:
+
+```sh
+go work init . ../flowcatalyst-framework/go/ui   # in the application's repository; keep go.work git-ignored
+```
+
 </TabItem>
 <TabItem label="Java">
 
-One dependency; the BOM pins the versions:
+One dependency; the BOM pins the versions (`jte-runtime` 3.2.5; the build plugin below is the application's
+own):
 
 ```xml
 <dependency>
@@ -88,7 +148,9 @@ so nothing is compiled at run time and no template source is on the production c
 </plugin>
 ```
 
-`UiModule` serves the module's files at `/fw-ui/` and the icon sprite at `/icons/lucide-sprite.svg`:
+`UiModule` serves the module's files at `/fw-ui/` (`kit.css`, `datastar.js`, the islands) and the icon sprite at
+`/icons/lucide-sprite.svg`, the path the specs and fixtures use. `UiAssets.url("kit.css")` gives a file's
+hashed URL. Load the assets once and give the same instance to `UiModule` and to your own UI module:
 
 ```java
 UiAssets assets = UiAssets.load();
@@ -107,15 +169,20 @@ notices.
 ## Components
 
 The kit has one component per spec in the [UI kit](/framework/ui/ui-kit/) (buttons, inputs, tables,
-dialogs, drawers, pickers, the app shell, Markdown, the code editor and diagram islands, and more). Every
-fixture of the kit renders identically in Go and Java after normalisation.
+dialogs, drawers, pickers, the app shell, Markdown, the code editor and diagram islands, and more); the
+[component catalogue](/framework/ui/components/) lists them all. Every fixture of the kit renders
+identically in Go and Java after normalisation (attribute order and whitespace do not count).
+
+You call a component from your own templates with its props. The tabs show the same table row in each
+language.
 
 <LangTabs>
 <TabItem label="Go">
 
 A component is a templ function taking its props: `kit.Button(kit.ButtonProps{...})`. A field is the
-spec's prop name with a capital first letter, and its `json` tag is the prop name. The default slot is
-the templ children; a named slot is a `templ.Component` field.
+spec's prop name with a capital first letter, and its `json` tag is the prop name, so the shared fixtures
+decode straight into it. The default slot is the templ children; a named slot is a `templ.Component` field.
+The class strings are the spec's; a `Class` prop is appended after them.
 
 ```templ
 @kit.TR(kit.TRProps{ID: "row-" + o.ID}) {
@@ -142,31 +209,113 @@ ${Kit.tableCell(new Props.TD(0, null, null), @`<a href="/orders/${o.id()}" data-
 </TabItem>
 </LangTabs>
 
+In both samples the order's id travels in a plain `data-id` attribute and the click handler is a constant
+expression. That is the pattern the next section enforces.
+
 ### What the kit refuses
 
-The kit enforces specification section 3 where it renders. A refusal throws (Java) or panics (Go), so a
-request that reaches a bad value fails with a 500 before anything is written.
+A Datastar attribute is JavaScript, so a value written into one is code, and a careless template can turn
+a customer name into a script. The kit therefore checks what it renders. It enforces specification
+section 3 where it renders. A refusal throws (Java) or panics (Go), so a request that reaches a bad value
+fails with a 500 before anything is written.
 
-- **Extra attributes** go through one function (`kit.Attrs` / `Markup.attrs`). A name that is not a plain
-  name, or starts with `on`, is refused (an inline handler is script from a string, and the page policy
-  forbids it). The values of `href`, `action`, `src` and similar go through the URL check.
-- **URLs.** Relative references and `http`, `https`, `mailto` and `tel` pass. `javascript:`, `data:`,
-  `vbscript:` and a scheme hidden by whitespace become `about:invalid#blocked`.
-- **Ids, signals and paths** that enter a Datastar expression are code. They are validated and refused
+- **Text and attribute values** are always HTML-escaped (by templ in Go, by JTE's HTML mode in Java).
+- **Extra attributes** (`Attrs`, `LinkAttrs`, `FormAttrs` and the like, on every component that takes them)
+  go through one function (`kit.Attrs` / `Markup.attrs`). A name that is not a plain name (Go: outside
+  `[A-Za-z_][A-Za-z0-9_.:-]*`), or starts with `on` in any case, is refused (an inline handler is script
+  from a string, and the page policy forbids it). In Go a `nil` or `false` value is skipped, `true` is a
+  bare attribute and a number is written as decimal text. The values of `href`, `action`, `formaction`,
+  `src` and `xlink:href` go through the URL check.
+- **URLs** (`kit.URL` / `Markup.url`). Relative references and `http`, `https`, `mailto` and `tel` (any case)
+  pass. `javascript:`, `data:`, `vbscript:` and a scheme hidden by whitespace (characters up to `0x20` and
+  `0x7f` are ignored when looking for the scheme) become `about:invalid#blocked`. In Go every URL a component
+  renders from a prop goes through `kit.SafeURL`, which applies this check and marks the result as a
+  `templ.SafeURL`, so templ's own check (which also admits `ftp`) does not run on top.
+- **Ids, signals and paths** that enter a Datastar expression are code. They are validated (`kit.ID`,
+  `kit.Signal`, `kit.SignalAttr`, `kit.Path` / `Markup.id`, `Markup.signal`, `Markup.path`) and refused
   otherwise. User data goes into plain attributes (`data-id`) and is read with `el.dataset.id`, never put
   in an expression.
-- **Unknown variants and sizes** are errors, never replaced by a default.
-- **Raw markup** has one door (`kit.Raw` / `Markup.raw`). Never pass request data to it.
+- **Unknown variants and sizes** are errors (Go: `kit: unknown button variant "huge"`), never replaced by a
+  default.
+- **Raw markup** has one door (`kit.Raw` / `Markup.raw`). The kit uses it for fixture slots, sanitised
+  Markdown and slots it rendered itself. Never pass request data to it.
 - **No application paths.** The kit names none. A permission-denied dialog needs a `homeUrl` or
   `loginUrl`, and the app shell takes every link from its props.
 
-An XSS sweep test puts a payload into every string prop of every fixture, one at a time, in both languages.
+A refusal names the rule it broke: a Go panic message, or an `IllegalArgumentException` in Java. An XSS sweep
+test puts a payload into every string prop of every fixture, one at a time, in both languages: the component
+either refuses it, or the output has no script or image element and no event handler beyond the fixture's own
+(Markdown may keep a sanitised image, never a script or a handler).
+
+### Notes on particular components
+
+Most components need nothing beyond their spec in the [UI kit](/framework/ui/ui-kit/). These have details of
+their own in code.
+
+- **Card, accordion, tooltip, hover card, dropdown menu.** Their named slots are `templ.Component` fields in Go
+  (`Card.Footer`, `Tooltip.Trigger`, `HoverCard.Trigger`, `DropdownMenu.Trigger` and `.Items`, and
+  `Accordion.Panels`, a map from an item's `Value`) and extra arguments in Java (`Kit.card(props, body,
+  footer)`, `Kit.accordion(props, panels)` with one slot per item `value`, `Kit.dropdownMenu(props, trigger,
+  items)`, `Kit.hoverCard(props, trigger, body)`, `Kit.tooltip(props, trigger)`). A card draws its content and
+  footer regions only when the slot writes something.
+- **JSON block.** In Go `JSONBlockProps.Value` is a `json.RawMessage`, re-spaced but never decoded, so key order
+  and the text of numbers stay as given; `kit.JSONValue(v)` encodes a Go value for it without HTML escapes. In
+  Java `Props.JsonBlock` takes a Jackson `JsonNode`, printed by `JsonPretty` (2-space indent, `"key": value`, one
+  member per line, `{}` and `[]` when empty, keys in the node's order, no `<` escapes) before the text is
+  HTML-escaped. Both print the same text.
+- **Progress.** The value is a `*float64` in Go and a `BigDecimal` in Java. An absent value is the indeterminate
+  bar; zero is a value.
+- **Alert dialog.** The confirm variant is destructive (the default) or primary; anything else is refused. Java
+  also refuses unknown sizes, orientations and alignments and heading levels outside 1 to 6, and validates the
+  dirty form's signal. The avatar's `src` and the alert dialog's `action` pass the URL check.
+- **Markdown.** CommonMark with the GFM tables, strikethrough, task lists and autolinks, and heading ids, then
+  sanitised (Go: goldmark and bluemonday; Java: commonmark-java and the OWASP HTML sanitiser). Raw HTML in the
+  source, `script`, `iframe`, `svg`, forms, `on*` attributes, `javascript:` and `data:` URLs and any attribute or
+  class outside the policy are removed. Kept are heading ids, `language-*` classes on `code`, `text-align` on
+  table cells, display-only task-list checkboxes, images, and links with `http`, `https`, `mailto` or a relative
+  URL. It may be given user data. A render failure shows the source in a `<pre>`.
+- **Code editor and diagram.** These are islands: the code editor is a `<textarea>` that `fc-code-editor.js`
+  replaces with CodeMirror, and the diagram is Mermaid source (Java: `Kit.diagram(props, Markup.text(source))`,
+  with a label and the Mermaid bundle URL in the props) that `fc-diagram.js` draws. The components emit no
+  `<script>`; the page names the island (see [pages](#pages-one-template-a-full-page-or-a-patch)).
+- **Permission-denied dialog.** `homeUrl` is required when the kind is `denied` and `loginUrl` when it is
+  `session`; rendering fails without it. In Java `Props.PermissionDeniedDialog.kindOf(message)` applies the
+  single-page application's rule for telling the two apart from an error message.
+- **Search select.** In Java its `href` is a `Function<String, String>` of the option's value. See [the forms
+  page](/framework/ui/forms/#search-select-in-a-server-rendered-form).
+- **Pick list and multi-select.** For long role lists, a pick item takes a `key` (the id token, for a value that
+  is not id-safe), a `group` heading, a `description` and `locked` (shown ticked, counted, submitted through a
+  hidden input, and not removable). The pick list takes `bulk` (adds Select shown and Clear) and `embedded` (the
+  two panes only, for a picker inside a form that already submits). The multi-select takes `chips`. A `value`
+  without a `key` must be id-safe and is refused otherwise; with a `key` it may be any text.
+- **The icon sprite.** Icons reference the sprite by URL. Override the base for a render with
+  `kit.WithSpriteURL(ctx, url)` in Go (the views do this for you from the assets' `SpriteURL()`) or
+  `Kit.withSpriteUrl(url, body)` in Java.
 
 ## Pages: one template, a full page or a patch
 
-A page handler answers a navigation with a full document and a request with `Datastar-Request: true` with
-an event stream that patches the same content. The content is wrapped in `<div id="fw-page">`, which the
-patch morphs. A link, a form post and a live update share one template.
+The central idea is that one template serves every way a page is reached. A handler answers a navigation
+with a full document, and a request with `Datastar-Request: true` with an event stream that patches the
+same content. The content is wrapped in `<div id="fw-page">`, which the patch morphs. A link, a form post
+and a live update share one template.
+
+```mermaid
+sequenceDiagram
+  participant B as Browser
+  participant H as Page handler
+  B->>H: GET /orders (a navigation)
+  H-->>B: 200, the full document with the page policy
+  B->>H: GET /orders?status=open (Datastar-Request: true)
+  H-->>B: 200, an event stream that morphs #fw-page
+  B->>H: POST /orders (a native form, no script)
+  H-->>B: 303 to the result, with a flash key, or 422 and the form again
+```
+
+The diagram shows the three answers: a navigation gets the whole document, a Datastar request gets
+patches of the same template, and a native form post follows post/redirect/get.
+
+Build the views once, at start-up, with the page title suffix, the login path, the flash messages and the
+shell. Then a handler calls one method per answer.
 
 <LangTabs>
 <TabItem label="Go">
@@ -208,8 +357,9 @@ p.flash("success", "Order created.", o.customer() + " (" + o.id() + ")");
 p.focus("new-order-open");
 ```
 
-A page that uses an island lists its script by asset name; each becomes a `<script type="module">` after
-Datastar:
+A page that uses an island lists its script by asset name; each becomes a `<script type="module">` in the head,
+after Datastar. Only JavaScript assets of `UiAssets` can be named; anything else is an
+`IllegalArgumentException`:
 
 ```java
 return views.page(r, 200, "Editor", Markup.text("x"), List.of(), List.of("fc-code-editor.js", "fc-diagram.js"));
@@ -218,10 +368,22 @@ return views.page(r, 200, "Editor", Markup.text("x"), List.of(), List.of("fc-cod
 </TabItem>
 </LangTabs>
 
+`Pages`, `OrdersView` and `NewOrderForm` in the Java sample are the orders demo's own templates and
+records, not framework types.
+
 The patch operations are `outer`, `inner`, `append`, `prepend`, `replace`, `remove`, `page`, `flash`,
-`signals`, `focus`, `closeDialog`, `redirect` and `replaceURL`. `redirect` and `replaceURL` accept a local
-path only (one leading `/`, not `//` or `/\`, no control character or backslash). `focus` and `closeDialog`
-take a validated element id.
+`signals`, `focus`, `closeDialog`, `redirect` and `replaceURL`; each is one event. `redirect` and `replaceURL`
+navigate or set the address bar through a hidden, self-removing `data-init` element (never a `<script>`, which
+the page policy forbids). They accept a local path only (one leading `/`, not `//` or `/\`, no control
+character or backslash; `ds.IsLocalPath` / `Markup.isLocalPath`), otherwise they fail with
+`ds.ErrUnsafeRedirect` (Go) or throw `IllegalArgumentException` (Java). `focus` and `closeDialog` take a
+validated element id. In Go, `p.SSE()` gives the underlying `ds.SSE` when you need its patch options.
+
+Which one to use: `outer` (the default) morphs the element with the same id, which keeps focus, scroll
+position and open `<details>` state, so it is the right choice for most regions. Use `inner`, `append` or
+`prepend` to change the children of a container such as a table body. Use `replace` for a modal dialog the
+answer closes (see the rules below), and `remove` to take a row away. Give every element a patch targets a
+stable `id`.
 
 ### Answering rules
 
@@ -231,68 +393,156 @@ take a validated element id.
 - The same routes answer a native form post. A validation failure re-renders the page with status `422`. A
   success redirects with `303`.
 - A modal dialog the answer must close is **replaced**, not morphed. Datastar's morph removes the `open`
-  attribute but leaves a `showModal()` dialog in the top layer, which keeps the page inert.
+  attribute but leaves a `showModal()` dialog in the top layer, which keeps the page inert. The form-dialog
+  spec closes it with a self-removing `data-init` element, which runs after a morph in the same answer;
+  `closeDialog` is for answers that do not re-render the dialog.
 - A **session that has expired** is detected by the document: a Datastar fetch answered `401` navigates to
-  `<login path>?returnTo=<current page>` (the parameter name is configurable).
+  `<login path>?returnTo=<current path and query, percent-encoded>`. Set it with `views.WithLogin(path, param)`
+  in Go or `Views.Builder.sessionExpiredLogin(path)` in Java; `sessionExpiredLogin(path, param)` (or a non-empty
+  `param` in Go) names another parameter, for an application with its own sign-in. In Go the path must be a
+  local path of letters, digits, `/`, `_` and `-`, and the parameter starts with a letter and has letters,
+  digits and `_`.
+
+### The document and the Datastar answer
+
+What a full-page answer holds, so you know what not to add yourself:
+
+- `<!DOCTYPE html>`, `<html lang>` with the theme attributes, and a head with the title (plus the suffix),
+  the stylesheet, `datastar.js` as a module script and the page's island scripts.
+- The app shell around the flash stack (`#flash-stack`) and the content (`<div id="fw-page">`) when the views
+  have a shell, or otherwise a plain wrapper (in Go the look's `Main`, `<main class="mx-auto max-w-xl
+  p-[24px]">` for the module's kit). The shell function gets the request; in Go the module fills in the theme
+  from the cookies when its props leave it empty.
+- No inline script, no `<style>` element and no `on*` attribute.
+- The headers `Content-Security-Policy`, `Cross-Origin-Opener-Policy: same-origin`, `Permissions-Policy:
+  camera=(), microphone=(), geolocation=()`, `X-Content-Type-Options: nosniff` and `Cache-Control: private,
+  no-cache`.
+- Icons use the assets' sprite URL, so an application that serves the assets under another prefix (for example
+  `/ui/assets/`) still shows its icons.
+
+A Datastar answer is always `200`, `text/event-stream`, and carries no page policy, because it is not a
+document. A page answered to Datastar is one `datastar-patch-elements` event with the wrapped content; the
+document-only options (the status, flashes from the cookie) do not apply to it. An invalid option (a script that
+is not a JavaScript asset, a status a document cannot have) is an error for either kind of request.
+
+### What the user sees when something fails
+
+Datastar applies the body of an answer only when its status is `200`; for any other status it reads no
+body at all. That is why the rules above put every failure the handler knows about into a `200` answer.
+The kit's conventions sort failures into four cases:
+
+| Outcome | Status | What the user sees |
+|---|---|---|
+| Success | `200` | The changed regions, and usually a success flash in the flash stack |
+| Expected failure the handler detects: validation, a business rule, not found, a permission check, a conflict | `200` | The error where it belongs: field errors in the form, the dialog's error region, or an error flash |
+| Unexpected failure: a guard refused the request (CSRF `403`, no session `401`), the handler crashed (`500`), a proxy or timeout, an unknown URL | not `200` | The flash stack's generic fallback message, or the session-expired navigation for `401` |
+| Network failure | none | The flash stack's offline message |
+
+Log the real outcome on the server; the `200` is a transport detail. Mutations are sent with
+`{retryMaxCount: 0}` because Datastar otherwise retries a request whose connection failed up to 10 times,
+and a POST that did reach the server would then be applied twice. With retries off, a network failure ends
+at once with the offline message, which says the change may not have been saved.
+
+In Go, `fwui` maps errors to these answers for you; see [the framework wiring](#go-the-framework-wiring).
 
 ## Native form posts, `303` and the flash cookie
 
-The sessions CSRF guard accepts only JSON bodies by default (anything else is `415`). A route a page posts
-to natively is declared as a **form route**, which also accepts `application/x-www-form-urlencoded` and
-`multipart/form-data`. The provenance checks (Fetch Metadata and `Origin`) run first and are unchanged,
-bearer requests are not checked, and every other route stays JSON-only. See [sessions and
-login](/framework/web/sessions-and-login/).
+A kit page must work without script, so its forms also post natively, as
+`application/x-www-form-urlencoded` or `multipart/form-data`. The sessions CSRF guard accepts only JSON
+bodies by default (anything else is `415`). A route a page posts to natively is declared as a **form
+route**, which also accepts `application/x-www-form-urlencoded` and `multipart/form-data`. The provenance
+checks (Fetch Metadata and `Origin`) run first and are unchanged, bearer requests are not checked, and
+every other route stays JSON-only. See [sessions and login](/framework/web/sessions-and-login/).
+
+On success the handler redirects with `303` and a flash key, so the reload after a successful post does not
+post again:
 
 <LangTabs>
 <TabItem label="Go">
 
 Register the route with `httpfw.AcceptForms()`. On success, `v.SeeOther(w, r, path, key)` answers `303` to
-a local path with the flash cookie; a Datastar request cannot follow a `303`, so it gets status `200` and a
-redirect patch instead.
+a local path with the flash cookie (an empty key sets none); a Datastar request cannot follow a `303`, so it gets
+status `200` and a redirect patch instead. `v.SetFlash(w, r, key)` sets the cookie on its own.
+
+```go
+v, err := views.New(a, views.WithFlashes(map[string]kit.FlashMessageProps{
+	"saved": {Kind: kit.FlashSuccess, Summary: "Saved."},
+}))
+// in the POST handler, after the use case succeeded:
+return v.SeeOther(w, r, "/orders", "saved")
+```
 
 </TabItem>
 <TabItem label="Java">
 
-Declare the route with `RouteOptions.acceptForms()`. On success, `views.seeOther(r, "/orders?x=1",
-"saved")` answers `303` with `Location` and a `fw_flash` cookie, or, for a Datastar request, `200` with the
-cookie and a redirect patch.
+Declare the route with `RouteOptions.acceptForms()`, or `.acceptingForms()` on options you already have. On
+success, `views.seeOther(r, "/orders?x=1", "saved")` answers `303` with `Location` and a `fw_flash` cookie, or,
+for a Datastar request, `200` with the cookie and a redirect patch.
+
+```java
+Views views = Views.builder(assets)
+    .flash("saved", new Props.FlashMessage("success", "Saved.", "The order was saved.", false, null))
+    .build();
+```
+
+The guard that applies this is the sessions guard (`CsrfGuard.forSessions`). The public guard
+(`CsrfGuard.publicForm`) stays JSON-only on every route.
 
 </TabItem>
 </LangTabs>
 
 **The flash cookie holds a key, never text.** The messages are registered when the views are built
 (`WithFlashes` / `Views.Builder.flash`). The next document looks the key up, renders the message in the flash
-stack (`#flash-stack`) and clears the cookie. A key must match `[a-z0-9-]{1,64}` and be registered, or setting
-it fails and nothing is sent. An unknown key in a request cookie renders nothing, so request text can never
+stack (`#flash-stack`) and clears the cookie; a Datastar answer leaves the cookie alone. A key must match
+`[a-z0-9-]{1,64}` and be registered, or setting it fails and nothing is sent (Go: `views.ErrInvalidFlashKey`
+and `views.ErrUnknownFlashKey`; Java: `setFlash` and `seeOther` throw `IllegalArgumentException`). An unknown key in a request cookie renders nothing, so request text can never
 become a message. The cookie is `Path=/; HttpOnly; SameSite=Lax; Max-Age=60` and `Secure`; plain-HTTP cookies
 are allowed only when the application opts in (`WithPlainHTTPCookies` / `plainHttpCookies`) and, in Go, the
-request is plain HTTP; `fwui` opts in when `APP_ENV` is `local` or `test`.
+request is plain HTTP; `fwui` opts in when `APP_ENV` is `local` or `test`. The Java module cannot see the
+connection, so it cannot decide per request: call `plainHttpCookies()` only for a local or test run over plain
+HTTP.
+
+You can also keep a fixed flash key in the query string (`/orders?flash=created`) and map it to text on the
+server, as both orders demos do; an unknown key shows nothing. In Go that means passing an empty key to
+`SeeOther`. Registering the messages and passing the key keeps it out of the URL.
 
 A Datastar action carries no token, so a POST handler needs a same-origin check, and a real application also
-authorises every handler.
+authorises every handler. With sessions, the CSRF guard is that check. An application without sessions (the
+orders demos have none) writes its own; the demos' check, which is application code and not a framework API,
+accepts `Sec-Fetch-Site` of `same-origin` or `none`, otherwise requires `Origin` to equal the request's own
+`http(s)://Host`, otherwise answers `403`, and lets through a request that has neither header.
+
+The form pattern that ties this together (a modal form validated by the server, field errors patched next
+to the fields, success closing the dialog) is described on the [forms page](/framework/ui/forms/#server-rendered-forms).
 
 ## The page policy
 
-The document policy is the strict policy with two differences:
+The page policy is the `Content-Security-Policy` header that tells the browser which scripts, styles and
+images a page may load. The document policy is the strict policy with two differences:
 
 - `script-src` adds `'unsafe-eval'`, because Datastar compiles each `data-*` expression with the `Function`
-  constructor. With it removed, the drawer cannot open.
-- `style-src-attr 'unsafe-inline'`, because the kit has a few `style` attributes. `<style>` elements and
-  external styles stay `'self'`.
+  constructor, and its 1.0.5 bundle has no build that avoids it. With it removed, the drawer cannot open and
+  the console reports the violation.
+- `style-src-attr 'unsafe-inline'`, because the kit has a few `style` attributes (a panel hidden until Datastar
+  runs, the select's check mark, the logo size). `<style>` elements and external styles stay `'self'`.
 
 Also set: `frame-ancestors 'none'`, `base-uri 'none'`, `form-action 'self'`, `object-src 'none'`,
 `Cross-Origin-Opener-Policy: same-origin`, a `Permissions-Policy` that denies camera, microphone and
 geolocation, and `nosniff`. There is no inline script and no `<style>` element, so no nonce is needed; an
-application's own inline script is allowed by hash (`WithScriptHash` / `scriptHash`). The weaker script policy
-is the main reason to prefer the Nuxt UI package for untrusted content. A Datastar answer is not a document
-and carries no policy.
+application's own inline script is allowed by hash (`WithScriptHash` / `scriptHash`): `sha256-`, `sha384-` or
+`sha512-` followed by base64, without quotes; in Go a malformed hash is an error at `views.New`. In Go
+`views.CSP(hashes...)` returns the policy. The weaker script policy is the main reason to prefer the Nuxt UI
+package for untrusted content: the kit escapes every dynamic value, and the policy is the second line. A Datastar
+answer is not a document and carries no policy.
 
 **Images from another host** (a map's tiles, for example) are blocked by `img-src 'self' data:`. An application can
 name extra image sources, which follow `data:` in `img-src` in the order given, a duplicate once. A source is an `https`
 origin, `https://host` or `https://host:port`, optionally with one leading wildcard label (`https://*.example.org`),
 with nothing after the host or port (no path, not even a trailing `/`). Anything else (`*`, `https:`, `data:`, `blob:`,
-`http://...`, quotes, `;`) is refused at build. Only `img-src` can be widened, and without the option the policy is
-unchanged.
+`http://...`, quotes, `;`) is refused at build (an error from `views.New` in Go). Only `img-src` can be widened, and
+without the option the policy is unchanged.
+
+Name the image hosts when you build the views:
 
 <LangTabs>
 <TabItem label="Go">
@@ -318,6 +568,9 @@ Views views = Views.builder(assets).imageSource("https://tile.openstreetmap.org"
 
 ## Datastar helpers
 
+Most handlers answer through the views and `Patches` above. The lower-level helpers are for a handler that
+writes Datastar events itself.
+
 <LangTabs>
 <TabItem label="Go">
 
@@ -334,11 +587,23 @@ if ds.IsDatastar(r) {
 }
 ```
 
-`Patch` renders into a buffer first, so a failing render sends nothing. Options: `WithSelector`,
-`WithMode` (`outer`, `inner`, `replace`, `prepend`, `append`, `before`, `after`, `remove`),
-`WithViewTransition`, `WithNamespace`, `WithEventID`, `WithRetry`. `ReadSignals(r, &v)` reads the
-`datastar` query parameter for `GET`, `HEAD` and `DELETE` and the JSON body (capped at 1 MiB) for other
-methods; bad signals are a `*SignalsError` with status 400 (413 for a large body).
+- `NewSSE(w, r)` sets `Content-Type: text/event-stream` and `Cache-Control: no-cache` (and `Connection:
+  keep-alive` for HTTP/1.1 only), writes the status line and flushes. Every event is flushed before the call
+  returns. A writer that cannot flush, a failed write and a gone client are errors that stick: every later
+  call returns them.
+- `Patch(component, opts...)` renders into a buffer first, so a failing render sends nothing. `PatchHTML` takes
+  markup you rendered already. Options: `WithSelector`, `WithMode` (`outer`, `inner`, `replace`, `prepend`,
+  `append`, `before`, `after`, `remove`), `WithViewTransition`, `WithNamespace`, `WithEventID` and `WithRetry`
+  (written only when it is not 1000 ms), and the shortcuts `ds.Inner`, `ds.Append`, `ds.Prepend`, `ds.Replace`,
+  `ds.Before` and `ds.After`, each taking a selector. `Remove(selector)` is a patch with mode `remove`.
+- `PatchSignals(v)` JSON-encodes a value; `PatchSignalsJSON(raw)` validates and sends text you have; the
+  option `ds.OnlyIfMissing()` sets a signal only where the page does not have it.
+- `Focus(id)`, `CloseDialog(id)`, `Redirect(path)` and `ReplaceURL(path)` append a self-removing
+  `<span hidden data-init="...">` to the body, never a `<script>`. An invalid id is `ds.ErrInvalidID`; a path
+  that is not local (`ds.IsLocalPath`) is `ds.ErrUnsafeRedirect`.
+- `ReadSignals(r, &v)` reads the `datastar` query parameter for `GET`, `HEAD` and `DELETE` and the JSON body
+  (capped at 1 MiB) for other methods. Absent, empty, `null` or invalid signals are a `*SignalsError` with
+  `Status` 400, a larger body one with 413; unknown members are ignored.
 
 </TabItem>
 <TabItem label="Java">
@@ -351,24 +616,59 @@ handler normally uses `Views` and `Patches` rather than writing events itself.
 
 ## Theme, icons and the stylesheet
 
-Dark mode is a `dark` class on `<html>`, rendered by the server from the `fc_theme` (`light`, `dark`,
-`system`) and `fc_scheme` cookies, and the sidebar's collapsed state from `fc_sidebar`, so a dark page does
-not flash light. Icons reference `/icons/lucide-sprite.svg#i-<name>`.
+Dark mode is a `dark` class on `<html>`, rendered by the server from cookies, so a dark page does not flash
+light: `fc_theme` (`light`, `dark` or `system`; anything else counts as `system`), `fc_scheme` (`dark` when the
+browser reported a dark preference) and `fc_sidebar` (`collapsed`) decide the class and the signals on
+`<html>` (Go: `kit.ThemeHTMLAttrs` and `kit.ShellHTMLAttrs`; Java: `Theme`). There is no `?theme=` query
+parameter to override it. Icons reference `/icons/lucide-sprite.svg#i-<name>`.
 
 `kit.css` is a Tailwind 4 build (4.3.5) of the kit theme plus the classes the module's templates use. It is
 committed, so building the application never runs Node. An application with its own templates writes its own
 input file that imports the kit theme and adds its `@source` lines (see the [UI kit](/framework/ui/ui-kit/)).
+Without that, a Tailwind class used only in your templates is not in any stylesheet and has no effect. The
+module's own input file (`framework-ui/assets/kit.css` in the framework repository) is the model; it names the
+Java templates and the Go kit's templ sources as its sources. Tailwind also picks up words in comments and prose
+as class names, so the committed `kit.css` holds a few unused rules (`blur`, `italic` and the like).
 
 ### The files the module vendors
 
 Each third-party file travels with its licence notice and a pinned sha256. The current versions are Datastar 1.0.5
 (`datastar.js`), the Lucide icons 1.73.0 (`lucide-sprite.svg`), Mermaid 12.3.0 (`mermaid.min.js`) and the Tailwind
-4.3.5 build of `kit.css`. The Go module serves the same files under the prefix you give `assets` (default `/fw-ui/`).
+4.3.5 build of `kit.css`, plus the islands `fc-code-editor.js` and `fc-diagram.js`. `mermaid.min.js` is fetched only
+by a page that draws a diagram. The Go module serves the same files under the prefix you give `assets` (default
+`/fw-ui/`).
+
+### How the files are served and cached
+
+Both modules answer a file with an `ETag` (the quoted first 32 hex digits of its sha256) and answer
+`If-None-Match` matching `*`, the tag or `W/` plus the tag (in a comma-separated list) with `304`. A URL with the
+content hash (`?v=`) is cached for a year (`public, max-age=31536000, immutable`), and one without it for an
+hour (`public, max-age=3600, must-revalidate`). Datastar is pinned by sha256 (Go: `assets.DatastarSHA256`), as
+are Mermaid and the islands, and a test checks that every icon the kit names is in the sprite.
+
+In Go the files are an instance you load once; `assets.Load` reads every file and fails when one is missing.
+Use these calls when you mount the files yourself rather than through `fwui`:
+
+```go
+a, err := assets.Load()                                     // served under /fw-ui/
+a, err := assets.Load(assets.WithPrefix("/ui/assets/"),     // an application mounted elsewhere
+	assets.WithFiles(os.DirFS("static"), "app.js"))         // its own files, served the same way
+
+a.URL("kit.css")   // /fw-ui/kit.css?v=<first 12 hex digits of the sha256>
+a.SpriteURL()      // /fw-ui/lucide-sprite.svg, for <use href>
+mux.Handle(a.Prefix(), a.Handler())
+mux.Handle(assets.SpriteAliasPath, a.Handler()) // /icons/lucide-sprite.svg, the path the specs use
+```
+
+A file added with `WithFiles` cannot take the name of a built-in one. `a.HasIcon(name)` says whether the sprite has
+an icon. In Java, `UiModule` mounts `UiAssets` for you.
 
 ## Go: pages with your own kit
 
 An organisation that builds several applications on `go/ui` may want its own look while the page plumbing stays a
-dependency. Keep the module's kit and add a stylesheet when you only want to change colours, fonts or spacing:
+dependency. Keep the module's kit and add a stylesheet when you only want to change colours, fonts or spacing. The
+stylesheet is linked after `kit.css`, so its rules win at equal specificity, and the module's kit fixes still reach
+you:
 
 ```go
 a, err := assets.Load(assets.WithFiles(appFiles, "brand.css"))
@@ -379,9 +679,55 @@ Keep your own copy of the kit (a fork you maintain) when you want to change the 
 bare page wrapper or the flash messages. The document, the flash stack and every flash message are then rendered through
 a `look.Look` (package `go/ui/look`): `views.WithLook(l)` replaces the module's `kit.Look{}`, `views.WithShellComponent(fn)`
 wraps the page in the application's own shell (giving it together with `WithShell` is an error), and
-`views.WithStylesheets(...)` links more stylesheets after the look's, in order, once each. Flash messages use the shared
-types `look.Flash` and `look.FlashKind`. With none of these options the output is byte for byte what it was. The Java
-module has no such options.
+`views.WithStylesheets(...)` links more stylesheets after the look's, in order, once each. A nil look, or one whose
+`Stylesheet()` is not a CSS asset, is an error at `views.New`. Flash messages use the shared types `look.Flash` and
+`look.FlashKind` (`kit.FlashMessageProps` and `kit.FlashKind` are aliases of them, so existing code compiles
+unchanged). Package `look` imports only the standard library, templ and `assets`. With none of these options the
+output is exactly what it was before the options existed, and a test pins it. The Java module has no such options.
+
+To make the copy:
+
+1. Copy the directory `go/ui/kit` into your module (for example as `yourmodule/kit`) **without the `_test.go`
+   files**, which read the module's fixtures. Copy the generated `_templ.go` files too, or run `templ generate`
+   on the `.templ` files. The copy imports the module's `i18n`, `assets`, `md` and `look` packages; it must not
+   import the module's `kit`.
+2. Copy the kit's theme (`ui-kit/theme`) and build your stylesheet with the Tailwind standalone CLI, with your
+   kit's templ sources as the `@source`. Give it a name of your own, such as `own.css`.
+3. Serve the stylesheet, and your icon sprite if you changed it, with `assets.WithFiles`. An added file cannot
+   take the name of a built-in one, so the stylesheet cannot be called `kit.css`.
+4. In the copy's `look.go`, make `Stylesheet()` return your stylesheet's name, and change what else you want
+   (`Main` in `look.templ` is the wrapper of a page without a shell).
+5. Pass your kit to the views with `views.WithLook(yourkit.Look{})`, and your own shell with
+   `views.WithShellComponent(fn)`. `fn` returns, for a request, a component whose children are the flash stack
+   and the page; when it returns nil (a sign-in page, say), that document has no shell and uses the look's
+   `Main`.
+6. Write flash messages with `look.Flash` and `look.FlashKind`, so your code never imports the module's `kit`.
+
+The application then uses only its own kit:
+
+```go
+a, err := assets.Load(assets.WithFiles(appFiles, "own.css"))
+v, err := views.New(a,
+	views.WithLook(ownkit.Look{}),
+	views.WithShellComponent(ownShell),
+	views.WithFlashes(map[string]look.Flash{"saved": {Kind: look.FlashSuccess, Summary: "Saved."}}))
+```
+
+The framework's own check of this path copies the kit into a throwaway module, changes the stylesheet and the bare
+wrapper's class, and asserts that the document links the new stylesheet and not `kit.css`, that flash messages
+from the cookie and from `Patches.Flash` render through the copy, that the page sits inside the shell component, and
+that nothing imports the module's `kit`.
+
+What a copy costs: the module's kit fixes and new components no longer reach it (you merge them by hand), and the
+kit's conformance fixtures describe the module's kit, not your copy.
+
+What stays a dependency: the document skeleton (doctype, `<html lang>`, the head, Datastar and the island scripts,
+the session-expired listener), the page policy and the document headers, the flash cookie with `SetFlash` and
+`SeeOther`, the `fw-page` wrapper and the patches, and the packages `ds`, `assets`, `md`, `i18n`, `compress` and
+`fwui`.
+
+A copy keeps the third-party notices: the kit's components come from the Topcoat UI components and the icons from
+Lucide, so copy `ui-kit/THIRD-PARTY-NOTICES.md` and the licence files under `ui-kit/icons` with it.
 
 ## What templ does to attribute values (Go)
 
@@ -401,7 +747,9 @@ After upgrading, search the rendered pages for `TemplFailedSanitization`: it is 
 
 ## Go: the framework wiring
 
-`fwui` plugs the views into the [module lifecycle](/framework/core/modules-and-lifecycle/):
+`fwui` plugs the views into the [module lifecycle](/framework/core/modules-and-lifecycle/): it declares the `ui`
+module, builds the assets and views in the build step, and gives you the static routes and an error mapper. Declare it
+with the other modules and build it in the build function:
 
 ```go
 ui := fwui.Declare(app)                                  // declaring: adds the "ui" module, no settings
@@ -411,16 +759,22 @@ mod, err := ui.Build(b,                                  // in the build functio
 srv, err := httpfw.NewServer(b, web, []*httpfw.Routes{authModule.Routes(), mod.Routes(), pages})
 ```
 
-- `Build` loads the assets (`fwui.WithAssets(assets.WithPrefix("/ui/assets/"))`), builds the views, and
-  creates the routes `GET <prefix>{file}` and `GET /icons/lucide-sprite.svg`. `fwui.CompressAssets()` serves
-  the files compressed; wrap the server in `compress.Handler(srv.Handler())` for pages and streams.
-- `fwui.ShellUser(r)` gives the app shell's user from the session: display name (email, then principal id),
-  email and initials.
-- **Errors.** `mod.Fail(w, r, err)` maps an error to a `Failure`. A service error with a 4xx status keeps its
+- `Build` loads the assets (`fwui.WithAssets(assets.WithPrefix("/ui/assets/"))`), builds the views
+  (`fwui.WithViews(...)`), and creates the routes `GET <prefix>{file}` and `GET /icons/lucide-sprite.svg`. Any
+  start-up problem is a `*fw.StartupError` naming module `ui`. `mod.Views()` and `mod.Assets()` are for your
+  handlers, and `mod.Routes()` goes to the server. `fwui.CompressAssets()` serves the files compressed; wrap the
+  server in `compress.Handler(srv.Handler())` for pages and streams.
+- `fwui.ShellUser(r)` gives the app shell's user from the session: display name (the email, then the principal
+  id when the token had no email), email and initials (`fwui.Initials`). It needs a route that requires a
+  context.
+- **Errors.** `fwui.Classify(err)` maps an error to a `Failure` (status, code, message, details), and
+  `mod.Fail(w, r, err)` classifies and answers. A service error with a 4xx status keeps its
   message; anything else is a 500 with a generic message, because it may name internals. A Datastar request is
-  answered itself (status `200`, one error flash patch). A native request writes nothing and the handler
+  answered itself (status `200`, one error flash patch; the real status is only logged). A native request writes nothing and the handler
   re-renders the form when `f.Rerender()` is true, with status `f.FormStatus()` (`422`), or returns the error
   for the framework's envelope.
+
+The usual shape of a handler's error branch, after a use case returned `err`:
 
 ```go
 f, answered := mod.Fail(w, r, err)
@@ -434,26 +788,64 @@ return mod.Views().Page(w, r, "Orders", form, views.WithStatus(f.FormStatus()),
 	views.WithPageFlashes(kit.FlashMessageProps{Kind: kit.FlashError, Summary: f.Title(), Detail: f.Message}))
 ```
 
-## Live Datastar updates from Push
+What the mapping decides, from `fwui/failure.go`:
+
+- `Rerender()` is true for `400` (validation), `409` (a conflict or a broken business rule) and `422`. A `403`, a
+  `404` or a `5xx` is not about the form's fields, so the handler returns the error instead.
+- `Title()` is the flash headline: "Not allowed." for `401` and `403`, "Not found." for `404`, "That could not be
+  done." for `409`, "Check the details." for another 4xx, and "Something went wrong." otherwise.
+- `Details` carries the error's field messages for an expected failure, so the form can put each next to its
+  field.
+- An expected failure is logged at info level ("ui: action refused"), an unexpected one at error level with the
+  cause ("ui: handler failed"). The cause is never shown to the user.
+- On a stream the handler has already opened (the status line is sent), use `mod.FlashFailure(p, r, err)`, which
+  appends the error flash as a patch.
+
+## Live updates from push
 
 :::note[Not released yet]
-This is on the framework's development line and is not in a released version yet (checked 2026-12-02).
+This is on the framework's development line and is not in a released version yet.
 :::
 
-Server-rendered screens can stay live without client-side polling or custom event hubs by bridging
-the framework's [push module](/framework/web/push/) directly into a Datastar SSE stream. The bridge
-watches one or more client-scoped push topics, debounces rapid bursts (150 ms default), and runs
-your render callback to patch only the affected fragment. When push is unavailable or runs on the
-`platform` publish-only driver, it falls back cleanly to a periodic refresh interval (15 s default).
+{/* Status checked against the framework repository on 2026-12-02. */}
+
+An operator's board of open orders should change when an order changes, not when someone presses reload.
+The tempting answer, a page that refreshes itself every few seconds, runs a query per open page per interval
+whether anything changed or not, and is still up to one interval behind. The live bridge instead keeps one
+Datastar stream open per page and re-renders the fragment you name only when the [push
+module](/framework/web/push/) says the data changed.
+
+How it behaves:
+
+- **On connect** it runs your render callback once, so the page is current at once (turn that off with
+  `WithoutInitialRender()` in Go, `Options.withoutInitialRender()` in Java).
+- **It watches the topics you name** in-process, for the request's client, with the same client isolation,
+  stream limits, principal revocation and shutdown drain as a browser's push stream. A push for another client
+  never triggers a render. Name concrete topics (no patterns), at least one and no more than the push module's
+  topic limit.
+- **Bursts are folded into one render.** The first push opens a window (150 ms by default) and every push inside
+  it is absorbed into the same render, so a bulk change that publishes hundreds of pushes renders once. Your
+  callback is not given the pushes: it reads the current state and renders it.
+- **Without push it polls.** In Go, when `pushes` is nil or the push module uses the `platform` driver (which
+  publishes through the platform and keeps no local stream), the bridge renders every 15 seconds instead. In
+  Java the same happens when you pass `null` for the pushes. A fallback interval of zero turns polling off.
+- **It ends** when the browser goes away, when the watch ends (the push hub drains at shutdown, the
+  stream is revoked, or the stream limit is reached), or when your render callback returns an error. It does not
+  reconnect by itself.
+- In Go it clears the HTTP server's write deadline for the response, so the server's write timeout does not cut
+  the long-lived stream.
+
+The handler for the stream is a normal route. `loadBoard`, `BoardFragment` and `Pages.board` below are the
+application's own code, not framework APIs:
 
 <LangTabs>
 <TabItem label="Go">
 
 ```go
-// GET /ui/orders/live
+// GET /ui/orders/live, registered with the page's permission, so the request has a context
 func (h *Handler) LiveBoard(w http.ResponseWriter, r *http.Request) error {
-	cx := fw.FromRequest(r)
-	return fwui.Live(w, r, h.pushes, cx.Client(),
+	cx := httpfw.ContextOf(r)
+	return fwui.Live(w, r, h.ui.Views(), h.pushes, cx,
 		[]string{"orders:board"},
 		func(ctx context.Context, p *views.Patches) error {
 			board, err := h.loadBoard(ctx, cx.Client())
@@ -465,38 +857,140 @@ func (h *Handler) LiveBoard(w http.ResponseWriter, r *http.Request) error {
 }
 ```
 
+`fwui.Live(w, r, views, pushes, cx, topics, render, opts...)` takes the options `fwui.WithDebounce(d)`,
+`fwui.WithFallbackPoll(d)` and `fwui.WithoutInitialRender()`. The defaults are the constants
+`fwui.DefaultLiveDebounce` (150 ms) and `fwui.DefaultLiveFallbackPoll` (15 s).
+
 </TabItem>
 <TabItem label="Java">
 
 ```java
 // GET /ui/orders/live
-PushLive.stream(
-    pushes,
-    ctx.client(),
-    List.of("orders:board"),
-    patches -> patches.outer(renderBoard(ctx.client())));
+routes.get("/ui/orders/live", request ->
+    PushLive.stream(
+        request,
+        views,
+        pushes,
+        request.context(),
+        List.of("orders:board"),
+        patches -> patches.outer(Pages.board(loadBoard(request.context().client())))));
 ```
+
+`PushLive.stream(request, views, pushes, context, topics, render)` uses `PushLive.Options.defaults()`; the
+overload with an `Options` takes `withDebounce(d)`, `withFallbackPoll(d)` and `withoutInitialRender()`. The
+defaults are `PushLive.DEFAULT_DEBOUNCE` (150 ms) and `PushLive.DEFAULT_FALLBACK_POLL` (15 s). `framework-push`
+is an optional dependency of `framework-ui`, so an application that uses `PushLive` declares `framework-push`
+itself.
 
 </TabItem>
 </LangTabs>
+
+The page opens the stream with a Datastar `@get` to that route, for example from an element that is on the
+page while the board is shown. In plain Datastar (an illustration, not a framework API):
+`<div id="board-live" data-init="@get('/ui/orders/live')"></div>`. The render callback patches by id, so the
+fragment it renders must carry the same `id` as the element on the page.
+
+**Authorise the route.** The bridge does not apply the topic's push rules (the permission a browser needs for
+a push ticket). The route's own permission check is the only guard, so register the live route with the same
+permission as the page it updates.
 
 ## Compression
 
 In Go, `assets.Load(assets.WithCompression())` compresses each CSS, JavaScript and SVG file once per coding
 (Brotli 9, gzip 9) on first request and keeps the bytes, so a file is not compressed again per request.
-`compress.Handler` compresses pages and Datastar streams, flushes each event, gives each coding its own
-`ETag` suffix and matches `If-None-Match` per variant.
+`compress.Handler` compresses pages and Datastar streams (and `text/css`, `text/javascript` and `image/svg+xml`, so
+it can wrap the assets handler too), flushes each event, gives each coding its own `ETag` suffix and matches
+`If-None-Match` per variant. Compression is off unless you switch it on, and the Java module has none.
+
+Use the assets option for the static files and the middleware for pages and streams. Without `WithCompression`
+the middleware compresses a file again on every request that negotiates a coding; with it, the answer already has
+a `Content-Encoding` and passes through the middleware unchanged. The compressed answers carry the variant's
+`Content-Length`. Brotli's best level is not used because the request that pays for it waits too long: 6.7 s
+for the 5.5 MB `mermaid.min.js`, against 0.3 s at level 9 for an 11% larger file (gzip 9 takes 0.13 s).
+
+How the tags work: a compressed answer's `ETag` gets the coding as a suffix inside the quotes (`"abc"` becomes
+`"abc-br"` or `"abc-gz"`; a weak tag keeps its `W/`), and `Vary: Accept-Encoding` is on every answer that could
+have been compressed. A request that negotiated Brotli and sent `"abc-br"` gets `304` with the variant's tag;
+`"abc-gz"` matches nothing for it. The middleware turns a suffixed tag back into the handler's own tag, so the
+handler's conditional logic is unchanged. A tag without a suffix (sent only by a client that cached the
+uncompressed body) still matches the uncompressed tag. A `HEAD` carries the headers of the `GET`.
 
 ## Testing and demos
 
-Both languages run the kit's fixtures against their renderers (all 80 fixture directories) and carry an XSS
-sweep. Each has an orders demo with the same pages, URLs, element ids and signals, so one browser check runs
-against both: `go/ui/fwui/examples/orders-demo-templ` and `examples/orders-demo-jte`. The check drives
-Chromium and covers Datastar, the drawer and dialog flow, the page policy, dark mode, no-JavaScript pages and
-accessibility.
+Both languages run the kit's fixtures against their renderers (every fixture directory, 83 today) and carry
+an XSS sweep. Each has an orders demo with the same in-memory orders (23 seeded), pages, URLs, element ids and
+signals, so one browser check runs against both: `go/ui/fwui/examples/orders-demo-templ` and
+`examples/orders-demo-jte`. The demos are the best worked examples of everything on this page. Neither needs a
+database, a configuration file or a sign-in: the Go demo uses `fw.App`, `httpfw` and `fwui` with plain handlers
+and no `auth` module.
+
+Their routes show the one-template pattern end to end: `GET /` redirects to `/orders`; `GET /orders` is the list;
+`GET /orders/{id}` is the drawer for a Datastar request and the record page for a navigation; `POST /orders`
+creates; `POST /orders/{id}/cancel` cancels. A failed create answers the form again with its errors (status
+`200` with a patch for Datastar, `422` with the page for a navigation):
+
+```go
+f := Validate(formValues(r))
+if len(f.Errors) > 0 {
+	if ds.IsDatastar(r) {
+		return u.views.Stream(w, r, func(p *views.Patches) error { return p.Outer(newOrderDialog(f)) })
+	}
+	return u.listPage(w, r, http.StatusUnprocessableEntity, f)
+}
+```
+
+The row link's click handler is the constant `$selOrder = el.dataset.id; @get(el.href)`, so no user data enters
+a Datastar expression.
+
+Run them:
+
+```sh
+# Go, from go/ui/fwui; binds 127.0.0.1 and has no default port
+go run ./examples/orders-demo-templ serve --port 4711
+# Java, on a port you choose; then point the browser check at it
+HTTP_PORT=<port> java -cp ... OrdersJteDemo
+BASE_URL=http://127.0.0.1:<port> node e2e/browser-check.mjs
+```
+
+The browser check (`examples/orders-demo-jte/e2e/browser-check.mjs`) drives Chromium with Playwright and axe and
+covers Datastar, the drawer, dialog and cancel flow, the absence of policy violations, dark mode, no-JavaScript
+pages and accessibility. It needs a browser and a running server, so it is not part of the Maven build. The Java
+demo's in-process tests use `TestClient`: list state in every link, the drawer, validation as patches, `422` and
+`303` for native posts, cross-site refusal and the escaping of a hostile customer name.
+
+## Common mistakes
+
+- **Answering a Datastar request with an error status.** Datastar ignores the body of anything but `200`, so the
+  user sees only the generic fallback message. Patch the error into the page with status `200` (in Go,
+  `mod.Fail` does it).
+- **Morphing a modal dialog closed.** The morph removes `open` but the dialog stays in the top layer and the page
+  stays inert. Use `replace` (or `closeDialog`).
+- **Leaving retries on for a mutation.** Without `{retryMaxCount: 0}` a POST whose connection dropped can be sent
+  again and applied twice.
+- **Putting user data into a Datastar expression.** The kit refuses it with a 500, and in your own markup it is a
+  script injection. Put the value in a `data-*` attribute and read it with `el.dataset`.
+- **Reusing a signal name on one page.** Signals are global to the page, so two components sharing one name share
+  their state. Give every stateful instance its own name.
+- **Putting message text in the flash cookie.** It holds a registered key only; an unregistered key fails when set
+  and renders nothing when read.
+- **Posting a native form to a route that is not a form route.** The CSRF guard answers `415`. Declare it with
+  `httpfw.AcceptForms()` or `RouteOptions.acceptForms()`.
+- **Writing a `<script>` element for an island.** The page names the script by asset name (`WithScripts`, or the
+  `page` overload with scripts); a component never writes one.
+- **Passing request data to `kit.Raw` or `Markup.raw`.** That is the one unescaped door.
+- **Loading images from another host without naming it.** `img-src` blocks it silently; add the host with the image
+  sources option.
+- **Expecting a live page without authorising its stream route.** The bridge checks no push rules of its own.
 
 ## Not provided
 
-A login page (the platform hosts login), a CSRF token helper, and rich-text or chart components. The platform's own
-`/ui` console is built on this module (`go/ui`), including its brand theming. Known accessibility findings in the kit's colours (white on the primary
-colour, some badges, the page subtitle) are pinned by the browser check as a ratchet.
+A login page (the platform hosts login), a CSRF token helper, and rich-text or chart components. In Java there is no
+jar of JTE template sources for calling kit templates with `@template` (call `Kit` from Java or from a template
+instead), and kit templates are not hot-reloaded, because the build compiles them. The platform's own `/ui` console
+is built on this module (`go/ui`), including its brand theming.
+
+Known accessibility findings come from the kit's spec and theme, not from either module: axe reports an
+`aria-label` on the disabled paginator's `<span>` elements, and colour contrast for white on the primary colour
+(3.35:1), the success and info badges (and the destructive badge in dark mode), the page subtitle and the outline
+Filters button. The browser check pins them as a ratchet: a new rule broken, or more elements breaking one, fails
+the check. Fixing them means changing the kit's tokens or specs and fixtures together.

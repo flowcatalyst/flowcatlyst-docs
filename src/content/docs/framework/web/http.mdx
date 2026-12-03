@@ -1,18 +1,32 @@
 ---
 title: "HTTP"
-description: "The framework's HTTP server and router: modules and wiring, routes, requests and responses, validation, the error envelope, middleware, body limits, server-sent events, idempotency keys, CORS, health and graceful shutdown."
+description: "The framework's HTTP server and router: which kind of endpoint to write, how a request travels through the server, modules and wiring, routes, requests and responses, validation, the error envelope, middleware, body limits, server-sent events, idempotency keys, CORS, health and graceful shutdown."
 sources:
-  - "fw:docs/guide/http.md"
-  - "fw:docs/guide/go/http.md"
   - "fw:docs/contracts/http.md"
   - "fw:go/httpfw/routes.go"
   - "fw:go/httpfw/idempotency"
   - "fw:go/httpfw/sse"
-  - "fw:docs/guide/testing.md"
+  - "fw:framework-http/src/main/java/io/flowcatalyst/framework/http/FrameworkMiddleware.java"
+  - "fw:framework-core/src/main/java/io/flowcatalyst/framework/core/ErrorLog.java"
+  - "fw:framework-idempotency-database"
+  - "fw:go/httpfw/errlog_test.go"
+  - "fw:go/httpfw/profiling.go"
+  - "fw:docs/contracts/resilience.md"
+  - "fw:go/httpfw/errors.go"
+  - "fw:go/httpfw/dispatcher.go"
 ---
 
 import { TabItem } from '@astrojs/starlight/components';
 import LangTabs from '../../../../components/LangTabs.astro';
+
+Every service on the framework answers HTTP: its JSON API, its pages, the platform's deliveries, its
+health probes. Each of those needs the same plumbing, and when every team writes its own, the details
+drift. One service echoes a stack trace in a `500`, another forgets the correlation id on its `404`s, a
+third accepts a 2 GB body because nobody set a limit, and a fourth drops requests in flight on every
+deploy. The framework's HTTP layer does this plumbing once: a router with predictable matching rules, one
+error envelope for every failure, strict JSON decoding and validation, body limits, correlation ids,
+access logs and metrics, CORS, `Idempotency-Key`, server-sent events, health endpoints and a graceful
+shutdown.
 
 The HTTP layer is the same contract in two implementations: Java (`framework-http`, with
 `framework-http-jetty` running Jetty 12 core handlers on virtual threads) and Go (package `httpfw` on
@@ -25,10 +39,77 @@ is no Servlet API, no TLS (terminate in front), no HTTP/2 and no response compre
 Sessions, the SPA and OpenAPI are their own pages.
 
 In Java, `framework-http` pulls in `framework-core` and Jackson and nothing else, so an application that only
-wants HTTP (an ingestor with no database) does not get the write path, the database module or the driver. The
-build enforces it with a banned-dependencies rule.
+wants HTTP (an ingestor with no database) does not get the write path, the database module, HikariCP or the
+PostgreSQL driver. The build enforces it: `framework-http` and `framework-http-jetty` run a Maven Enforcer
+banned-dependencies rule (`http-only-classpath`, in the parent POM) that fails if any of those appears in any
+scope, directly or through another dependency. An application that uses the write path therefore declares
+`framework-usecase` (and `framework-database`, if it uses its types directly) itself.
+
+This page explains which kind of endpoint to write for which job, how a request travels through the server
+and what happens when something fails, and then each piece in turn: wiring, routes, requests and responses,
+validation, errors, middleware, body limits, authentication, CSRF, server-sent events, `Idempotency-Key`,
+CORS, Datastar, settings, health and shutdown.
+
+## Which kind of endpoint to write
+
+Most of what a service exposes over HTTP has a better-suited tool than a hand-written route. Start from
+what the endpoint is for:
+
+| You are building | Use | Why |
+|---|---|---|
+| A JSON endpoint that your SPA or another service calls | A [typed operation](/framework/web/typed-operations-and-openapi/) | One declaration gives the route, the validation, the permission check and the OpenAPI document the TypeScript client is generated from |
+| Pages rendered on the server, and the forms they post | A plain route, declared as a [form route](#csrf-and-form-routes) when it takes a native form post; see [server-rendered UI](/framework/ui/server-rendered/) | Typed operations are JSON only and cannot be form routes |
+| The browser application itself | The [SPA fallback](/framework/web/static-assets-and-spa/) | It serves the built files with the right caching and security headers, and never answers an API path with HTML |
+| Receiving the platform's events and dispatch jobs | [Receivers](/framework/flowcatalyst/receivers/) | The framework mounts the dispatch endpoints and checks the platform's signature for you |
+| Live updates to browsers or devices | [Push](/framework/web/push/), or a framework [event stream](#server-sent-events) from your own log | Push publishes in the same transaction as the change and handles fan-out across replicas |
+| A file download, a feed, or anything that is not JSON | A plain route answering `Response.bytes`, `text` or a stream (Java), or writing to the `http.ResponseWriter` (Go) | The document describes JSON operations only |
+
+Write a plain route for anything else that is not a JSON API: a webhook from a third party that sends
+another format, a redirect, a small internal endpoint. Everything on this page (the error envelope, the
+limits, the middleware, the correlation id) applies to plain routes and typed operations alike.
+
+## How a request travels through the server
+
+Every request, whatever kind of endpoint answers it, passes through the same fixed steps.
+
+```mermaid
+flowchart TD
+  R[request] --> C[correlation id]
+  C --> E[error mapping]
+  E --> L[access log]
+  L --> G[your global middleware]
+  G --> M{route for this path and method?}
+  M -- no route --> S[SPA fallback, or 404]
+  M -- other method --> N[405 with Allow]
+  M -- yes --> X[context resolution, on routes that require it]
+  X --> RM[route middleware]
+  RM --> H[handler]
+```
+
+The diagram shows the order. The correlation id, the error mapping and the access log wrap everything, so
+every answer, a `404` or a crash included, carries the correlation id, has the standard error envelope and
+is logged once. Your global middleware runs before routing, so it sees no route and no context. Context
+resolution (authentication) runs only on routes that require a context, before their route middleware.
+(CORS, when it is on, is answered just inside the correlation id in Java and inside the access log in Go;
+see [CORS](#cors).)
+
+What happens when something goes wrong:
+
+- **A handler returns or throws an expected error** (a validation failure, a use case's refusal): the error
+  mapping turns it into the envelope with its status and code.
+- **A handler fails unexpectedly** (an exception, a Go error that is not a service error, a panic): the
+  caller gets `500 INTERNAL` with the message `internal error`, and the cause is logged with the correlation
+  id. Nothing about the cause reaches the caller.
+- **A service the handler needs is unavailable** (the HTTP client's circuit breaker refused): `503
+  UNAVAILABLE` with `Retry-After`, not `500`.
+- **The server is shutting down:** new requests get `503 UNAVAILABLE` and in-flight requests are given time to
+  finish (see [Graceful shutdown](#graceful-shutdown)).
 
 ## Wiring it up
+
+An application declares the HTTP module, gives it the route tables of its modules, and lets it open the
+port once everything else has started. The order matters in one place: the port must open last, so no
+request arrives before the application is ready for it.
 
 <LangTabs>
 <TabItem label="Go">
@@ -59,10 +140,12 @@ server was built panics.
 </TabItem>
 <TabItem label="Java">
 
-List `JettyHttpModule` among your modules, **last**. Routes are registered in each module's `boot`; the
-module compiles the route table and opens the port in its own `started` hook, and `started` hooks run in
-module order. A module listed after Jetty would run its `started` work with the port already open, so a
-request could arrive early.
+Add `JettyHttpModule` to your application builder. Routes are registered in each module's `boot`;
+`JettyHttpModule` compiles the route table and opens the listening port in the dedicated `serve`
+phase (after every module's `boot` and `started` hooks have finished) and drains traffic first in
+`stopServing` (before any module's `shutdown` closes databases or pools), so module order does not
+expose half-started services. A module that registers routes after `boot` fails with
+`IllegalStateException`. If the port cannot be bound, start-up fails with a `StartupException`.
 
 ```java
 App.builder()
@@ -95,6 +178,9 @@ started listening throws `IllegalStateException`.
 
 ## Routes
 
+A route ties a method and a path pattern to a handler. Register plain routes for endpoints that are not
+typed operations (see [Which kind of endpoint to write](#which-kind-of-endpoint-to-write)).
+
 <LangTabs>
 <TabItem label="Go">
 
@@ -124,7 +210,8 @@ routes.add(Method.PUT, "/orders/{id}", handler, RouteOptions.requiresContext());
 </TabItem>
 </LangTabs>
 
-The matching rules are the same in both:
+The matching rules are deliberately simple, so you can tell from the patterns alone which route answers a
+path, and they are the same in both languages:
 
 - Methods: `GET HEAD POST PUT PATCH DELETE OPTIONS`. `HEAD` is answered from `GET`, with the body dropped
   (Go sends the length the body would have had), unless a `HEAD` route exists.
@@ -139,6 +226,9 @@ The matching rules are the same in both:
 - No route is `404 NOT_FOUND`. A path matched with another method is `405 METHOD_NOT_ALLOWED` with a sorted
   `Allow`. `OPTIONS` on a known path without an `OPTIONS` route is `204` with `Allow`.
 - Route patterns are logged at INFO at start-up, one line each.
+- Two patterns that overlap with neither more specific (`/a/{x}/c` and `/a/b/{y}`) are both accepted; the literal
+  at the first difference decides. Go uses the framework's own segment trie rather than `ServeMux` to keep this
+  rule the same as Java's.
 
 Every request is counted in `fw_http_server_requests_total` and timed in
 `fw_http_server_request_duration_seconds`, labelled by the route pattern (`(spa)` or `<unmatched>` where there
@@ -146,11 +236,15 @@ is none), never the path. See [background work and metrics](/framework/core/back
 
 ## Request and response
 
+A handler reads what it needs from the request and returns (Java) or writes (Go) a response. Reading a body
+is always bounded by the body limit, and JSON is decoded strictly.
+
 <LangTabs>
 <TabItem label="Go">
 
-A handler uses the standard `*http.Request` and `http.ResponseWriter`. Read JSON bodies with
-`httpfw.DecodeJSON[T](r)`, which is strict:
+A handler uses the standard `*http.Request` and `http.ResponseWriter`. Write responses with
+`httpfw.JSON(w, status, value)`, `httpfw.Text`, `httpfw.HTML`, `httpfw.Bytes`, `httpfw.NoContent`,
+or `httpfw.Redirect`. Read JSON bodies with `httpfw.DecodeJSON[T](r)`, which is strict:
 
 - `415` unless the content type is `application/json`;
 - `413` over the body limit, by `Content-Length` or while reading, with `Connection: close`;
@@ -174,7 +268,9 @@ for you.
 | `queryRequired`, `queryInt(name, default)`, `queryLong`, `queryBool`, `queryEnum(name, Class, default)` | typed query parameters. A bad value is a `ValidationException` naming the parameter |
 | `header(name)`, `headers(name)` | case-insensitive |
 | `headers()` | every header by lower-case name (unmodifiable), for code that passes headers on |
-| `body()`, `bodyBytes()`, `bodyText()` | the raw body, limited by `http.max-body-bytes` or the route's own limit |
+| `remoteAddress()` | the connection's peer address, never a header (the [rate limiter](/framework/web/rate-limiting/#choosing-the-key) keys by it) |
+| `acceptsForms()` | whether the matched route was declared a [form route](#csrf-and-form-routes) |
+| `body()`, `bodyBytes()`, `bodyText()` | the raw body (a stream read once, or the bytes cached), limited by `http.max-body-bytes` or the route's own limit |
 | `json(Validator<T>)` | decode and validate a JSON body |
 | `context()` | the resolved `Context`. `IllegalStateException` on a route without `requiresContext` |
 | `correlationId()` | the request's correlation id |
@@ -203,6 +299,10 @@ JSON is Jackson 3 and strict. Header names and values containing CR or LF fail w
 </LangTabs>
 
 ## Validation
+
+Validation turns a malformed or out-of-range request into one `400` that names every problem, before your code
+acts on it. Write the rules next to the body type, so they are in one place and the OpenAPI document can
+describe them.
 
 <LangTabs>
 <TabItem label="Go">
@@ -257,6 +357,9 @@ translations; see [languages](/framework/ui/i18n/).
 
 ## Errors
 
+Callers, the generated TypeScript client and the platform all read errors the same way, so every failure
+has the same shape whether it came from the router, a validator, a use case or a crash.
+
 Every non-2xx response the framework produces has one envelope, content type `application/json`:
 
 ```json
@@ -275,7 +378,12 @@ Every non-2xx response the framework produces has one envelope, content type `ap
 | body over the limit | 413 | `PAYLOAD_TOO_LARGE` |
 | unsupported content type | 415 | `UNSUPPORTED_MEDIA_TYPE` |
 | server draining on shutdown | 503 | `UNAVAILABLE` |
+| a service the request needs is unavailable (an open circuit breaker) | 503 | `UNAVAILABLE`, with `Retry-After` |
 | uncaught exception | 500 | `INTERNAL` (message `internal error`; the cause is logged with the correlation id, never returned) |
+
+Return an expected outcome (not found, a conflict, a refused rule) as an error with its own status and code,
+so the caller can act on it. Let only the truly unexpected become `500 INTERNAL`: its message tells the caller
+nothing, by design, and the log line with the correlation id is where you find the cause.
 
 <LangTabs>
 <TabItem label="Go">
@@ -285,6 +393,11 @@ any `ServiceError`. A `*usecase.Error` is one, so a use case failure passes stra
 code, message and details. Any other error is `500 INTERNAL` with the message `internal error`; the cause and
 any panic are logged with the correlation id and never returned. A request the client abandoned is logged at
 debug and recorded as 499.
+
+An error that implements `httpfw.UnavailableError` (`Unavailable() (retryAfter time.Duration, ok bool)`) with `ok`
+true is answered `503 UNAVAILABLE` ("a service this request needs is unavailable") with `Retry-After` in whole
+seconds (at least 1), and its cause is logged at `WARN`. The HTTP client's circuit-breaker refusal is one (see
+[the HTTP client](/framework/web/http-client/#circuit-breaker)). A `ServiceError` is checked first.
 
 </TabItem>
 <TabItem label="Java">
@@ -303,14 +416,171 @@ can. `HttpErrors` also has `validation`, `unauthenticated`, `forbidden` and `not
 is an `HttpException` with status 400; the error-mapping middleware turns a thrown `HttpException` into the
 envelope.
 
+A failure that some module recognises as "a service this request needs is unavailable" is answered `503
+UNAVAILABLE` with `Retry-After` (whole seconds, at least 1) instead of `500`, its cause logged at `WARN`. Modules
+register a detector with `Unavailability` (in `framework-core`); the HTTP client module registers one for the
+circuit breaker's `CIRCUIT_OPEN` (see [the HTTP client](/framework/web/http-client/#circuit-breaker)).
+
 </TabItem>
 </LangTabs>
 
+### What is logged for a failed request
+
+When a caller reports "I got a `409` I did not expect", you need to find the one line that says which rule refused
+and where in the code. When a `500` happens, you need its cause, logged once, not three times by three layers. The
+error mapping and the access log are written so that both are true.
+
+A line about a failed request names the request by its correlation id, method and matched route pattern (never the
+path, the query or a body), and names the error with the standard error fields (`error`, `error_type`,
+`error_code`, `error_origin` and the others, described [below](#describing-an-error-on-a-log-line)). Which line is
+written depends on how the request ended:
+
+| The request ended with | Line |
+|---|---|
+| an expected outcome (a status below 500) | none of its own; the access line gains `error_code` and `error_origin` |
+| a `5xx` its maker already logged (a use case's `INTERNAL`) | none of its own; the access line gains `error_code`, and `error_origin` when the error has one |
+| a `5xx` service error nobody logged (in Java also a thrown `HttpException` with a status of 500 or more, or one answered with `HttpErrors.of` or `Outcome.failed`) | `ERROR` `request failed` |
+| any other error or exception, answered `500 INTERNAL` | `ERROR` `unhandled error` (Go) or `unhandled exception` (Java) |
+| a service the request needs is unavailable | `WARN` `service unavailable` |
+| (Java) an envelope the handler built itself with `HttpErrors.error`, `notFound` and the other helpers | none, whatever the status: the handler answered, and logs what it wants; the access line gains `error_code` and `error_origin` |
+
+In Java each message also ends with `(correlation id ...)`. A client that went away before the answer is logged at
+`DEBUG` and recorded as `499` (Go), and its line names no error.
+
+**One failure is one `ERROR` line.** The use-case runner logs every `INTERNAL` it returns and marks it reported (see
+[the write path](/framework/core/write-path/)); the error mapping checks that mark before it logs a `5xx`, so the
+runner's error is answered without a second line. An expected outcome (a `4xx`, a refused business rule, a
+not-found) is never an `ERROR` line.
+
+So a `409` that surprises you is found from its one access line: `error_code` says which rule refused, and
+`error_origin` the function and line that refused. An error the framework makes records where it was made: an
+`*httpfw.Error` has `Origin()`, a Java `HttpException` has `origin()` (an `ErrorOrigin`: the method that called its
+constructor or a subclass's). A Java `HttpException` has no stack trace, so this is what says where it came from;
+`HttpErrors.error` and its helpers and `Outcome.failed(status, code, message)` record their caller the same way, and
+`HttpErrors.of(error)` takes the origin the error carries. None of this is sent to the caller.
+
+<LangTabs>
+<TabItem label="Go">
+
+A handler that refuses (from `go/httpfw/errlog_test.go`):
+
+```go
+rt.Handle("POST /orders/{id}/cancel", func(http.ResponseWriter, *http.Request) error {
+	return httpfw.NewError(http.StatusConflict, "ORDER_NOT_OPEN", "The order is cancelled and cannot change.")
+})
+```
+
+Its access line holds `error_code=ORDER_NOT_OPEN` and an `error_origin` that names `errlog_test.go` and the line.
+A plain error returned with context (`loading the rates: dial tcp 10.0.0.7:443: connection refused`) is logged once,
+at `ERROR`, with `correlation_id`, `method=GET`, `route=/rates`, the `error` text and
+`error_type=*errors.errorString`.
+
+</TabItem>
+<TabItem label="Java">
+
+A handler that refuses (from `FailedRequestLogTest`):
+
+```java
+routes.post(
+    "/orders/{id}/cancel",
+    r -> {
+      throw new HttpException(409, "ORDER_NOT_OPEN", "The order is cancelled and cannot change.");
+    });
+```
+
+Called with `POST /orders/ord_1/cancel?token=secret`, its access line, as slf4j-simple prints it in the test run
+(key-value pairs first, then the message), holds the route pattern and not the path or the query:
+
+```text
+[main] INFO io.flowcatalyst.framework.http.access - error_code=ORDER_NOT_OPEN error_origin=http.FailedRequestLogTest.lambda$sendEveryKindOfRequestOnce$1 (FailedRequestLogTest.java:51) POST /orders/{id}/cancel 409 0ms cid=a5454b96-7648-4378-9b8a-2b7931789312
+```
+
+An exception nobody handled is logged once, at `ERROR`, with its stack trace after the line:
+
+```java
+routes.get(
+    "/rates",
+    r -> {
+      throw new IllegalStateException(
+          "loading the rates", new ConnectException("dial 10.0.0.7:443: connection refused"));
+    });
+```
+
+```text
+[main] ERROR io.flowcatalyst.framework.http.FrameworkMiddleware - correlation_id=3cb94bc4-cf89-46da-a95e-d588b6f3189f method=GET route=/rates error=loading the rates: dial 10.0.0.7:443: connection refused error_type=java.lang.IllegalStateException unhandled exception (correlation id 3cb94bc4-cf89-46da-a95e-d588b6f3189f)
+```
+
+An error type of your own that logs itself can say so by overriding `ServiceError.reported()`, and the error mapping
+then does not log it again.
+
+</TabItem>
+</LangTabs>
+
+### Describing an error on a log line
+
+The framework describes every failure it logs the same way (the use-case runner, the HTTP error mapping, a dispatch
+or scheduled-job handler, a loop run, a turn over every client), and an application uses the same call for its own
+lines, so every failure in the logs reads alike. In Go that is package `errlog`; its fields and options are on
+[tracing and logging](/framework/core/tracing-and-logging/). In Java it is `ErrorLog` in `framework-core`:
+
+```java
+ErrorLog.add(LOG.atError(), new RuntimeException("nightly import", ImportException.of("rates.csv")))
+    .log("import of {} failed", "rates.csv");
+```
+
+```text
+[main] ERROR io.flowcatalyst.framework.core.ErrorLogTest - error=nightly import: import of rates.csv failed error_type=io.flowcatalyst.framework.core.ErrorLogTest$ImportException error_code=IMPORT_FAILED error_origin=core.ErrorLogTest.aLineCarriesTheFieldsAndTheThrowable (ErrorLogTest.java:176) import of rates.csv failed
+```
+
+`ErrorLog.add` puts the fields on the line as SLF4J key-value pairs and still gives the exception to the logger, so
+the stack trace is printed. How the pairs are written is the logging backend's business: a JSON encoder writes them
+as fields, Logback's pattern layout needs `%kvp`, and slf4j-simple writes `key=value` in front of the message, as
+above. `ErrorLog.fields(failure)` returns the same fields as a map.
+
+| Field | What it holds |
+|---|---|
+| `error` | the whole text: the exception's message and the messages of its causes, outermost first, joined with `": "`. For a `ServiceError` value, its message |
+| `error_type` | the class that failed: the first in the cause chain that is not only context around another exception, so the database's exception under `new RuntimeException("loading order 7", e)`. Context is an exception that has a cause and whose class is exactly `RuntimeException`, `Exception`, `ExecutionException`, `CompletionException` or `UncheckedIOException` |
+| `error_kind` | a `UseCaseError`'s kind (`INTERNAL`) |
+| `error_code` | the code of a `UseCaseError`, an `HttpException` or any `ServiceError` |
+| `error_origin` | where the error was made, as `ErrorOrigin` prints it: `orders.CancelOrder.execute (CancelOrder.java:41)`, the last element of the package, the class, the method, the file and the line |
+| `error_cause`, `error_cause_type` | the cause an error value carries outside its own message (see the [write path](/framework/core/write-path/)) |
+
+An exception type of your own adds its fields by implementing `ErrorFields`. Give only what is safe to log, such as
+codes and ids, never a value a caller sent. `ErrorOrigin.outside(Type.class)` in its constructor records where it
+was made: the first method on the stack that does not belong to the given type or a subtype, so a subclass's
+constructor and a static factory on the type are skipped. It reads a few frames with `StackWalker` and builds no
+stack trace.
+
+```java
+ImportException(String message, @Nullable Throwable cause) {
+  super(message, cause);
+  this.origin = ErrorOrigin.outside(ImportException.class);
+}
+
+public Map<String, String> errorFields() {
+  Map<String, String> fields = new LinkedHashMap<>();
+  fields.put(ErrorLog.CODE, "IMPORT_FAILED");
+  if (origin != null) {
+    fields.put(ErrorLog.ORIGIN, origin.toString());
+  }
+  return fields;
+}
+```
+
 ## Middleware
 
+Middleware is code that runs around a handler: it can look at the request, short-circuit with its own answer,
+or change the response. Use it for something that applies to many routes (a security header, an audit line, a
+rate limit); put logic that belongs to one endpoint in its handler.
+
 The fixed middleware cannot be removed. Outermost first: **correlation id**, **error mapping**, **access log**
-(method, route pattern, status, duration, correlation id; never a query string or a body). Yours runs inside
-those. On a route that requires a context, application middleware runs after context resolution.
+(method, route pattern, status, duration, correlation id, and for a request that ended with an error `error_code`
+and `error_origin`; never a query string or a body). Yours runs inside those. On a route that requires a context,
+application middleware runs after context resolution.
+
+The server's own health, metrics and (Go) profiling endpoints are not wrapped by the application's global
+middleware, so a global rate or concurrency limit, or an authentication check, never stops a probe or a scrape.
 
 <LangTabs>
 <TabItem label="Go">
@@ -321,8 +591,9 @@ rt.Handle("GET /export", export, httpfw.With(rateLimit)) // per route
 ```
 
 `httpfw.SecurityHeaders()` is middleware that adds `Referrer-Policy: same-origin`, `X-Frame-Options: DENY`
-and the baseline `Content-Security-Policy` to responses that lack them. `X-Content-Type-Options: nosniff` is
-already on every response. HSTS is the TLS terminator's job.
+and the baseline `Content-Security-Policy` to responses that lack them (pass an `spa.CSP` to use another policy).
+`X-Content-Type-Options: nosniff` is already on every response, and the SPA's own answers carry these headers. HSTS
+is the TLS terminator's job.
 
 </TabItem>
 <TabItem label="Java">
@@ -345,11 +616,20 @@ ones. A middleware may short-circuit by returning without calling `next`.
 </TabItem>
 </LangTabs>
 
+Choose between global and route middleware by what the middleware needs. Global middleware runs before routing,
+so it sees every request, those with no route included, but has no route and no resolved context. Route
+middleware runs only for its route, after the context is resolved, so it can use the caller's client and
+principal. A rate limit keyed by the client therefore belongs on the route (see [rate
+limiting](/framework/web/rate-limiting/#using-the-middleware)).
+
 **Correlation id.** The `X-Correlation-Id` request header is used when it matches `[A-Za-z0-9._-]{1,100}`;
 otherwise one is generated (an invalid supplied value is replaced, not rejected). It is echoed on every
 response, including errors and 404s, and is available to handlers and in the resolved `Context`.
 
 ## A route's own body limit
+
+A body limit stops a caller from making the server read, and hold, an arbitrarily large body. Keep the global
+limit small and raise it only on the routes that need it.
 
 `http.max-body-bytes` (5 MiB) applies to every route unless the route sets its own, larger or smaller. This is
 how an upload route accepts photos while the rest of the API stays small.
@@ -376,14 +656,19 @@ routes.bind(NOTE, r -> Outcome.ok(new Echo(r.body().text().length())), RouteOpti
 
 The limit applies once the route is matched: a declared `Content-Length` over it is `413 PAYLOAD_TOO_LARGE`
 before the handler runs, and reading past it is `413` too. Paths with no route, `405` answers and `OPTIONS`
-keep the global limit, and global middleware (which runs before routing) reads under the global limit. A
-negative or zero limit is rejected at start-up.
+keep the global limit, and global middleware (which runs before routing) reads under the global limit. A body
+over the limit closes the connection after the `413`. In Go, a `MaxBody` below 1 is a start-up problem; in Java a
+negative limit is `IllegalArgumentException`, and `with(...)`, `acceptingForms()` and `Routes.bind` keep a route's
+limit.
 
 ## Context and authentication
 
 A route declared as requiring a context gets its `Context` from a **context resolver**, which throws a `401
 UNAUTHENTICATED` error when it cannot resolve. Start-up fails, naming the route, if any route requires a
-context and no resolver was provided.
+context and no resolver was provided. In Java the resolver is a service you provide, `Context resolve(Request
+request) throws Exception`; in Go it is the `ContextResolver` given to `NewServer` (`httpfw.WithResolver`), and a
+route gets a context when it is registered with `HandleContext` or `RequiresContext()`. In Go the framework then
+replaces the context's correlation id with the request's.
 
 The framework's resolver is the auth module (`AuthModule` in Java, package `auth` in Go): every context route
 is authenticated by the session cookie or a platform bearer token, with CSRF rules for cookie requests and a
@@ -395,19 +680,57 @@ placeholder resolver of your own is fine in tests; see [context](/framework/core
 For a request authenticated by a session cookie, an unsafe method (anything but `GET`, `HEAD`, `OPTIONS`) is
 checked by the **sessions guard**: `Sec-Fetch-Site` must be `same-origin` or `none`; without it `Origin` must
 equal the public base URL's origin; with neither header the request is refused with `403 CROSS_ORIGIN_REQUEST`.
-Then any body must be `application/json` or `application/*+json` (`415` otherwise). There is no synchroniser
-token. Bearer requests are not checked. The full rules are in [sessions and
-login](/framework/web/sessions-and-login/).
+Then any body (a length above zero, or a `Transfer-Encoding`) must be `application/json` or
+`application/*+json` (`415 UNSUPPORTED_MEDIA_TYPE` otherwise). There is no synchroniser token. Bearer requests are
+not checked. A refusal is logged at INFO with the method, the path and the two header values (cut to 100
+characters, control characters replaced). The full rules are in [sessions and
+login](/framework/web/sessions-and-login/); the session module applies the guard itself.
 
 A route that [server-rendered pages](/framework/ui/server-rendered/) post native forms to is declared as a
 **form route**: `RouteOptions.acceptForms()` in Java, `httpfw.AcceptForms()` in Go. The guard then also accepts
-`application/x-www-form-urlencoded` and `multipart/form-data` on it, after the same provenance checks. Every
-other route keeps the JSON-only rule, and a typed operation cannot be a form route.
+`application/x-www-form-urlencoded` and `multipart/form-data` on it, after the same provenance checks, which
+still run first: a form post without `Sec-Fetch-Site: same-origin` or `none`, or a matching `Origin`, is `403`.
+Every other route keeps the JSON-only rule, `text/plain` or a missing content type is still `415` on a form route,
+and bearer requests are unaffected. A typed operation cannot be a form route (`Routes.bind` throws
+`IllegalArgumentException` in Java). In Go the router records the flag on the matched route before the context
+resolver and the middleware run, and the guard reads it from the request.
 
-In Go, `httpfw.PublicFormGuard(base)` is the variant for an application's own public `POST` routes (a sign-up
-form): a request with neither header passes, and the body must still be JSON.
+<LangTabs>
+<TabItem label="Go">
+
+```go
+rt.HandleContext("POST /orders", createOrder, httpfw.AcceptForms())
+```
+
+The guard is `httpfw.SessionsGuard(publicBaseURL)` (`Origin` is compared with the public base URL's scheme, host and
+port, default ports dropped). `httpfw.PublicFormGuard(base)` is the variant for an application's own public `POST`
+routes (a sign-up form): a request with neither header passes, and the body must still be JSON, for every caller and
+on every route. Both are a `*CSRFGuard`; call `Check(r)` in a handler or put `Middleware()` on a route:
+
+```go
+rt.Handle("POST /signup", signup, httpfw.With(httpfw.PublicFormGuard(base).Middleware()))
+```
+
+</TabItem>
+<TabItem label="Java">
+
+`RouteOptions.acceptForms()` starts a form route's options, and `.acceptingForms()` turns an existing
+`RouteOptions` into one. `Request.acceptsForms()` tells whether the matched route was declared so.
+
+</TabItem>
+</LangTabs>
 
 ## Server-sent events
+
+A server-sent event stream keeps one response open and writes events to it as they happen, so a page can show
+changes without polling. The framework's streams handle the parts that are easy to get wrong: a client that
+reconnects gets what it missed (from your own log, by event id), an idle stream sends a heartbeat comment, and
+streams end cleanly at shutdown.
+
+Use a framework stream when the events already live in a table of your own with an increasing id, and you want
+to serve them directly. For updates that follow changes to your data, across replicas, with tickets and rules
+for who may listen, use [push](/framework/web/push/) instead; for server-rendered pages, see the [Datastar
+helpers](#datastar).
 
 Both languages serve `text/event-stream` routes with heartbeats, `Last-Event-ID` replay from the application's
 own log, and an end on shutdown before the drain.
@@ -421,9 +744,11 @@ Package `httpfw/sse`. The handler subscribes to its own live source first, then 
 return sse.Serve(w, r, live, sse.Options{Replay: replayFrom(history, &calls), ReplayLimit: 2})
 ```
 
-`ReplayLimit` defaults to 1000 and `Heartbeat` to 25 s. `Serve` returns when the client goes, when the live
-channel is closed (the client reconnects with its last id) or when shutdown begins. `http.request-timeout` does
-not cut a stream. The event log, its fan-out to the instances and its retention are the application's.
+`ReplayLimit` (the page size of the replay) defaults to 1000 and `Heartbeat` to 25 s. `Serve` returns when the
+client goes, when the live channel is closed (the client reconnects with its last id) or when shutdown begins
+(`httpfw.Draining`), so an open stream never holds the drain. `http.request-timeout` does not cut a stream. An
+`sse.Event` is an `ID` (0 sends no `id:` line), a `Type` (a line break in it is an error) and `Data`. The event
+log, its fan-out to the instances and its retention are the application's.
 
 </TabItem>
 <TabItem label="Java">
@@ -441,9 +766,11 @@ streams.publish(new SseEvent(row.id(), row.type(), row.payloadJson()));
 ```
 
 `publish` is in-process and never blocks. Each instance publishes what its own tail of the shared log reads, so
-any instance serves any stream. A stream ends when the client goes, when it falls more than 256 events behind
-(it is sent what it held and reconnects with its last id), when the replay throws, and when `closeAll()` runs,
-which the HTTP module registers with `HttpServer.beforeDrain`.
+any instance serves any stream (an instance can wake its tail with PostgreSQL `NOTIFY` and poll as a safety net).
+The replay is asked for pages with `Replay.after(lastId, 1000)`; `serve(request, filter)` without a replay starts
+live. A stream ends when the client goes, when it falls more than 256 events behind (`EventStreams.BUFFER`; it is
+sent what it held and reconnects with its last id), when the replay throws (logged at WARN), and when `closeAll()`
+runs, which the HTTP module registers with `HttpServer.beforeDrain`. A stream opened after `closeAll` ends at once.
 
 </TabItem>
 </LangTabs>
@@ -461,8 +788,21 @@ For pushing events to browsers and apps through a managed service rather than se
 
 ## Idempotency-Key
 
-A write sent twice runs once. This is for clients with offline queues that replay what they could not confirm.
-It is route middleware on a route that requires a context.
+A phone sends `POST /claims`, the connection drops, and the answer never arrives. Did the claim get created? The
+phone cannot know, so it has two bad choices: send it again and risk a duplicate, or give up and risk losing it.
+An **idempotency key** removes the dilemma. The client puts a unique key of its own in the `Idempotency-Key`
+header, and sends the same key with every retry of the same request. The server runs the first one and answers
+every repeat with the stored answer, so the client can retry as often as it needs to.
+
+A write sent twice runs once. This is for clients with offline queues that replay what they could not confirm
+(a phone app, a handheld), and for any caller that retries a `POST`. The
+framework's own [HTTP client](/framework/web/http-client/#retries) retries a `POST` only when it carries an
+idempotency key. It is route middleware on a route that requires a context, because a key is scoped to the
+caller: two users can use the same key without colliding.
+
+It does not replace the write path's own protections: the aggregate's version check still stops two different
+requests from overwriting each other, and a receiver's `once` step still guards platform deliveries. Use the key
+for client retries of the same request.
 
 <LangTabs>
 <TabItem label="Go">
@@ -508,15 +848,18 @@ Middleware<Request, Response> once =
 | a key that is not 1 to 200 printable ASCII characters, or the header twice | `400 IDEMPOTENCY_KEY_INVALID` |
 | a key on a request whose context has no principal | `400 IDEMPOTENCY_KEY_UNSUPPORTED` (it cannot be scoped to a caller) |
 | the first request with a key (per client, principal and key) | runs; a `2xx` answer with a body is kept (status, `Content-Type`, body) |
-| the same method, path, query and body again | the kept answer, with `Idempotency-Replayed: true`. Other headers of the first answer are not kept |
+| the same method, path, query and body again | the kept answer, with `Idempotency-Replayed: true`. Other headers of the first answer (`Location`, `Set-Cookie`) are not kept |
 | again while the first still runs | waits for it (10 s) and gets its answer; `409 IDEMPOTENCY_IN_PROGRESS` when the wait runs out |
 | another request under the same key | `422 IDEMPOTENCY_KEY_REUSED` |
-| the first failed (not `2xx`, an exception, or a streamed body) | its key is freed, so a retry does the work |
+| the first failed (not `2xx`, an exception or panic, or a streamed body: one the handler flushed before it returned) | its key is freed, so a retry does the work |
 | the key is older than the retention | taken over: the request runs again |
 | the first never finished and took the key over 5 minutes ago | taken over; the stuck one can no longer complete or free the key |
 
-A request is identified by the SHA-256 of `METHOD SP path "?" query LF body`. The body is read within the
-route's limit and cached, so the handler reads the same bytes.
+A request is identified by the SHA-256 of `METHOD SP path "?" query LF body`, with the path and query as sent.
+The body is read within the route's limit and cached, so the handler reads the same bytes. Spaces around the key
+are not part of it. Each request that tries to take a key makes a random token, and only the request holding the
+key's token can complete or free it. In Go, the middleware on a route that resolves no context fails with `500`:
+put it only on routes that require a context.
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -524,32 +867,55 @@ route's limit and cached, so the handler reads the same bytes.
 | `idempotency.wait` | `10s` | how long a repeat waits for the first request's answer |
 | `idempotency.in-flight-timeout` | `5m` | how long an unfinished reservation holds its key |
 
+In Go these are the options `Retention`, `Wait` and `InFlightTimeout` of `idempotency.New`; in Java they are
+the settings above, read by `IdempotencyDatabaseModule`, or `Idempotency.Options(retention, maxWait,
+inFlightTimeout)` in code (`Idempotency.Options.defaults()` is 24 h, 10 s, 5 min), passed as
+`Idempotency.middleware(store, clock, options)`. The Java database module provides the store as a
+`DatabaseIdempotencyStore` and runs the loop `http-idempotency-prune` every hour, deleting expired keys 1000 at a
+time. Both Java stores pass the shared `IdempotencyStoreContract` tests, and the table is the one the Go package
+uses. In Java, use the
+database store in any deployed service: the memory store keeps keys in one process, so a retry that reaches
+another replica, or arrives after a restart, runs again.
+
 ## CORS
 
-Off by default. Setting `http.cors.allowed-origins` turns it on for every response.
+Browsers refuse to let a page on one origin read answers from another unless the server says it may (CORS). You
+do **not** need it for the SPA the application serves itself, which is on the same origin as the API. Turn it on
+only for a browser application hosted on another origin that calls your API with a bearer token.
+
+Off by default. Setting `http.cors.allowed-origins` turns it on for every response. In Java,
+`Routes.cors(CorsPolicy)` installs a policy in code instead; there is one per application.
 
 | Setting | Default |
 |---|---|
 | `http.cors.allowed-origins` | empty: CORS off. Entries are `scheme://host[:port]` with no path, or the single entry `*` |
 | `http.cors.allowed-methods` | `GET, HEAD, POST, PUT, PATCH, DELETE` |
-| `http.cors.allowed-headers` | `Content-Type, Authorization, DPoP, X-Correlation-Id, Idempotency-Key, Last-Event-ID` |
-| `http.cors.exposed-headers` | `X-Correlation-Id, Idempotency-Replayed` |
+| `http.cors.allowed-headers` | `Content-Type, Authorization, DPoP, X-Correlation-Id, Idempotency-Key, Last-Event-ID, traceparent, tracestate` |
+| `http.cors.exposed-headers` | `X-Correlation-Id, Idempotency-Replayed, traceparent` |
 | `http.cors.max-age` | `10m` (at most 24h in Go) |
 
 - The middleware runs just inside the correlation id, outside the error mapping, so error answers, `404`s and
   refusals carry the headers too.
-- A request with an allowed `Origin` gets `Access-Control-Allow-Origin`, `Access-Control-Expose-Headers` and
-  `Vary: Origin`. Another origin gets only `Vary: Origin`. A request without `Origin` is untouched.
+- A request with an allowed `Origin` gets `Access-Control-Allow-Origin` (the origin, or `*` for the wildcard),
+  `Access-Control-Expose-Headers` and `Vary: Origin`. In Java another origin gets only `Vary: Origin` and a request
+  without `Origin` is untouched; in Go every response carries `Vary: Origin` while CORS is on. Either way the
+  browser withholds the answer from a page on another origin.
 - A preflight (`OPTIONS` with `Access-Control-Request-Method`) from an allowed origin asking for an allowed
-  method and headers is `204`. In Java any other preflight is `403 CORS_REFUSED`. In Go the preflight is answered
-  before the application's middleware and the context resolver run, so it is never authenticated.
+  method and headers is `204` with `Access-Control-Allow-Methods`, `Access-Control-Allow-Headers` and
+  `Access-Control-Max-Age`. In Java any other preflight is `403 CORS_REFUSED`. A plain `OPTIONS` keeps the router's
+  `204` with `Allow`. In Go the preflight is answered before the application's middleware and the context resolver
+  run, so it is never authenticated (a browser sends no credentials with one).
 - **Credentials are never allowed.** `Access-Control-Allow-Credentials` is never sent and there is no setting
-  for it, so the session cookie is never usable across origins. CORS is for callers that hold a bearer token.
+  for it, so the session cookie is never usable across origins. CORS is for callers that hold a bearer token
+  (`Authorization` is an allowed header); the sessions CSRF guard still refuses a cookie-authenticated unsafe
+  request from another origin.
 - A malformed origin, method or header name fails start-up naming the setting.
 
 ## Datastar
 
-For server-driven pages, the framework follows the Datastar 1.0 SDK wire format (HTTP specification section 10).
+Datastar is the browser library the [server-rendered UI](/framework/ui/server-rendered/) uses: the page sends its
+state (signals) to the server, and the server answers with a stream of HTML patches and signal updates. For
+server-driven pages, the framework follows the Datastar 1.0 SDK wire format (HTTP specification section 10).
 In Java it is `io.flowcatalyst.framework.http.datastar`; in Go it is package `ds` in the [`go/ui`
 module](/framework/ui/server-rendered/#datastar-helpers).
 
@@ -567,10 +933,13 @@ routes.get(
 ```
 
 - `Datastar.signals(request)` returns the client's signals as a `JsonNode`: the JSON in the `datastar` query
-  parameter for `GET`, `HEAD` and `DELETE`, otherwise the JSON body. A body above 1 MiB is `413`. Absent or
-  invalid signals are a `ValidationException`.
-- `Datastar.stream(request, events)` runs your callback with a `ServerSentEventGenerator` and streams
-  `text/event-stream`. The stream ends when the callback returns.
+  parameter for `GET`, `HEAD` and `DELETE` (where Datastar 1.0.5 sends no body), otherwise the JSON
+  body. A body above 1 MiB (`Datastar.MAX_SIGNAL_BYTES`) is `413 PAYLOAD_TOO_LARGE`.
+  `Datastar.signals(request, SomeRecord.class)` decodes them to a record. Absent or invalid signals are a
+  `ValidationException`.
+- `Datastar.stream(request, events)` runs your `Datastar.Events` callback with a `ServerSentEventGenerator` and
+  streams `text/event-stream`. It is a callback because the body is written after the handler returns. The stream
+  ends when the callback returns.
 - Generator methods: `patchElements(html[, options])` (`selector`, `mode`, `useViewTransition`, `namespace`,
   `eventId`, `retry`), `patchSignals(json[, options])` (`onlyIfMissing`, `eventId`, `retry`), `remove(selector)`
   and `close()`. There is no `executeScript`; patch a `<script>` element instead.
@@ -595,10 +964,19 @@ such as `http.prot`) fails start-up as unknown, listing the keys below.
 | `http.metrics.enabled` | boolean | `false`. When true, mounts the Prometheus endpoint |
 | `http.metrics.path` | string | `/metrics` |
 | `http.metrics.bearer-token` | secret | none. When set, scrapes need it (compared in constant time in Go). Enabling metrics without a token logs a warning in Go |
-| `http.sse.heartbeat` | duration | `25s` (Java) |
+| `http.sse.heartbeat` | duration | `25s` (Java; in Go the `Heartbeat` option of `sse.Serve`) |
 | `http.cors.*` | | see [CORS](#cors) |
+| `http.profiling.enabled` | boolean | `false` (Go). When true, serves the runtime's profiles; see [Profiling](#profiling-go) |
+| `http.profiling.bearer-token` | secret | none (Go). Required when profiling is enabled |
+
+In Java the module is `JettyHttpModule` (module id `http`), running Jetty 12 core handlers with virtual threads for
+request execution. `http.max-body-bytes` may not be negative.
 
 ## Health endpoints
+
+Your orchestrator or load balancer uses two questions: is the process alive (restart it if not), and is it ready
+for traffic (send it requests only if so). Point the liveness probe at `/health/live` and the readiness probe at
+`/health/ready`.
 
 Registered by the module, with no authentication and no context.
 
@@ -612,10 +990,30 @@ Registered by the module, with no authentication and no context.
 {"status":"DEGRADED","checks":{"platform":{"status":"DOWN","reason":"IllegalStateException: platform unreachable","informational":true},"good":{"status":"UP"}}}
 ```
 
-Add your own checks with the application's health registry; see [modules and
-lifecycle](/framework/core/modules-and-lifecycle/).
+Add your own checks with the application's health registry (`app.health().add(name, check)` in Java); see
+[modules and lifecycle](/framework/core/modules-and-lifecycle/). Make a check critical only when the replica really cannot
+serve without the thing it checks. A dependency that other replicas share (another service, the platform) is
+better informational: if it is down for one replica it is down for all, and taking them all out of the load
+balancer turns a partial outage into a complete one.
+
+## Profiling (Go)
+
+When a Go service uses too much memory or CPU in production, a runtime profile shows where. With
+`http.profiling.enabled` (default `false`) the server serves the Go runtime's profiles under `/debug/pprof`:
+`heap`, `allocs`, `goroutine`, `block`, `mutex` and `threadcreate` as they stand, `profile` (a CPU profile over
+`?seconds=`, 1 to 60, default 30) and `trace` (an execution trace over `?seconds=`, 1 to 30, default 1).
+
+Every profile needs `Authorization: Bearer` with `http.profiling.bearer-token`, and enabling profiling without that
+secret fails start-up, because a profile shows memory contents and goroutines. Enabling it logs a warning. Fetch one
+with `curl -H 'Authorization: Bearer ...' -o heap.pb.gz` and open it with `go tool pprof`. The framework does not
+import `net/http/pprof`, so nothing is registered on `http.DefaultServeMux`. There is no Java counterpart; use the
+JVM's own tools there.
 
 ## Graceful shutdown
+
+A deploy replaces replicas one by one. Without a drain, every request a replica is working on when it stops is
+cut off. With it, the replica stops taking new work, tells the load balancer it is not ready, and finishes what
+it has.
 
 On shutdown the server first marks itself draining: new requests get `503 UNAVAILABLE` with `Connection:
 close`, and `/health/ready` is down. It then runs the **before-drain hooks**, stops accepting, lets in-flight
@@ -628,9 +1026,15 @@ before-drain hook.
 <LangTabs>
 <TabItem label="Go">
 
-`net/http` does not cancel a request's context on drain. Two things end a long-lived response: the channel
-`httpfw.Draining(r)`, closed for every request when shutdown begins, and the hooks registered with
-`Server.BeforeDrain(func(ctx))`, which run in registration order with a context that ends with the grace.
+`NewServer` returns a `*httpfw.Server`; `Port()` is valid once the application has started. On shutdown the
+application waits for the server for `http.shutdown-grace` (`ShutdownGrace()`) rather than `app.shutdown.drain`, and
+closes what is still running after it.
+
+`net/http` does not cancel a request's context on drain. Two things end a long-lived response, after the server has
+started refusing new requests and before it waits for the ones in flight: the channel `httpfw.Draining(r)`, closed
+for every request when shutdown begins (a dispatcher that no `Server` runs, as in a test, never closes it), and the
+hooks registered with `Server.BeforeDrain(func(ctx))`, which run in registration order with a context that ends with
+the grace.
 
 ```go
 select {
@@ -652,6 +1056,7 @@ answered with `net/http`'s own plain-text `400`, not the envelope.
 </TabItem>
 <TabItem label="Java">
 
+In-flight requests still running after `http.shutdown-grace` are interrupted.
 `HttpServer.beforeDrain(Runnable)` adds an action that runs when shutdown begins. A module's own `shutdown`
 hook is too late, because the HTTP module is listed last and so its `shutdown` (the drain) runs first. Actions
 run once, in the order added, on the stopping thread; one that throws is logged at WARN and the rest still run.
@@ -673,8 +1078,8 @@ server.beforeDrain(
 <TabItem label="Go">
 
 The orders demo and the package tests drive the compiled route table with `httptest`; `httpfw.Compile`
-builds the handler without binding a port. A conformance vector of 86 requests checks the SPA behaviour byte for
-byte against the Java implementation.
+builds the handler without binding a port. A shared test file of 86 requests checks that the Go SPA support
+answers exactly as the Java one does (status, headers and body).
 
 </TabItem>
 <TabItem label="Java">
@@ -694,3 +1099,30 @@ TestResponse response = TestClient.of(routes).get("/ping").header("X-Correlation
 </LangTabs>
 
 See [testing](/framework/testing/testing/).
+
+## Common mistakes
+
+- **Listing the Java HTTP module before other modules.** The port opens in its `started` hook, so a module listed
+  after it is still starting while requests arrive. List `JettyHttpModule` last.
+- **Registering routes too late.** Register in `boot` (Java) or before `httpfw.NewServer` (Go). Registering after
+  the server has started listening throws `IllegalStateException` in Java; registering after the server was
+  built panics in Go.
+- **Expecting `/orders/` to reach `/orders`.** A trailing slash is a different path and nothing redirects. Link to
+  the exact pattern.
+- **Returning a plain error for an expected outcome.** In Go, an error that is not an `*httpfw.Error`, a
+  `ServiceError` or an `UnavailableError` becomes `500 INTERNAL` with the message `internal error`; in Java, so
+  does any exception that is not an `HttpException` or recognised as unavailable. Return the error with its status and code (`httpfw.NewError`, `HttpErrors.error`, a use
+  case's error) so the caller can act on it.
+- **Raising `http.max-body-bytes` for one upload route.** Every route then accepts large bodies. Give the upload
+  route its own limit with `MaxBody` / `maxBodyBytes`.
+- **A client or principal key in global middleware.** Global middleware runs before context resolution and sees no
+  context. Put such middleware on the route.
+- **Keeping a stream open with no before-drain action.** The drain then waits for the whole shutdown grace. End
+  long-lived responses when `Draining(r)` closes (Go) or in a `beforeDrain` action (Java); the framework's event
+  streams already do, Datastar streams do not.
+- **Turning on CORS for the application's own SPA.** It is on the same origin and needs none. CORS never allows
+  credentials, so it cannot be used to share the session cookie with another origin either.
+- **An `Idempotency-Key` route without a principal.** The key is scoped to the caller, so a request with a key on a
+  context with no principal is refused with `400 IDEMPOTENCY_KEY_UNSUPPORTED` rather than run unprotected.
+- **Treating `DEGRADED` as down.** `/health/ready` answers `200` with `"status":"DEGRADED"` when only informational
+  checks fail. A probe that compares the body's status with `UP` would take a working replica out.

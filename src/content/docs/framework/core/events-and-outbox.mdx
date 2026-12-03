@@ -1,0 +1,315 @@
+---
+title: "Events, outbox, and dispatch jobs"
+description: "How domain events, audit rows, dispatch jobs, and durable timers are written in the same transaction as your aggregate via the transactional outbox."
+sources:
+  - "fw:docs/contracts/write-path.md"
+  - "fw:go/usecase"
+  - "fw:go/event"
+  - "fw:framework-usecase/src/main/java/io/flowcatalyst/framework/usecase"
+  - "fw:examples/orders-demo"
+  - "fw:go/examples/orders-demo"
+---
+
+import { TabItem } from '@astrojs/starlight/components';
+import LangTabs from '../../../../components/LangTabs.astro';
+
+When a use case commits a change, other services often need to react to it: billing wants to know an
+order was placed, a webhook needs to go out to a partner, or a reminder must fire three days later.
+Writing to your database and publishing to the platform in two separate steps fails whenever the
+process crashes between them.
+
+The framework solves this with the **transactional outbox**: the [write path](/framework/core/write-path/)
+runner writes your domain events, any dispatch jobs, any durable timers, and an audit row into an
+`outbox_messages` table in the **same PostgreSQL transaction** as your aggregate change. Either all
+of it commits or none of it does. The platform's outbox processor reads committed rows and delivers
+them afterwards.
+
+## Domain events
+
+A domain event carries **metadata** (id, type, source, subject, time, correlation, principal) and
+its own **data fields**. The type has four lowercase segments, `application:domain:aggregate:action`,
+each matching `[a-z][a-z0-9-]*`.
+
+<LangTabs>
+<TabItem label="Go">
+
+An event is a struct with JSON-tagged data fields and its `event.Metadata` tagged `json:"-"` (the
+framework refuses to marshal `Metadata`, so a missing tag fails immediately):
+
+```go
+var Placed = event.MustType("orders:sales:order:placed")
+
+// OrderLineAdded is the result of add-line.
+type OrderLineAdded struct {
+	Meta           event.Metadata `json:"-"`
+	OrderID        domain.OrderID `json:"orderId"`
+	LineID         domain.LineID  `json:"lineId"`
+	SKU            string         `json:"sku"`
+	Quantity       int32          `json:"quantity"`
+	UnitPriceCents int64          `json:"unitPriceCents"`
+	LineCount      int            `json:"lineCount"`
+}
+
+func (e OrderLineAdded) Metadata() event.Metadata { return e.Meta }
+```
+
+`event.Factory.Metadata(cx, type, subjectID)` fills the metadata. Payloads are serialised with
+`encoding/json/v2` to match Java's wire format (`Instant` timestamps, float formatting, string
+escaping). Use pointers with `omitzero` for optional fields; a nil slice serialises as `[]`.
+
+</TabItem>
+<TabItem label="Java">
+
+A domain event is a record implementing `DomainEvent`, with `EventMetadata metadata()` first:
+
+```java
+public static final EventType PLACED = new EventType("orders", "sales", "order", "placed");
+
+public record OrderPlaced(EventMetadata metadata, String orderId, String customer)
+    implements DomainEvent {}
+```
+
+`events.metadata(context, OrderEvents.PLACED, order.id())` (from `Events`, provided by
+`UseCaseModule`) fills the metadata. The event's **data payload is the record's own fields** as JSON
+(Jackson 3; records only), excluding `metadata`. Keep event records plain: strings, numbers, nested
+records, and lists.
+
+</TabItem>
+</LangTabs>
+
+The factory fills in:
+
+| Field | Value |
+|---|---|
+| event id | a TSID |
+| spec version | `1.0` |
+| type | `orders:sales:order:placed` (`application:domain:aggregate:action`) |
+| source | `orders:sales` |
+| subject | `sales.order.<id>` (`domain.aggregate.id`) |
+| time | from the injected clock |
+| correlation id, principal id | from the `Context` |
+| causation id, execution id | from the `Context` when present |
+| message group | `sales:order:<id>` (`domain:aggregate:id`), keeping one aggregate's events in order (`withMessageGroup(group)` changes it) |
+
+The event type must also exist on the platform for it to be delivered. Declare it in code and push
+it with [definition sync](/framework/flowcatalyst/module/).
+
+## The transactional outbox
+
+The runner writes outbox rows into `outbox_messages` in the exact format the FlowCatalyst SDKs and
+platform outbox processor expect (see [The transactional outbox](/concepts/outbox/)):
+
+- **Event rows** (`type = EVENT`): carry the event's message group, `CreateEventDto` JSON, status
+  `0`, `deduplicationId` = the event id, and `clientCode` = the `Context`'s `ClientId` (which must
+  be the platform's **client code** such as `acme`, not `clt_...`; see [Context](/framework/core/context/)).
+  In `_platform` context, `clientCode` is omitted from the JSON payload while `client_id` holds
+  `_platform`. Principal and execution id travel in `contextData`.
+- **Audit rows** (`type = AUDIT_LOG`): carry `CreateAuditLogDto` JSON with the entity type and id
+  from the plan's first aggregate (or the event subject), `operation` = the use case name,
+  principal, time, correlation id, and client.
+- **Opt-in command audit data:** A command's fields are recorded in the audit row **only** if the
+  command opts in. Never include secrets in audit data.
+- **Impersonation / operator attribution:** When the `Context` has an operator acting for a worker,
+  `operatorId` and `operatorType` are recorded in both the event's `contextData` and the audit row's
+  `operationData`.
+
+<LangTabs>
+<TabItem label="Go">
+
+Implement `usecase.AuditData`, returning ordered fields with `usecase.Field(...)`:
+
+```go
+func (c PlaceOrder) AuditData() []usecase.AuditField {
+	return []usecase.AuditField{usecase.Field("customer", c.Customer)}
+}
+```
+
+Go and Java write identical `outbox_messages` rows and payload shapes, so the platform outbox
+processor treats both languages the same way.
+
+</TabItem>
+<TabItem label="Java">
+
+Implement `AuditData`:
+
+```java
+public record PlaceOrder(String customer) implements AuditData {
+  @Override
+  public Map<String, Object> auditData() {
+    return Map.of("customer", customer);
+  }
+}
+```
+
+</TabItem>
+</LangTabs>
+
+:::caution[The framework writes the outbox; it does not deliver it]
+Delivery is handled by the platform's outbox processor pointed at your database. Without a platform,
+rows accumulate until the `outbox` health check reports down. See
+[The FlowCatalyst module](/framework/flowcatalyst/module/).
+:::
+
+An application that already manages the SDK's `outbox_messages` migration itself must not also
+register the framework's outbox migration. The framework ships the SDK's base migration plus a
+second migration widening `client_id` to `VARCHAR(100)`.
+
+## Dispatch jobs
+
+A plan can include **dispatch jobs**: work the platform delivers to an HTTP URL (your own service or
+an external webhook). Each becomes a `DISPATCH_JOB` row written in the same transaction after the
+events, and the platform's outbox processor sends it to `/api/dispatch-jobs/batch`. See
+[Dispatch jobs](/concepts/dispatch-jobs/).
+
+Use a dispatch job whenever a committed change must trigger work outside the transaction: calling a
+partner's API, exporting an invoice, advancing a [process manager](/framework/principles/#coordinating-across-services-the-process-manager-pattern),
+or scheduling work for later (a [durable timer](#durable-timers)). The platform handles retries,
+backoff, message-group ordering, and pausing. The target [receiver](/framework/flowcatalyst/receivers/)
+must be idempotent because delivery is at-least-once.
+
+Give each independent consumer its own **named dispatch endpoint**
+(`POST {prefix}/dispatch/{endpoint}`) with its own subscription and dispatch pool rather than
+chaining unrelated work inside one handler, so one failing consumer backs off without stalling
+others ([Independent subscribers on named endpoints](/framework/flowcatalyst/receivers/#independent-subscribers-on-named-endpoints)).
+
+<LangTabs>
+<TabItem label="Go">
+
+```go
+job, err := usecase.NewDispatchJob(
+	"orders:billing:export",
+	exportURL,
+	usecase.JSONPayload(exportPayload),
+	usecase.MessageGroup("invoice:"+invoiceID),
+	usecase.IdempotencyKey("export:"+invoiceID),
+)
+if err != nil {
+	return nil, err
+}
+plan := usecase.NewPlan(ev, steps...).Dispatch(job)
+```
+
+`NewDispatchJob(code, targetURL, options...)` validates every field up front and returns an error on
+invalid values. Options include `JobID`, `KindOf`, `TextPayload(text, contentType)`,
+`JSONPayload(v)`, `DataOnly`, `MessageGroup`, `Mode`, `Sequence`, `TimeoutSeconds`, `MaxRetries`,
+`Metadata(key, value)`, `Queue`, `ExternalID`, `EventID`, `SubscriptionID`, `ServiceAccountID`,
+`DispatchPoolID`, `PlatformClientID`, `IdempotencyKey`, `ConnectionID`, plus timer options
+`ScheduledFor` and `ExpiresAt`.
+
+</TabItem>
+<TabItem label="Java">
+
+```java
+DispatchJob job =
+    DispatchJob.builder("orders:billing:export", exportUrl)
+        .payload("<invoice id=\"inv_1\"/>", "application/xml")
+        .messageGroup("invoice:inv_1")
+        .mode(DispatchJob.Mode.BLOCK_ON_ERROR)
+        .maxRetries(5)
+        .metadata("invoice", "inv_1")
+        .queue(DispatchJob.Queue.HIGH_PRIORITY)
+        .build();
+
+return Plan.save(order, repo, event).andDispatch(job);
+```
+
+Use `payload(text, contentType)` or `jsonPayload(value)` (`application/json`); `kind(EVENT)` changes
+the kind; `id(...)` sets the job id. Invalid values throw `IllegalArgumentException` when the job is
+built.
+
+</TabItem>
+</LangTabs>
+
+### Rules and defaults
+
+- **`code` and `targetUrl`:** `code` starts with `{application}:...` (must match an application the
+  service account owns); `targetUrl` must be an absolute `http(s)` URL.
+- **Defaults:** empty payload becomes `{}`; `dataOnly(true)` delivers without the platform envelope;
+  kind defaults to `TASK`; source = `code`'s application segment; correlation id = the `Context`'s.
+  Mode, sequence, timeout, and retries default to the platform's values (`NEXT_ON_ERROR`, `99`,
+  `30s`, `3`); when set explicitly they must be at least `1`.
+- **Job id:** at most 17 characters (generated if omitted). Because it travels in the payload, a
+  receiver's `once` step deduplicates redeliveries cleanly.
+- **Idempotency key:** `idempotencyKey(key)` (non-blank, max 100 bytes) deduplicates job creation on
+  the platform for 7 days per `(application, client)`. It is explicit only — `externalId` never acts
+  as an idempotency key.
+- **Signing account precedence:** If `connectionId(id)` is set, the connection can pause delivery and
+  its service account signs deliveries (unless a subscription specifies its own account). Without a
+  connection or subscription, the platform signs with the **oldest active service account of the
+  application named by `code`'s first segment**.
+
+:::caution[Whole-batch rejection on unknown client or invalid connection]
+Every dispatch job carries the `Context`'s client as `clientCode` (except `_platform` or when
+`platformClientId` overrides it). If the platform does not recognise that client code, if the
+service account lacks access (`400 CLIENT_NOT_FOUND` / `403`), or if `connectionId` does not exist
+or belongs to another client/application, the platform **refuses the entire outbox batch** and rows
+stay undelivered until fixed.
+:::
+
+## Durable timers
+
+:::note[Go only, not released yet]
+Durable timers are built in the Go framework on its development line and are not in a released
+version yet. The Java `DispatchJob` builder does not offer `scheduledFor` or `expiresAt` yet.
+:::
+
+Business flows often need to act *later*: remind a customer if an invoice is still unpaid in three
+days, release a reservation if unconfirmed after an hour, or escalate an unassigned ticket at its
+SLA deadline. In-process timers (`time.AfterFunc`, sleeping goroutines) are lost on restarts and run
+once per replica; polling a due-date table adds constant load and requires locking.
+
+A **durable timer** is a dispatch job the platform holds until it is due:
+
+- `usecase.ScheduledFor(t)` holds the job until `t`.
+- `usecase.ExpiresAt(t)` expires the job if it has not been delivered by `t` (status `EXPIRED`).
+
+Because the timer is written in the same transaction as the aggregate change, it exists if and only
+if the change committed, and it survives restarts because the platform holds it.
+
+```mermaid
+sequenceDiagram
+  participant U as Place-order use case
+  participant DB as Your database
+  participant P as Platform
+  participant H as Your receiver
+  U->>DB: commit: order, event, job due in 3 days
+  P->>DB: outbox processor reads the job
+  Note over P: holds the job until it is due
+  P->>H: deliver the job (at least once)
+  H->>DB: run a use case: load the order, decide
+  H-->>P: Ack (also when nothing is left to do)
+```
+
+In the diagram, the timer commits alongside the order; when it becomes due, your receiver runs a use
+case that inspects current state and decides whether to act or return no-change.
+
+Use the framework's injected clock (never `time.Now()`), so tests can control time:
+
+```go
+due := u.Clock.Now().Add(72 * time.Hour)
+job, err := usecase.NewDispatchJob("orders:sales:payment-reminder", reminderURL,
+	usecase.ScheduledFor(due),
+	usecase.ExpiresAt(due.Add(24*time.Hour)),
+	usecase.IdempotencyKey("remind:"+order.ID.String()))
+if err != nil {
+	return nil, err
+}
+return usecase.NewPlan(placed, usecase.Insert(fresh, u.Orders)).Dispatch(job), nil
+```
+
+Rules:
+- Neither `ScheduledFor` nor `ExpiresAt` may be the zero time, and `ExpiresAt` must be after
+  `ScheduledFor` when both are set (`NewDispatchJob` rejects violations up front).
+- `ScheduledFor` in the past is deliverable immediately.
+- Use `ExpiresAt` whenever a late delivery is worse than none (for example, a meeting reminder after
+  the meeting started).
+
+:::caution[A durable timer cannot be cancelled]
+The platform has no cancel API for a scheduled dispatch job. If the invoice is paid before the
+reminder is due, the timer still fires. Your receiver must load the current aggregate and return
+[no change](/framework/core/write-path/#plans-and-no-change-outcomes) + `Ack` when the deadline no
+longer applies. Always set an `IdempotencyKey` (such as `"remind:" + orderID`) so conflict retries
+create one timer, not two.
+:::
+
+Specification: [Write path](/framework/specs/write-path/).

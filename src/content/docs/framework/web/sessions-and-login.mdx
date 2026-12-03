@@ -2,8 +2,6 @@
 title: "Sessions and login"
 description: "Signing people in through the FlowCatalyst platform with OIDC and PKCE, session cookies and stores, bearer tokens, permission mapping, client selection, CSRF rules, logout, rate limits and testing."
 sources:
-  - "fw:docs/guide/sessions-and-login.md"
-  - "fw:docs/guide/go/sessions-and-login.md"
   - "fw:docs/contracts/sessions-and-login.md"
   - "fw:docs/contracts/token-spelling.md"
   - "fw:go/auth/module.go"
@@ -12,20 +10,79 @@ sources:
   - "fw:go/auth/authdb"
   - "fw:go/auth/authredis"
   - "fw:go/auth/authtest"
+  - "fw:go/auth/manager.go"
+  - "fw:framework-auth/src/main/java/io/flowcatalyst/framework/auth/SessionManager.java"
+  - "fw:framework-auth/src/main/java/io/flowcatalyst/framework/auth/AuthMiddleware.java"
+  - "fw:framework-auth/src/main/java/io/flowcatalyst/framework/auth/Platform.java"
+  - "fw:go/auth/middleware.go"
+  - "fw:go/auth/cookiestore.go"
+  - "fw:go/auth/handles.go"
+  - "fw:docs/contracts/http.md (section 13.4, CORS)"
 ---
 
 import { TabItem } from '@astrojs/starlight/components';
 import LangTabs from '../../../../components/LangTabs.astro';
 
-Your application signs people in through the FlowCatalyst platform and keeps them signed in with a session cookie.
-Other services call it with platform access tokens. Both arrive at your routes as one `Context` with a principal, a
-client and permissions. The application is its own **backend-for-frontend**: the browser never sees a token, the
-platform hosts the login form, and the framework renders no login pages.
+Every application on FlowCatalyst has two kinds of caller. People use it from a browser, and they
+should sign in once with their FlowCatalyst account, not with a password your application stores.
+Other services and scripts call its API, and they should prove who they are with a credential the
+platform issued. Writing this yourself means an OAuth login flow, token verification, a session store,
+cookie attributes, CSRF protection and logout, and each of those is easy to get subtly wrong: a callback
+that can be replayed, a token whose algorithm is not checked, a cookie a sibling site can overwrite.
+
+The auth module does all of it. Your application signs people in through the FlowCatalyst platform and
+keeps them signed in with a session cookie. Other services call it with platform access tokens. Both
+arrive at your routes as one `Context` with a principal, a client and permissions. The application is
+its own **backend-for-frontend** (the server side of its own browser application): the browser never
+sees a token, the platform hosts the login form, and the framework renders no login pages.
+
+This page explains when to use the module, how sign-in and request authentication work and fail, how
+to set it up in Go and Java, and the mistakes to avoid. The platform side of the same ideas is in
+[principals](/concepts/principals/) and [tokens](/concepts/tokens/).
 
 The normative text, shared by the Java and Go frameworks, is the [sessions and login
-specification](/framework/specs/sessions-and-login/). In Go, Java is the reference implementation: where the
-specification is silent, the Go code follows the Java code, and shared conformance vectors are the truth Go must
-pass.
+specification](/framework/specs/sessions-and-login/). Java was built first: where the specification is
+silent, the Go code follows the Java code, and shared test cases (the conformance tests) check that Go
+gives the same answers.
+
+## When to use it, and when not to
+
+Use the auth module for:
+
+- **People using your application in a browser**, through a single-page application (SPA) or
+  [server-rendered pages](/framework/ui/server-rendered/) that the application itself serves. They sign
+  in on the platform and get a session cookie.
+- **Services, scripts and other applications calling your API** with a platform access token in
+  `Authorization: Bearer`.
+- **A service with no login at all** that must still check platform tokens on some endpoints: use the
+  token verifier on its own ([Bearer tokens](#bearer-tokens)).
+
+Some needs look similar but have a different answer:
+
+| You want to | Use instead | Why |
+|---|---|---|
+| Authenticate frontline workers on phones and shared handhelds | [Field workers](/framework/web/field-workers/), an opt-in part of the same module | Field workers have no platform account; their device presents a short token bound to its key |
+| Accept calls from the platform that deliver your events and dispatch jobs | [Receivers](/framework/flowcatalyst/receivers/) | The platform signs those requests; they are not a user or a bearer token |
+| Call the platform API as the signed-in person | Your application's own service account, through the [FlowCatalyst module](/framework/flowcatalyst/module/) | The session keeps no platform token, and a default login's access token cannot call the platform API ([why](/concepts/tokens/#why-a-relayed-user-token-cannot-act-as-the-user)) |
+| Serve the SPA from another origin and send the session cookie to the API | Serve the SPA from the application itself ([static assets and SPA](/framework/web/static-assets-and-spa/)) | The cookie is never usable across origins: [CORS](/framework/web/http/#cors) never allows credentials |
+| Sign in portal users (`/portal/*`) | Not supported | Portal logins are outside this module |
+| Accept a fixed operator token or a basic login | [Your own resolver](#your-own-resolver), delegating to the module for everything else | The module knows only platform credentials |
+
+## Why a server-side session and not a token in the browser
+
+A common design gives the browser an access token and has JavaScript send it on every call. The framework
+does not do that, for three reasons:
+
+- **Nothing to steal from JavaScript.** The browser holds one opaque cookie marked `HttpOnly`, so script
+  on the page (including injected script) cannot read it. There is no token in local storage to leak.
+- **Logout means logout.** With a server-side store, signing out deletes the session record, and a copy
+  of the cookie stops working at once. A token in the browser stays valid until it expires.
+- **Nothing to refresh.** The session keeps no platform token and asks for no refresh token, so there is
+  no refresh to run, no rotation to coordinate between replicas, and nothing token-like in the browser.
+
+The cost is that the session's authority is fixed at sign-in: a role change on the platform reaches the
+application at the next sign-in, at most the absolute timeout later (see [Sessions: stores and
+timeouts](#sessions-stores-and-timeouts)).
 
 ## What you get
 
@@ -54,6 +111,10 @@ platform (discovery, keys, the token endpoint) use the JDK's HTTP client.
 </LangTabs>
 
 ## Wiring it
+
+You wire the module once, at start-up. It needs a session store, the application's code (so the
+`Context` names your application) and a permission mapping (so a signed-in person can do anything; see
+[Permissions](#permissions)). After this step every route that requires a context is authenticated.
 
 <LangTabs>
 <TabItem label="Go">
@@ -102,6 +163,10 @@ resolver](#your-own-resolver).
 
 ### Configuration: connections and secrets only
 
+Configuration holds only what differs between deployments: where the platform is, which login client
+to use, the application's public address and the secrets. Behaviour is code, so it is reviewed and
+tested with the rest of the application.
+
 | Key | Environment variable | Meaning |
 |---|---|---|
 | `auth.issuer` (required) | `AUTH_ISSUER` | The platform's base URL, which is also its tokens' `iss` |
@@ -122,18 +187,25 @@ post-logout redirect URI to the client if you use [single logout](#signing-out).
 **Plain http** (`http://localhost:8091`) is accepted only when `APP_ENV` is `local` or `test`: the cookies then lose
 `Secure` and the `__Host-` prefix, and a warning says so at start-up. In any other environment an http
 `auth.public-base-url` or `auth.issuer` fails start-up. Start-up also fails, with every problem listed, for a public
-base URL with a path, `offline_access` in the scope, an idle timeout longer than the absolute one, and a bad cookie
-key list.
+base URL with a path, `offline_access` in the scope, an idle timeout longer than the absolute one, a bad cookie
+key list and, in Go, no session store named.
 
 ## Signing in
+
+Signing in is the OpenID Connect authorization code flow with PKCE (a one-time secret that proves the
+code is redeemed by the same application that asked for it). The person types their credentials only on
+the platform; your application receives a short-lived identity assertion (the **id_token**), checks it
+and starts its own session.
 
 The browser (or your SPA) goes to `/auth/login?returnTo=/orders`. The framework:
 
 1. reads the platform's discovery document (once; a failure answers `502 PLATFORM_UNAVAILABLE`, or your failure page
    for a browser navigation);
 2. creates a login record (`state`, `nonce`, PKCE verifier, the `returnTo`) for 10 minutes and sets a binding cookie
-   `__Host-fw_login_<hash>` for this browser;
-3. redirects to the platform's `/oauth/authorize` with PKCE `S256`.
+   `__Host-fw_login_<hash>` for this browser (the hash is 16 hex characters of the SHA-256 of `state`);
+3. redirects to the platform's `/oauth/authorize` with PKCE `S256`, the parameters in the specification's order.
+
+All four auth endpoints answer with `Cache-Control: no-store`.
 
 ```mermaid
 sequenceDiagram
@@ -150,18 +222,33 @@ sequenceDiagram
   A-->>B: 302 to returnTo + __Host-fw_session cookie
 ```
 
+The diagram shows the three hops: your application sends the browser to the platform with a fresh
+`state`, `nonce` and PKCE challenge; the platform signs the person in and sends the browser back with a
+one-time code; your application exchanges the code directly with the platform, checks the id_token, and
+answers with the session cookie.
+
+Each check in the callback stops a specific attack. The **binding cookie** ties the sign-in to the
+browser that started it, so a link to someone else's callback cannot sign a victim in as the attacker.
+The login record is **taken** (read and deleted in one step), so a callback works once. The `nonce` ties
+the id_token to this login. The cookies are `SameSite=Lax`, not `Strict`, because the callback is a
+navigation from the platform's origin and must carry the binding cookie.
+
 The callback completes only in the browser that started it (`400 LOGIN_NOT_STARTED_HERE` otherwise) and only once
 (`400 INVALID_STATE` on a replay). It exchanges the code and verifies the id_token: RS256 only; issuer, audience,
 `azp`, expiry with 60 seconds of allowance, and `nonce`; an access token is never taken for an id_token. It then
 starts a new session (any older session cookie is deleted first: **rotation**), sets `__Host-fw_session` and
-redirects to `returnTo`.
+redirects to `returnTo`. Every answer of the callback, success or failure, clears the binding cookie. Cookies are
+written with their attributes in one order in both languages (`Path`, `Max-Age`, `HttpOnly`, `SameSite`, `Secure`).
 
 `returnTo` must be a same-origin path (`/x`, not `//x`, no `\`, no control characters, at most 2048 characters).
-Anything else lands on the default landing, `/`.
+Anything else lands on the default landing, `/`. (In Go, a malformed percent-escape in `returnTo` is ignored and
+lands there too, while a malformed escape in the callback's `state` is `INVALID_CALLBACK`.)
 
 A failed callback answers the JSON error envelope by default: `INVALID_CALLBACK`, `LOGIN_NOT_STARTED_HERE`,
 `INVALID_STATE`, `LOGIN_REFUSED`, `LOGIN_FAILED`, `INVALID_ID_TOKEN` (with `details.reason`),
-`PLATFORM_UNAVAILABLE`. To send people to a page of yours instead:
+`PLATFORM_UNAVAILABLE`; the callback runs its checks in a fixed order, listed with each code in section 4.2 of the
+[specification](/framework/specs/sessions-and-login/). A person who lands on raw JSON has nowhere to go, so an application with pages
+should send them to a page of its own instead:
 
 <LangTabs>
 <TabItem label="Go">
@@ -170,7 +257,9 @@ A failed callback answers the JSON error envelope by default: `INVALID_CALLBACK`
 auth.RedirectFailuresTo("/signed-out") // 302 /signed-out?error=CODE; the default is auth.JSONFailures
 ```
 
-Also: `auth.DefaultLanding`, `auth.ReturnTo`, `auth.PostLogoutRedirect`, `auth.Scope` and `auth.LoginTheme`.
+`auth.FailureHandler(h)` takes a handler of your own. Also: `auth.DefaultLanding`, `auth.ReturnTo`,
+`auth.PostLogoutRedirect`, `auth.Scope`, `auth.LoginTheme`, `auth.Clients` (default `auth.HomeClient()`) and
+`auth.HTTPTimeout` (the timeout of the calls to the platform, default 10 seconds).
 
 </TabItem>
 <TabItem label="Java">
@@ -187,7 +276,7 @@ the authorize URL so the platform shows that client's login branding.
 </LangTabs>
 
 The same handler answers a sign-in that cannot even start, **for a browser navigation only**: a rate-limited
-`/auth/login` gives `?error=RATE_LIMITED`, and a platform unreachable at discovery gives
+`/auth/login` or `/auth/callback` gives `?error=RATE_LIMITED`, and a platform unreachable at discovery gives
 `?error=PLATFORM_UNAVAILABLE`. A browser navigation is a `GET` or `HEAD` with no `Authorization` and
 `Sec-Fetch-Mode: navigate` (or, without that header, `Accept` containing `text/html`). An SPA's `fetch` and any API
 client still get the JSON envelope. The UI package's `FwSignInFailedPage` has a sentence for each code.
@@ -204,16 +293,39 @@ client still get the JSON envelope. The UI package's `FwSignInFailedPage` has a 
  "csrf":{"mode":"fetch-metadata","jsonBodies":true}}
 ```
 
-or `{"authenticated":false,"loginUrl":"/auth/login"}`. Use `permissions` to show and hide things; every route still
+or `{"authenticated":false,"loginUrl":"/auth/login"}` (a stale session cookie is cleared in that answer). Use `permissions` to show and hide things; every route still
 checks on the server. A token whose `tier` is not one the platform issues (`ANCHOR`, `PARTNER`, `CLIENT`) answers
 without `tier`.
+
+It answers `200` even for someone who is not signed in, so an SPA reads it at start without an error
+path. When `authenticated` is `false`, send the browser to `loginUrl` with `?returnTo=` and the current
+path. Reading this endpoint counts as activity on the session, so read it at start and on focus, **not
+on a timer**: a timer would keep an idle session alive until its absolute expiry.
 
 This endpoint and logout are **typed operations** (`getAuthSession` and `logout`), so they are in your application's
 OpenAPI document with fixed components (`AuthSession`, a union of `AuthSessionAuthenticated` and
 `AuthSessionAnonymous` told apart by `authenticated`, and `AuthLogout`), and the module contributes the `session` and
 `bearer` security schemes. See [typed operations and OpenAPI](/framework/web/typed-operations-and-openapi/).
 
+## How a request is authenticated
+
+On a route that requires a context, the module looks at the request in this order, and the first match
+decides:
+
+1. **`Authorization: Bearer <token>`**: the token is verified ([Bearer tokens](#bearer-tokens)). An
+   invalid token is `401`, and the cookie is not tried as a fall-back, so a broken service credential
+   is never hidden by a browser session.
+2. **`Authorization: DPoP <token>`**, only when [field workers](/framework/web/field-workers/) are
+   turned on. Otherwise it is treated as the next case.
+3. **Any other `Authorization` scheme**: `401`.
+4. **The session cookie**: on an unsafe method the [CSRF](#csrf) check runs first; then the session is
+   read and its timeouts checked.
+5. **Nothing**: `401 UNAUTHENTICATED`, or a redirect to sign-in for a page navigation (below).
+
 ## Protecting routes
+
+Declaring a route as requiring a context is what makes it authenticated. A permission check on top of
+that decides what the caller may do.
 
 <LangTabs>
 <TabItem label="Go">
@@ -259,8 +371,13 @@ roles mean. So the mapping is code:
 | `PermissionMapper.none()` | Nothing |
 
 With the default, a signed-in person can do nothing that needs a permission until you map your roles: a missing
-mapping fails closed. The mapping runs on every request. In Go a permission string the `Context` cannot hold (blank,
-or with an empty segment) is left out and logged at WARN.
+mapping fails closed. The mapping runs on every request, and permissions are not stored in the session,
+so a deployment that changes the mapping takes effect at once for everyone already signed in. In Go a
+permission string the `Context` cannot hold (blank, or with an empty segment) is left out and logged at WARN.
+
+Which mapping to use: an application with browser users needs `ByRole` for its own roles. Keep the
+scopes mapper next to it (`.and(...)`) when services also call it with bearer tokens, because a service
+token carries its granted permissions in `scope`, not roles.
 
 ### Which client
 
@@ -281,6 +398,9 @@ consulted for field workers too. The `Context`'s subject name is the principal's
 session carries a `name` claim.
 
 ## Bearer tokens
+
+A service, a script or another application calls your API with a platform access token. Use this for
+any caller that is not a person in a browser.
 
 A request with `Authorization: Bearer <platform access token>` is authenticated by the token, not the cookie: RS256
 against the platform's published keys, issuer and audience equal to `auth.issuer`, and `token_use` `api` (a default
@@ -305,7 +425,9 @@ case auth.Unavailable:  // 503: the keys cannot be read right now; not a verdict
 }
 ```
 
-An `http://` issuer is refused unless you pass `auth.AllowPlainHTTP()`, only for `APP_ENV` `local` or `test`.
+An `http://` issuer is refused unless you pass `auth.AllowPlainHTTP()`, only for `APP_ENV` `local` or `test`. The
+verifier is safe for concurrent use. It reads keys detached from the request that triggered the read, so a client
+that hangs up cannot hold new signing keys back.
 
 </TabItem>
 <TabItem label="Java">
@@ -321,7 +443,8 @@ switch (tokens.verify(bearer)) {
 ```
 
 `create` refuses an `http://` issuer (`IllegalArgumentException`). In a local or test environment use
-`PlatformTokens.createAllowingPlainHttp(issuer, timeout, clock)`; the call site is the opt-in.
+`PlatformTokens.createAllowingPlainHttp(issuer, timeout, clock)`; the call site is the opt-in. With `AuthModule`
+listed, take the provided verifier with `app.get(PlatformTokens.class)` instead of building another.
 
 </TabItem>
 </LangTabs>
@@ -335,9 +458,20 @@ The verifier's rules, in order: at most 16 384 characters and three base64url pa
 before any key is looked at, so `none`, `HS256` and every other value are refused (no algorithm confusion); `crit`
 absent; a non-empty `kid`; the key for that `kid` from the platform's own key set (`jku`, `x5u` and `jwk` header
 parameters are never read); the signature; `iss` and `aud` equal to the issuer; `exp`, `nbf` and `iat` with a fixed
-60-second allowance; `token_use` exactly `api`; a non-empty `sub`. Only RSA keys of at least 2048 bits are kept.
-Discovery is refused when its `issuer` differs, an endpoint is missing, the token endpoint or keys are off the
-issuer's origin, or `S256` is not offered.
+60-second allowance; `token_use` exactly `api`; a non-empty `sub`. An invalid token carries the name of the rule it
+broke (Go `Invalid.Reason`): `malformed`, `alg`, `unknown_kid`, `signature`, `expired`, `token_use` and so on, as the
+specification lists them.
+
+Only RSA keys of at least 2048 bits, with `use` absent or `sig` and `alg` absent or `RS256`, are kept. Keys are read on
+first use and kept for an hour; if a later read fails the old keys stay usable. A token naming an unknown `kid` causes
+a new read at most once a minute (counting every read), and when no key was ever read and the platform is down, the
+platform is not called again for five seconds. Discovery is refused, and read again on the next try, when its
+`issuer` differs, an endpoint is missing, the token endpoint or keys are off the issuer's origin, or `S256` is not
+offered.
+
+Two Go details, neither visible on the wire: tokens are parsed with `encoding/json/v2`, which refuses a duplicate
+member name (Java keeps the last), so such a token is `malformed` in Go; and the base64url alphabet is checked before
+decoding, because Go's decoder would skip a newline.
 
 ## Token spelling
 
@@ -350,25 +484,42 @@ already had: a bad header is `malformed`, a bad signature is `signature`, a bad 
 cookie that does not open is no session. The value is checked as received and never trimmed (the whitespace the HTTP
 syntax allows around a header value is still dropped before that).
 
+The reason is that one value should have exactly one accepted spelling. If several spellings of the same bytes were
+accepted, a replay check, a cache or a log that compares values as text could be fooled by a re-spelled copy.
+
 Nothing the platform or the framework issued is affected: their encoders are standard unpadded base64url, and a
 test fixture of values issued before the rule still verifies, including sealed cookies a browser holds across a
 deploy. What stops working is a value someone re-spelled on the way, or a signer written by hand on an encoder that
 pads or leaves spare bits set, such as a hand-rolled DPoP proof. A token from a third party is not covered: the
-framework verifies none today, because it verifies the platform's own id_token. The full rule and its test vectors are
+framework verifies none today, because it verifies the platform's own id_token. The full rule and its test cases are
 in the [token spelling contract](/framework/specs/token-spelling/). The same rule applies to push tickets and stream
 tokens (see [Push to clients](/framework/web/push/)).
 
 ## CSRF
 
+A browser sends cookies with every request to your origin, including a request that another site's page
+triggers (cross-site request forgery). Without a check, a page elsewhere could make a signed-in person's
+browser post to your API. The framework checks where the request came from, using headers the browser
+sets and page script cannot forge, instead of a token you have to fetch and send.
+
 A request with an unsafe method (`POST`, `PUT`, `PATCH`, `DELETE`) authenticated by the **session cookie** must come
 from your own pages: `Sec-Fetch-Site` `same-origin` or `none`, or, from an older browser without that header, an
-`Origin` equal to `auth.public-base-url`'s origin. A request with neither header is refused. Refusals are `403
+`Origin` equal to `auth.public-base-url`'s origin. A request with neither header is refused, and so is an empty `Sec-Fetch-Site:` header. Refusals are `403
 CROSS_ORIGIN_REQUEST`, logged at INFO with the method, path and the two header values (cut to 100 characters). A body
 must then be JSON (`application/json` or `application/*+json`), else `415`.
 
-There is **no CSRF token** to fetch or send, and no CORS: a browser's `fetch` from your own origin passes as is.
-Bearer-token requests skip the check. For a public `POST` of your own (a sign-up form), put the public-form guard on
-the route (`CsrfGuard.publicForm(base).middleware()` in Java, `httpfw.PublicFormGuard(base).Middleware()` in Go). It
+`Sec-Fetch-Site: none` is what a browser sends when the person typed the address or used a bookmark. The
+JSON-only rule matters because a plain HTML form on another site can only post form or text bodies, and
+a cross-site `fetch` with a JSON body would need a CORS preflight that the application does not grant
+for cookies.
+
+There is **no CSRF token** to fetch or send: a browser's `fetch` from your own origin passes as is.
+[CORS](/framework/web/http/#cors) is off by default, and when an application turns it on it never allows
+credentials, so the session cookie is never usable from another origin; CORS only serves callers that
+hold a bearer token. Bearer-token requests skip the check, because a browser never attaches an
+`Authorization` header by itself: only a page that already holds the token can send it.
+
+For a public `POST` of your own (a sign-up form), put the public-form guard on the route (`CsrfGuard.publicForm(base).middleware()` in Java, `httpfw.PublicFormGuard(base).Middleware()` in Go). It
 lets a request with neither header pass, and the body must still be JSON.
 
 **Form routes.** [Server-rendered pages](/framework/ui/server-rendered/) post forms natively. A route declared as a
@@ -398,36 +549,100 @@ two environments. `post_logout_redirect_uri` is present when you set a post-logo
 
 ## Sessions: stores and timeouts
 
+The **session store** is where the session records live between requests. The browser's cookie holds
+only a random handle (or, with the cookie store, the sealed record itself).
+
 | Store | How | Revocable on logout |
 |---|---|---|
 | `database` | Java: list `AuthDatabaseModule` (the default). Go: `authdb.Factory(dbs)`. Table `fw_session`; the loop `auth-session-purge` deletes expired rows every 10 minutes, 1000 at a time | yes |
-| `redis` | Java: `.sessions(lookup -> RedisSessionStore.create(...))`. Go: `authredis.Factory(clients)`. Go needs Redis 6.2 or later (`GETDEL`) | yes |
+| `redis` | Java: `.sessions(lookup -> RedisSessionStore.create(lookup.get(RedisConnections.class).defaultInstance(), lookup.get(InstantSource.class)))`. Go: `authredis.Factory(clients)`. Go needs Redis 6.2 or later (`GETDEL`) | yes |
 | `cookie` | Java: `.cookieSessions()`. Go: `auth.CookieSessions()`. Needs `auth.cookie-keys` | **no**: a copy of the cookie taken before logout works until it expires |
-| `memory` | Java: `MemorySessionStore.create(...)`. Go: `auth.MemoryStoreFactory()`. One process only | yes |
+| `memory` | Java: `.sessions(lookup -> MemorySessionStore.create(lookup.get(InstantSource.class)))`. Go: `auth.MemoryStoreFactory()`. One process only | yes |
 
 The server stores keep only a SHA-256 of the cookie value (base64url), so a leaked table holds no usable cookie. A
 store that cannot answer fails the request with `500`, never "no session". The database table and the JSON records
 are identical in both languages.
 
+### Choosing a session store
+
+Use `database` unless you have a reason not to. It needs nothing beyond the PostgreSQL database the
+service already has, logout revokes the session at once, and a loop cleans up expired rows.
+
+Use `redis` when the application already runs Redis and you would rather keep the session read off the
+database; it is equally revocable. Use `cookie` only when you cannot keep server state and accept that
+logout does not revoke a copied cookie; it also needs `auth.cookie-keys` and their rotation, and a person
+with very many roles can make the sealed value too large (over 3 800 characters fails the sign-in). Use
+`memory` for tests and for a single process in development: with two replicas, a session created on one
+is unknown on the other.
+
 The **cookie store** seals the record with AES-256-GCM, binding the record kind in as additional data (so a login
 record cannot be replayed as a session), with the expiry inside the plaintext. Cookie keys are
 `<kid>:<base64url of 32 bytes>`, comma-separated; the first seals, all open. Generate one with `CookieKeys.generate("k1")`
-(Go: `auth.GenerateCookieKey("k1")`). **Rotate** routinely: put a new key first, keep the old one for the absolute
-timeout, then remove it. A sealed value over 3 800 characters is an error.
+(Go: `auth.GenerateCookieKey("k1")`). **Rotate** routinely (for example quarterly, and at once if a key may have
+leaked): put a new key first, keep the old one for the absolute timeout, then remove it. A sealed value over 3 800
+characters is an error.
 
 | Timeout | Default | Builder (Java / Go) |
 |---|---|---|
 | idle | 30 minutes | `.idleTimeout(Duration)` / `auth.IdleTimeout` |
 | absolute | 8 hours | `.absoluteTimeout(Duration)` / `auth.AbsoluteTimeout` |
 
-The absolute timeout is never extended. A session's last activity is written back at most once a minute. The session
+The **idle timeout** ends a session nobody has used for that long; the **absolute timeout** ends every
+session that long after sign-in, however busy. The absolute timeout is never extended. The default of 8 hours
+matches the platform's own session length in production. An idle timeout longer than the absolute one fails
+start-up.
+
+A session's last activity is written back at most once a minute (or every half idle timeout, when that is
+shorter), so a busy session does not write to the store on every request. The session
 keeps **no platform token**: roles and permissions are those of the sign-in, so a role change or a deactivation at the
 platform takes effect at the next sign-in, at most the absolute timeout later. There is no refresh. Portal logins
 (`/portal/*`) are not supported.
 
+If a deactivated person must lose access sooner, shorten the absolute timeout; that is the only lever,
+and it means everyone signs in more often.
+
+### Inside the stores (Go)
+
+You need this only to write a store of your own or to read the stored data. A store is an `auth.Store`: `Create(kind,
+json, expiresAt)` returns the handle that becomes the cookie value; `Read`, `Take` (read and delete in one atomic step,
+so a login completes once), `Update` and `Delete` work on records of kind `KindSession` or `KindLogin`. Expiry is
+decided by the application's clock (`fw.Clock`), never the store's. A store that cannot answer returns an error
+wrapping `auth.ErrStore` (the request gets `500`). Stores are built at start-up from an `auth.StoreFactory`.
+
+- A handle is 32 random bytes from the system CSPRNG (`auth.NewHandle`). Server stores answer "none", without a store
+  call, for a value that is not 43 characters of `[A-Za-z0-9_-]` (`auth.IsWellFormedHandle`).
+- The database store's table and migration are the Java module's, under the module id `auth-database`
+  (`authdb.Declare(app)` contributes it). It stores `base64url(SHA-256(handle))`.
+- The Redis store's key is `fw:sess:<kind>:<hash>`, the value `<expiry in epoch milliseconds>`, a newline and the
+  JSON, with `PX` set to the time to expiry. `Take` is `GETDEL` and `Update` is `SET ... XX`, so an expired record is
+  never brought back.
+- The cookie store (`auth.NewCookieStore(keys, clock)`) writes `v1.<kid>.<base64url(iv || ciphertext || tag)>`.
+  `auth.ParseCookieKeys` reads `auth.cookie-keys`; a malformed list, a key that is not 32 bytes or a repeated kid is an
+  error whose text never contains key material.
+- The records are the specification's JSON, the same bytes Java writes and reads: times as ISO-8601 text, optional
+  values left out (never `null`), and no permissions or tokens. An expired session is deleted when it is read.
+
+`auth/storetest` is a contract suite for a store: run it against your own (the framework runs it against the memory,
+database and Redis stores) to check malformed handles, kind separation, expiry to the millisecond, a take that only one
+of 16 concurrent callers wins, update without resurrection and revocation.
+
+## When the platform or the store is down
+
+- **Sign-in needs the platform.** When discovery, the keys or the token endpoint cannot be reached, a
+  sign-in answers `502 PLATFORM_UNAVAILABLE` (or your failure page, for a browser navigation). A failed
+  discovery read is not kept, so the next sign-in tries again.
+- **Existing sessions do not.** A request with a session cookie reads only the session store, so people
+  already signed in keep working while the platform is down.
+- **Bearer tokens need the platform's keys**, which are cached for an hour and kept while the platform is
+  unreachable, so tokens signed with a known key keep verifying. When a key is needed and cannot be read,
+  the answer is `503 UNAVAILABLE`, so callers retry instead of treating it as bad credentials.
+- **The session store failing** is `500` on every cookie request. It is never read as "not signed in",
+  so a store outage does not log everyone out or send them through sign-in.
+
 ## Rate limits
 
-`/auth/login` and `/auth/callback` are limited per client address: by default a memory limiter named `auth`, 20 a
+The two public sign-in routes each start work against the platform, so anyone could use them to make your
+application call the platform in a loop. `/auth/login` and `/auth/callback` are limited per client address: by default a memory limiter named `auth`, 20 a
 minute, burst 20. Replace it to share it across replicas or to key by the forwarded address behind a proxy:
 
 ```java
@@ -459,6 +674,32 @@ app.provide(ContextResolver.class, lookup -> {
 
 In Go, pass your own resolver to `httpfw.WithResolver(...)` and delegate to `mod.Resolver()`.
 
+## Common mistakes
+
+- **Forgetting the permission mapping.** The default maps nothing for a browser session, so every route
+  that needs a permission answers `403 FORBIDDEN` to people who are signed in. Map your roles with
+  `ByRole`.
+- **Polling `/auth/session` on a timer.** Every read counts as activity, so the session never goes idle.
+  Read it at start and when the window regains focus.
+- **Expecting a role change to apply at once.** Roles are fixed at sign-in. A removed role keeps working
+  until the person signs in again or the absolute timeout ends the session.
+- **Calling your API from a script with a browser cookie.** A cookie request with an unsafe method and
+  neither `Sec-Fetch-Site` nor `Origin` is refused `403 CROSS_ORIGIN_REQUEST`. Scripts and services use a
+  bearer token.
+- **Posting a form or text body to a JSON route.** A session-cookie request with a body that is not JSON is
+  `415`. Declare the route as a form route if server-rendered pages post to it.
+- **Leaving the default rate limit behind a proxy.** Every user then shares the proxy's bucket of 20 sign-ins a
+  minute. The one-time warning about `X-Forwarded-For` in the log is the sign.
+- **Choosing the cookie store and expecting logout to revoke.** A copy of the cookie taken before logout
+  works until it expires. Use `database` or `redis` where that matters.
+- **A wrong `auth.public-base-url`.** The redirect URI is built from it, the CSRF check's `Origin` rule
+  compares with it, and a field worker's proof must name it. If it is not the address browsers use, the
+  redirect URI does not match the one registered for the login client, and those checks fail.
+- **An internal platform URL in `auth.issuer`.** The issuer must be the URL browsers use and equal to
+  the tokens' `iss`; a separate internal URL is not supported.
+- **Providing a second `ContextResolver` in Java.** Two providers fail start-up. Turn the module's off
+  with `provideContextResolver(false)` and delegate to it, as in [Your own resolver](#your-own-resolver).
+
 ## Testing
 
 **Your routes with a signed-in user.** The test helper creates a real session in your configured store and gives you
@@ -486,6 +727,8 @@ String acmeCookie = auth.cookie(AuthTesting.clientUser("prn_C", "clt_1", "acme")
 </TabItem>
 </LangTabs>
 
+Java needs the `framework-auth` test-jar for this (`<type>test-jar</type>`, `<scope>test</scope>`).
+
 **Bearer tokens and the login flow.** A test identity provider is a real HTTP server shaped like the platform
 (discovery, keys, authorize, token, end-session). It mints access tokens and can be told to misbehave.
 
@@ -494,9 +737,12 @@ String acmeCookie = auth.cookie(AuthTesting.clientUser("prn_C", "clt_1", "acme")
 
 `authtest.Provider` serves discovery, JWKS, `/oauth/authorize` (signs the configured user in at once),
 `/oauth/token` (PKCE and `redirect_uri` checked, single-use codes, public and confidential clients) and
-`/auth/oidc/session/end`. Misbehaviour knobs: `IDTokenSigning` (`SigningNone`, `SigningHS256WithPublicKey`,
+`/auth/oidc/session/end` (which, like the platform, sends the browser on to `post_logout_redirect_uri` when the client is
+registered and the address is on the origin of the client's redirect URI; any other call gets `{"message":"Session
+ended"}`). It mints access tokens with `AccessToken`. Misbehaviour knobs: `IDTokenSigning` (`SigningNone`, `SigningHS256WithPublicKey`,
 `SigningOtherKey`, `SigningTamperedSignature`, `SigningTamperedPayload`), `IDTokenChanges`, `IDTokenHeaderChanges`,
-`DiscoveryChanges`, `AuthorizeError`, `TokenStatus`, `RotateKey` and `Down`. Share the application's clock.
+`DiscoveryChanges`, `AuthorizeError`, `TokenStatus`, `RotateKey` and `Down`. Share the application's clock
+(`fwtest.Clock` in tests) so times line up.
 
 </TabItem>
 <TabItem label="Java">
@@ -514,6 +760,18 @@ provider.down(true);
 </TabItem>
 </LangTabs>
 
+The shared test cases `conformance/auth/login-failure.json` (20 cases, run through the real request path with the
+rate limiter and a provider that is down) hold the two languages to the same callback and failure answers. The Go
+package tests also cover every id_token rule with its `details.reason`, the authorize URL's parameter order, the RFC
+7636 challenge, the 60-second allowance exactly, key rotation and the once-a-minute read limit under 32 concurrent
+callers.
+
+**In a browser.** The orders demo runs the same Playwright suite against the Java and the Go applications, with the
+test provider as the platform; the Go launcher is `orders-demo e2e <app-port> <control-port> [--dist <dir>]
+[<public-origin>]` (`make -C go e2e-orders` builds and runs it), with the kit's control endpoints (`ready`,
+`sign-in-as`, `provider-down`, `authorize-error`, `end-sessions`). Go-only specs check the cookie attributes, the CSRF
+refusal, that a copied cookie is dead after sign-out, and the next sign-in's person. See [the browser end-to-end
+kit](/framework/testing/e2e-kit/).
 ## Limits
 
 - The platform must be reachable from your application at `auth.issuer`, the same URL browsers use. A separate

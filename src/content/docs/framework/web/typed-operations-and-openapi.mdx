@@ -1,34 +1,88 @@
 ---
 title: "Typed operations and OpenAPI"
-description: "Describing JSON endpoints as values, binding handlers, validation as data, how Java and Go types become OpenAPI 3.1 schemas, the openapi command, start-up checks and drift tests."
+description: "Why typed operations exist and when to write one instead of a plain route, describing JSON endpoints as values, binding handlers, validation as data, how Java and Go types become OpenAPI 3.1 schemas, the openapi command, start-up checks and drift tests."
 sources:
-  - "fw:docs/guide/openapi.md"
-  - "fw:docs/guide/go/openapi.md"
   - "fw:docs/contracts/openapi.md"
   - "fw:go/httpfw/ops.go"
   - "fw:go/httpfw/bind.go"
   - "fw:go/httpfw/sessionapi/sessionapi.go"
   - "fw:go/httpfw/openapi"
   - "fw:go/httpfw/validate"
+  - "fw:ui/packages/api-runtime/src/openapi-ts.ts"
+  - "fw:framework-http/src/main/java/io/flowcatalyst/framework/http/OperationRoute.java"
+  - "fw:framework-http/src/main/java/io/flowcatalyst/framework/http/openapi"
+  - "fw:go/fwtest/openapi_test.go"
+  - "fw:examples/orders-demo/src/main/java/io/flowcatalyst/framework/examples/ordersdemo/OrdersApi.java"
+  - "fw:go/examples/orders-demo/orders/api.go"
 ---
 
 import { TabItem } from '@astrojs/starlight/components';
 import LangTabs from '../../../../components/LangTabs.astro';
 
+A JSON endpoint is described in several places at once: the handler that decodes the body, the code that
+validates it, the check that the caller may call it, the API documentation, and the browser code that calls it
+and validates its form before sending. When each is written by hand, they drift. A field is renamed on the
+server and the browser keeps sending the old name until a user hits the bug; a length limit is changed in the
+validator but not in the form; the documentation lists an endpoint that was removed months ago.
+
 A **typed operation** is a JSON endpoint described as a value: method, path, typed parameters, the body type and
 its validator, the response type, the permission and the expected failures. The router serves it like any route.
 The framework writes an **OpenAPI 3.1 document** from the same values, and the single-page application's
 TypeScript client and Zod schemas are generated from that document. One source, three consumers: the server, the
-document, the browser.
+document, the browser. A renamed field becomes a type error in the pages that use it, at build time.
 
 The rules are in the [OpenAPI specification](/framework/specs/openapi/), shared by the Java and Go frameworks.
-The output is deterministic, so the same API gives byte-identical documents from both. Plain routes (`GET /health`
-and the like) keep working and are not in the document: receivers, health, metrics, the SPA's files, login
-redirects and Datastar streams stay plain routes. See [HTTP](/framework/web/http/) for those.
+The output is deterministic: the same API gives exactly the same document, character for character, from either
+language, so an SPA written against a Java backend runs against a Go backend with the same operations. Plain
+routes (`GET /health` and the like) keep working and are not in the document: receivers, health, metrics, the
+SPA's files, login redirects and Datastar streams stay plain routes. See [HTTP](/framework/web/http/) for those.
+
+## When to write a typed operation, and when a plain route
+
+Write a typed operation for every JSON endpoint that something else calls: your SPA, another service, a
+customer's integration. It gives you, from one declaration:
+
+- **Validation in one place.** The body's validator decodes, validates and describes the constraints, so the
+  server, the document and the browser's form check the same rules.
+- **The permission check before anything is read.** A caller without the permission gets `403` and learns
+  nothing about the body rules.
+- **The document and the client.** The OpenAPI document is written from the declarations, and the TypeScript
+  client and Zod schemas are generated from it, so the browser cannot call an endpoint that does not exist.
+- **Start-up checks.** A declared operation that is not bound, a bound one that was not declared, or a type the
+  document cannot describe fails start-up instead of failing a caller.
+
+Write a plain route when the endpoint is not a JSON API:
+
+| The endpoint | Why not a typed operation |
+|---|---|
+| A server-rendered page, or a native form post from one | A typed operation takes and returns JSON only, and cannot be a form route |
+| A file download, a CSV, a feed | The response is not a JSON value the document can describe |
+| A stream (server-sent events, Datastar) | It is not a single request and response |
+| A redirect or a browser navigation (sign-in) | A browser follows it; nothing calls it through the client |
+| Something the framework already serves (receivers, health, metrics, the SPA's files) | The framework registers it for you |
+
+## How the pieces fit together
+
+```mermaid
+flowchart LR
+  D[operation declared in code] --> R[route and handler on the server]
+  D --> O[openapi command]
+  O --> J[web/openapi.json, committed]
+  J --> T[generated TypeScript client and Zod schemas]
+  T --> B[SPA: typed calls, form validation]
+  B -->|request| R
+```
+
+The diagram shows one declaration feeding both the server and, through the committed document, the browser.
+The document is a by-product and is never edited by hand; a test fails the build when the committed copy is
+stale. The browser validates with the generated schemas for a quick answer, and the server validates again and
+stays the authority. Nothing checks requests or responses against the document at run time: the validators on
+the server are the source of truth.
 
 ## Declaring operations
 
-Operations are values written once.
+Operations are values written once, usually as constants next to the body and view types they name. Declaring
+one does nothing by itself; it is bound to a handler later (next section).
 
 <LangTabs>
 <TabItem label="Go">
@@ -51,6 +105,9 @@ validator and the response type. A response of `httpfw.NoBody` is `204`.
 - `RequiresContext()` resolves the `fw.Context` and documents the security schemes and the 401 and 403.
   `Permission(p)` implies it, is enforced (`403 FORBIDDEN`) before anything about the request is read, and is
   written into the document as `x-fw-permission`.
+- `OperatorsOnly()` restricts the operation to platform operators, in addition to its permission: a `Context`
+  whose tier is not `ANCHOR` gets `403 FORBIDDEN` after the permission check. It implies `RequiresContext()` and is
+  written into the document as `x-fw-operators-only`. See [the admin area](/framework/web/admin/#operators-only-sections).
 - `Build` never panics. A mistake (a path parameter missing from the pattern, a 204 with a body type) is
   listed with the operation and reported as a start-up problem and by the `openapi` command.
 
@@ -85,17 +142,19 @@ public static final Operation<AddLineBody, OrderView> ADD_LINE =
         .permission(MANAGE)
         .error(404, "ORDER_NOT_FOUND", "there is no such order")
         .error(409, "ORDER_NOT_OPEN", "the order is cancelled and cannot change")
+        .error(409, "STALE_AGGREGATE", "the order was changed by someone else; reload it and try again")
         .build();
 ```
 
 | Part | What to know |
 |---|---|
-| factories | `Operation.get` and `delete` take the response. `post`, `put` and `patch` take the body's `Validator` and the response. `Operation.post(pattern, Response.class)` is a body-less `POST`. A generic response goes through `new TypeRef<Page<X>>() {}` |
+| factories | `Operation.get` and `delete` take the response. `post`, `put` and `patch` take the body's `Validator` and the response. `Operation.post(pattern, Response.class)` is a body-less `POST` (a body sent anyway is not read). A generic response goes through `new TypeRef<Page<X>>() {}` |
 | `id` | Required, `[a-z][A-Za-z0-9]*`, unique. It becomes the TypeScript function name |
 | `path(...)` | Every `{name}` of the pattern needs a `PathParam`: `string`, `integer`, `longInt`, `enumOf(name, Enum.class)` |
-| `query(...)` | `QueryParam.string`, `integer`, `longInt`, `bool`, `enumOf`. Required unless `.optional()` (reads `null` when absent), `.defaultValue(v)` or `.list()` (repeated, empty when absent) |
+| `query(...)` | `QueryParam.string`, `integer`, `longInt`, `bool`, `enumOf`. Required unless `.optional()` (reads `null` when absent), `.defaultValue(v)` or `.list()` (repeated, `?status=A&status=B`, empty when absent) |
 | `status` | `200` by default, `201` or `202`. A `NoBody` response is always `204` |
-| `requiresContext()`, `permission(p)` | The operation needs a `Context`. `permission` implies it and answers `403 FORBIDDEN` when `Context.hasPermission(p)` is false |
+| `requiresContext()`, `permission(p)` | The operation needs a `Context`. `permission` implies it and answers `403 FORBIDDEN` when `Context.hasPermission(p)` is false (a wildcard in the held permission matches, as with `Auth.require`) |
+| `operatorsOnly()` | For platform operators only, in addition to the permission: a `Context` that is not a platform operator gets `403 FORBIDDEN` "this is for platform operators only". Implies `requiresContext()`; written as `x-fw-operators-only`. See [the admin area](/framework/web/admin/#operators-only-sections) |
 | `error(status, code, message)` | An expected failure, listed in the document. Repeatable |
 
 `build()` never throws for a mistake in the descriptor. `operation.problems()` lists them, and they fail start-up
@@ -106,8 +165,11 @@ and the `openapi` command with every problem named, so a `static final` never br
 
 ## Declare at declaration time, bind at build time
 
-Declaring is what lets the document be written with no configuration and no database. Binding needs the
-services, so it happens later.
+An operation is handed to the framework twice, at two moments of start-up. **Declaring** it happens first,
+before any configuration is read or any connection is made, and is what lets the document be written with no
+configuration and no database (so CI can produce it without a running system). **Binding** attaches the handler,
+which needs the services (the database, the use cases), so it happens later. Start-up checks that the two lists
+match.
 
 <LangTabs>
 <TabItem label="Go">
@@ -167,28 +229,36 @@ private static <E extends DomainEvent> Outcome<OrderView> then(UseCaseResult<E> 
 ```
 
 The handler gets an `OperationRequest`: `body()` (decoded and validated; `NoBody.VALUE` for none), `path(PARAM)`,
-`query(PARAM)`, `context()` and `raw()`. It returns an `Outcome`:
+`query(PARAM)`, `context()` and `raw()` (the `Request`, for headers). It returns an `Outcome`:
 
 | Outcome | Answer |
 |---|---|
-| `Outcome.ok(value)` | The operation's status and the value as JSON. `.header(name, value)` appends a header |
+| `Outcome.ok(value)` | The operation's status and the value as JSON. `.header(name, value)` appends a header (two `Set-Cookie`s are fine) |
 | `Outcome.noContent()` | `204` for a `NoBody` operation |
 | `Outcome.failed(serviceError)`, `Outcome.failed(status, code, message[, details])` | The error envelope with that status |
 
 `OpenApi.info(app, title, version)` is called once per application. `routes.bind(op, handler,
 RouteOptions.none().with(middleware))` adds route middleware such as a [rate limit](/framework/web/rate-limiting/).
 
+A table you build by hand in a test (`new Routes()`) knows no declarations, so it cannot report an operation
+declared but not bound, unless you call `routes.declare(...)`. The HTTP module's table always knows them.
+
 </TabItem>
 </LangTabs>
 
 Start-up fails for an operation declared but not bound, bound but not declared, bound twice, two operations with
 one id, or a descriptor problem. Throwing `HttpException` (Java) still works. A failure whose status the document
-does not list is answered as given and logged once at WARN.
+does not list is answered as given and logged at WARN, once per operation and status (Java: `status 418 is not in
+the document for ...`; Go: `status is not in the document` with the operation and status as fields).
 
 ## What a request goes through
 
-1. The context is resolved (`401` without one), then the **permission** (`403 FORBIDDEN`), before anything about
-   the request is looked at.
+The checks run in a fixed order, least revealing first, so a caller who may not call the operation
+learns nothing about its parameters or body rules, and the handler only ever sees a request that passed
+everything.
+
+1. The context is resolved (`401` without one), then the **permission** (`403 FORBIDDEN`) and, for an
+   operators-only operation, the operator check (`403`), before anything about the request is looked at.
 2. Every path and query parameter, with all errors in one `400 VALIDATION` (for example `"limit": "INVALID: must
    be an integer"`, `"q": "REQUIRED: is required"`).
 3. The body: `415` unless `application/json`, `400 INVALID_JSON` for malformed JSON or an unknown property, `400
@@ -205,7 +275,8 @@ Java keep writing `null`.
 
 ## Validation as data
 
-The body's validator is the only source of constraints, and each standard rule describes itself, so the same rules
+Constraints are written once, in the body's validator, and nowhere else: not as annotations, not in the document,
+not in the browser. The body's validator is the only source of constraints, and each standard rule describes itself, so the same rules
 decode, validate and appear in the document.
 
 <LangTabs>
@@ -234,11 +305,13 @@ the set.
 record PlaceOrderBody(String customer) {
   static final Validator<PlaceOrderBody> V =
       Validator.of(PlaceOrderBody.class)
-          .field("customer", PlaceOrderBody::customer, Rules.notBlank(), Rules.maxLength(100));
+          .field("customer", PlaceOrderBody::customer, Rules.notBlank(), Rules.maxLength(200));
 }
 ```
 
-`Rule.describe()` returns a `Constraint` and `Validator.fields()` lists them per field.
+`Rule.describe()` returns a `Constraint` and `Validator.fields()` lists them per field. The orders demo's
+`AddLineBody` validator gives `"sku": {"type": "string", "pattern": "^(?:[A-Z0-9][A-Z0-9-]*)$", "minLength": 1,
+"maxLength": 64}`.
 
 </TabItem>
 </LangTabs>
@@ -252,7 +325,7 @@ path (`lines[1].sku`) to `"<code>: <message>"`. How rules become schema constrai
 | `minLength`, `maxLength`, `range`, `size` | `minLength`, `maxLength`, `minimum`/`maximum`, `minItems`/`maxItems` |
 | `pattern(regex)` | `^(?:regex)$` |
 | `oneOf(values)` | `enum` |
-| `each(rule)`, `nested` | the rule on `items`; the nested validator on the nested type |
+| `each(rule)`, `nested` (Go) or `valid` (Java) | the rule on `items`; the nested validator on the nested type |
 | `notNull`, `custom` | nothing |
 
 A pattern the browser cannot read the same way (inline flags, possessive quantifiers, `\A`, `\z`, `\p{...}`, POSIX
@@ -262,17 +335,26 @@ rules overlap, the tighter bound wins and an explicit pattern replaces `notBlank
 
 ## Schemas from your types
 
-The emitter walks the types your operations name, once.
+The document's schemas are derived from the types your operations name, so the shapes in the document are the
+shapes on the wire. The emitter (the code that writes the document) walks the types your operations name, once, the way the JSON
+library sees them (Jackson in Java; in Go, reflection at the JSON edge only).
+It refuses a type it cannot describe exactly rather than guessing, which is why some ordinary types are refused
+below: give the API its own view types instead.
 
 <LangTabs>
 <TabItem label="Go">
 
 | Go | Schema |
 |---|---|
-| `string`, `bool`, `int32`, `int64`, `float64` | the contract's table rows |
-| `time.Time` | `date-time` |
-| `[]byte` | base64 string |
-| `jsontext.Value` | any JSON |
+| `string` | `{"type": "string"}` |
+| `bool` | `{"type": "boolean"}` |
+| `int32` | `{"type": "integer", "format": "int32"}` |
+| `int64` | `{"type": "integer", "format": "int64"}` |
+| `float64` | `{"type": "number", "format": "double"}` |
+| `time.Time` | `{"type": "string", "format": "date-time"}` |
+| `[]byte` | `{"type": "string", "contentEncoding": "base64"}` |
+| `jsontext.Value` | `{}` (any JSON) |
+| `decimal.Decimal`, `money.Money`, `money.Currency`, `units.Unit`, `units.Quantity`, `units.UnitPrice` | built-in schemas via `openapi.SchemaProvider` |
 | slices, `map[string]V` | `array`, `object` with `additionalProperties` |
 | a struct | one component named after its type (`Page[OrderSummaryView]` is `PageOrderSummaryView`) with `additionalProperties: false`. A field is required unless it is a pointer or `omitzero`/`omitempty` |
 | a string type with `EnumValues() []string` | an enum |
@@ -280,9 +362,11 @@ The emitter walks the types your operations name, once.
 | a slice type with `UniqueItems()` | a set |
 
 `int`, unsigned integers, `float32`, arrays, maps with other keys, pointer elements, embedded structs, unknown
-`json` options and types that write their own JSON are refused with the path from the operation. Registrations
-(`Declared.Schema`, `Name`, `Property`) cover the rest, including `openapi.Union` (a discriminated union over
-struct variants) and `openapi.OneOf`.
+`json` options, and custom `TextMarshaler` types without a registered schema (such as `id.ID[K]` —
+use `string` on wire DTOs or register a schema) are refused with the path from the operation.
+Registrations (`httpfw.SchemaType[T]`, `httpfw.NameType[T]`, `httpfw.PropertyType[T]` — avoiding a
+`reflect` import — or `Declared.Schema`, `Name`, `Property`) cover the rest, including
+`openapi.Union` (a discriminated union over struct variants) and `openapi.OneOf`.
 
 </TabItem>
 <TabItem label="Java">
@@ -302,37 +386,44 @@ struct variants) and `openapi.OneOf`.
 - **Required unless `@Nullable`.** `@Nullable` means "may be absent", never "may be null": the property is not
   required and its schema is not nullable (TypeScript `x?: T`).
 - **Names.** A component is named after the type. A record nested in a record or interface is prefixed by it
-  (`IngestionView.Route` is `IngestionViewRoute`), a holder class adds nothing, and a generic record is followed
+  (`IngestionView.Route` is `IngestionViewRoute`), a holder class adds nothing (`OrdersApi.OrderView` is
+  `OrderView`), and a generic record is followed
   by its arguments (`Page<OrderSummaryView>` is `PageOrderSummaryView`). Two types with one name fail the dump:
   rename one or call `OpenApi.name(app, Type.class, "OtherName")`.
 - **Sealed interfaces** need `@JsonTypeInfo(use = NAME, include = PROPERTY, property = "kind")` and a
-  `@JsonSubTypes` naming exactly the permitted records. Each variant becomes `<Interface><Variant>` with the
+  `@JsonSubTypes` naming exactly the permitted records, each with a `name`. Each variant becomes `<Interface><Variant>` with the
   discriminator as its first property.
 - **A value type of your own** (such as a money type) needs `OpenApi.schema(app, Money.class,
-  Schema.string().pattern(...))`. `OpenApi.property(app, Record.class, "component", schema)` replaces one
-  property's schema.
-- **Refused**, naming the path from the operation: `Optional`, `Object`, raw and wildcard generics, a `Map` with a
+  Schema.string().pattern(...))`; it is written inline, not as a component. `OpenApi.property(app, Record.class,
+  "component", schema)` replaces one property's schema (a fixed value, for example: `Schema.bool().constant(true)`).
+- **Refused**, naming the path from the operation (`getX.response.x: Optional is refused ...`): `Optional`, `Object`, raw and wildcard generics, a `Map` with a
   non-`String` key, arrays other than `byte[]`, `float`, plain classes, local records, `@Nullable` inside a type
   argument, and a top-level response that is a list, a map or a primitive.
 - **Jackson annotations.** Only `@JsonTypeInfo` and `@JsonSubTypes` on sealed interfaces and `@JsonIgnore` on
-  methods that are not components are understood. Any other fails the dump, as does a public `getX()` or `isX()`
-  method on a record without `@JsonIgnore`. Give the API its own view records rather than exposing an
-  aggregate.
+  methods that are not components are understood. Any other (`@JsonProperty`, `@JsonInclude`, `@JsonFormat`,
+  `@JsonValue`, `@JsonNaming` and so on) fails the dump, as does a public `getX()` or `isX()` method on a record
+  without `@JsonIgnore`, because Jackson would write it. Give the API its own view records rather than exposing an
+  aggregate: `Order.isOpen()` is why the orders demo has an `OrderView`.
 
 </TabItem>
 </LangTabs>
 
 ## Errors, statuses and security
 
+The document lists every status a caller can get, so the generated client types the error answers too. Most of
+them are implied by the operation's shape; you declare the rest with `error(...)`.
+
 Every operation lists `default` and, by its shape: `400` with a body or any parameter, `401` and `403` with a
 context, `413` and `415` with a body, plus each declared `error`. All of them point at one shared `Error`
 component, the [error envelope](/framework/web/http/#errors).
 
 The module that resolves the context contributes the **security schemes**. The auth module adds `session` (the
-`__Host-fw_session` cookie), `bearer` when bearer tokens are accepted, and `dpop` (HTTP scheme `DPoP`) when field
-workers are enabled; see [field workers](/framework/web/field-workers/). An application with its own resolver
-declares its own scheme (Java: `OpenApi.securityScheme(app, "basic", SecurityScheme.httpBasic())`; Go:
-`Declared.Security`). Operations that need a context list every scheme; public ones list none. A context
+`__Host-fw_session` cookie), `bearer` when bearer tokens are accepted, and `dpop` (HTTP scheme `DPoP`,
+`bearerFormat` `fc-field+jwt`) when field workers are enabled (Java: `fieldWorkers` set on the auth module; Go:
+`auth.DeclareFieldWorkers()` given to `auth.Declare`); see [field workers](/framework/web/field-workers/). An
+application with its own resolver declares its own scheme (Java: `OpenApi.securityScheme(app, "basic",
+SecurityScheme.httpBasic())`, or `SecurityScheme.dpop()` when it resolves field tokens itself; Go:
+`Declared.Security`, with `openapi.DPoP()` for the field scheme). Operations that need a context list every scheme; public ones list none. A context
 operation with no scheme fails the dump.
 
 The auth module also declares its two endpoints as operations, `getAuthSession` (`GET /auth/session`) and
@@ -342,7 +433,8 @@ them to a `501 NOT_IMPLEMENTED` answer with `sessionapi.Unavailable(rt)` in Go, 
 
 ## Writing the document
 
-The HTTP module claims the `openapi` command. It runs after declaration only: no configuration file, no
+You write the document to a file and commit it, so the web build can generate its client without starting the
+server. The HTTP module claims the `openapi` command. It runs after declaration only: no configuration file, no
 environment, no database, nothing listens.
 
 <LangTabs>
@@ -353,8 +445,9 @@ orders-demo openapi                      # the document on standard output
 orders-demo openapi --out web/openapi.json
 ```
 
-This is a *declaration-phase command*: `Launch` runs it right after the `Declare` functions and never calls the
-build function. Any other argument prints the usage and exits 2.
+This is a *declaration-phase command* (`Declarer.DeclarationCommand`): `Launch` runs it right after the `Declare`
+functions and never calls the build function. Problems go to standard error. Any other argument prints the usage
+and exits 2.
 
 </TabItem>
 <TabItem label="Java">
@@ -365,27 +458,39 @@ java -jar app.jar openapi --out web/openapi.json   # to the file
 ```
 
 Your `main` passes the arguments to `launch`. Tools and tests get the same without the command:
-`OpenApi.document(builder.declarations())` returns `OpenApiDocument.Written(json)` or `Refused(problems)`.
+`OpenApi.document(builder.declarations())` returns `OpenApiDocument.Written(json)` or `Refused(problems)`. The
+command is claimed by the HTTP module, `JettyHttpModule`.
 
 </TabItem>
 </LangTabs>
 
 Every problem is printed, one per line, with exit code 1. The output is deterministic: sorted paths and
-components, fixed key order, formatted like `JSON.stringify(doc, null, 2)`.
+components, fixed key order, formatted like `JSON.stringify(doc, null, 2)` with a trailing newline. No input order
+changes a byte, so the same operations give the same bytes on every machine, in Java and in Go.
 
 ### Checked at start-up
 
 The HTTP module also builds the document when it starts, before it opens the port, so a type the document cannot
 describe fails start-up with every problem named, not only the `openapi` command (Go reports it as a
-`*fw.StartupError` with key `openapi`). Two problems are left to the command and the tests, because they concern
+`*fw.StartupError` with key `openapi`, each problem prefixed "the OpenAPI document cannot be written", together
+with the route problems). A Go `int`, an embedded struct or a pointer field without `omitzero` therefore fails the
+first test that starts the server. Two problems are left to the command and the tests, because they concern
 the document rather than a type: a missing `info`, and an operation that requires a context when no security
-scheme was contributed. An application that declares no operation is not checked.
+scheme was contributed (a test server with a resolver of its own has neither, and still starts). An application
+that declares no operation is not checked; Java tools get the same check with `OpenApi.check(lookup)`.
 
 <LangTabs>
 <TabItem label="Go">
 
 `fwtest.OpenAPI(t, web)` builds the document as the command does, both checks included, fails the test listing
-every problem, and returns the document for a drift check.
+every problem, and returns the document (`[]byte`) for a drift check. Adapted from `go/fwtest/openapi_test.go`:
+
+```go
+good := httpfw.Declare(fw.New("good"))
+good.Info("good", "1")
+good.Operations(httpfw.Get[goodView]("/good").ID("getGood").Build())
+doc := fwtest.OpenAPI(t, good)
+```
 
 </TabItem>
 <TabItem label="Java">
@@ -425,11 +530,49 @@ test with `-Dopenapi.update=true` to rewrite the file, then review the diff and 
 
 ## The generated TypeScript client
 
-The SPA generates its client from the committed file with `@hey-api/openapi-ts`. `const` becomes a literal type
-and `z.literal`, a sealed interface or union becomes a discriminated union, and "may be absent" becomes `x?: T`.
-Two things to know: hey-api's bundled fetch runtime does not compile under `exactOptionalPropertyTypes` (the UI
-package gives it its own project without that flag), and its Zod plugin turns `int64` into `z.coerce.bigint()`
-while the TypeScript type is `number`.
+The SPA generates its client from the committed file with `@hey-api/openapi-ts`, through the shared settings
+`fwOpenApiConfig` from `@flowcatalyst/api-runtime/openapi-ts` (see [the UI
+package](/framework/ui/ui-package/#generating-the-client)). `const` becomes a literal type and `z.literal`, a sealed
+interface or union becomes a discriminated union, and "may be absent" becomes `x?: T`. Two things to know:
+hey-api's bundled fetch runtime does not compile under `exactOptionalPropertyTypes` (the UI package gives it its own
+project without that flag), and hey-api's Zod plugin on its own turns `int64` into `z.coerce.bigint()` while the
+TypeScript type is `number`. `fwOpenApiConfig` replaces that with a resolver that writes `z.int()` with the declared
+bounds, so a form value stays a number that `JSON.stringify` can send. `z.int()` accepts safe integers only (below
+2^53), which is why identifiers are strings, not `int64`.
+
+## Common mistakes
+
+- **Declaring without binding, or binding without declaring.** Either fails start-up, as does binding one operation
+  twice or giving two operations one id. Add the operation to the declaration list and bind it in the same change.
+- **Exposing an aggregate as the response.** A record with public `getX()` methods (Java), or a type with fields the
+  document cannot describe, fails the dump. Give the API its own view records; that also keeps internal fields off
+  the wire.
+- **A Go pointer field without `omitzero`.** The emitter refuses it, because a nil pointer would be written as `null`
+  while the document says the property may be absent.
+- **`int`, unsigned integers or `float32` in a Go type.** Refused, with the path from the operation: use `int32`,
+  `int64` or `float64`.
+- **A regular expression the browser reads differently.** Inline flags, possessive quantifiers, `\A`, `\z`,
+  `\p{...}`, POSIX classes and named groups are refused. Use a custom rule, which documents nothing, or a pattern
+  both sides read the same way.
+- **One body type with two different validators.** The document can give a type only one set of constraints. Share
+  the validator, or give each operation its own body type.
+- **Failing with a status you did not declare.** It is answered as given but logged at `WARN`, and the generated
+  client does not know it. Declare expected failures with `error(status, code, message)`.
+- **Forgetting to commit the regenerated document.** The drift test fails the build. In Java run the test with
+  `-Dopenapi.update=true`, review the diff and commit; then regenerate the client.
+- **Expecting `@Nullable` to mean "may be null".** It means "may be absent": the property is left out, never written
+  as `null`, in a typed operation's response.
+
+## Testing
+
+- The test client serves bound operations like any route. In Java, a hand-built table calls
+  `routes.declare(OpenApi.operations(lookup))` to get the declared-but-not-bound checks (the orders demo's
+  `OrdersApiTest` does).
+- The drift test (`OpenApiTesting.assertCommitted` in Java, `fwtest.OpenAPI` plus a file comparison in Go) runs in
+  the build; `OpenApiTesting.assertBuilds(builder)` when no document is committed.
+- The framework's own tests validate every emitted document against the OpenAPI 3.1 schema, and the JSON the typed
+  writer produces against the emitted schemas. The Java and Go emitters are held to the same output by the shared
+  vectors `conformance/openapi/fixture.json`, `auth.json` and `orders-demo.json`.
 
 ## Not provided
 

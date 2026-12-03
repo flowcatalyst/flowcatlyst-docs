@@ -3,7 +3,6 @@ title: "Push to clients"
 description: "Server-sent events to browsers, apps and field devices: a push is a signal, not state. Topics, rules and tickets, snapshot with a cursor, the log drivers, and app-hosted push compared with the platform gateway."
 sources:
   - "fw:docs/contracts/push.md (sections 1 to 16, amendments 17.1 to 17.17)"
-  - "fw:docs/guide/go/push.md"
   - "go:docs/push-gateway-spec.md (Build status, sections 1 to 10, 17)"
   - "go:internal/platform/pushgw/ (auth.go, store.go, ingest.go)"
   - "go:internal/platform/seed/permissions.go (push permissions)"

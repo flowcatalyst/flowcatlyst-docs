@@ -2,9 +2,9 @@
 title: "Support tickets"
 description: "A second, fuller service: a status machine, per-client settings, record-level authorization, definitions synced from code, a dispatch receiver, a scheduled sweep across clients and a lock-gated loop, in Java and Go."
 sources:
-  - "fw:docs/guide/second-service-tickets.md"
   - "fw:docs/m4f-trial-service.md"
   - "fw:examples/tickets-trial"
+  - "fw:ui/apps/tickets"
   - "fw:go/flowcatalyst/examples/tickets-trial"
   - "fw:docs/go/orders-showcase.md"
 ---
@@ -16,7 +16,9 @@ import LangTabs from '../../../../components/LangTabs.astro';
 else is built on the framework, using only the framework's public modules: support tickets with
 assignees, a status machine, comments, a per-client SLA, an SLA timer run by a scheduled job and a
 notification run by a dispatch job. It exists in both languages, with the same table, events, operations
-and OpenAPI document, and a single-page application on top.
+and OpenAPI document, and a single-page application on top (`ui/apps/tickets` in the framework repository:
+Nuxt UI on plain Vue 3 and Vite, served by the service). The Java service is `examples/tickets-trial`, the Go
+service `go/flowcatalyst/examples/tickets-trial`.
 
 The [Orders tutorial](/framework/tutorials/orders/) is the smaller example: one aggregate, three use cases.
 Read it first. This service adds everything that one leaves out.
@@ -39,6 +41,14 @@ Read it first. This service adds everything that one leaves out.
 | An admin section of your own next to the framework's | the tickets admin module | [Admin](/framework/web/admin/) |
 | Tests of use cases, the API with two clients, the platform's part, the browser | the test suites | [Testing](/framework/testing/testing/) |
 
+In the Java service the classes are named after their job: `TicketStatus` and `TicketRepository` (the status
+machine and the comments), `TicketSettings` (the SLA setting), `TicketUseCases` (the use cases and their
+checks), `Permissions` and `Roles`, `TicketSql.sql` (the checked SQL, with the queries `list` and `overdue`),
+`TicketsApi` and `TicketsApiModule` (the operations and the rate limit), `TicketsDefinitionsModule`,
+`NotifyAssignee`, `SlaSweep`, `TicketsReceiversModule` (the receivers and the gauge loop),
+`TicketsAdminModule`, and `TicketsCore` and `TicketsWeb` (the module lists below). The Go service keeps the
+domain in `domain`, the use cases, receivers and definitions in `tickets`, and the wiring in `ticketsweb`.
+
 ## The domain
 
 A ticket belongs to a client. It has a subject, a description, a priority, a requester, an optional
@@ -53,7 +63,8 @@ stateDiagram-v2
     RESOLVED --> CLOSED: CLOSE
 ```
 
-The transition table is a single method, so an illegal move is one `Optional.empty()` (Java) or `false`
+The transition table is a single method, so the whole machine can be read in one place, tested on its
+own, and an illegal move is one `Optional.empty()` (Java) or `false`
 (Go) away from a business-rule rejection:
 
 <LangTabs>
@@ -237,7 +248,9 @@ have the platform's four-segment form, `tickets-trial:support:ticket:work`.
 ### Definitions in code
 
 Event types, a connection, a subscription to the assignment event, the roles and the SLA job are all
-declared next to the code, then pushed with `sync`:
+declared next to the code, then pushed with `sync`. Declaring them in code means the definitions the
+code relies on are reviewed and versioned with it, and running `sync` at deploy time makes the platform
+match them, instead of someone setting them up by hand in each environment:
 
 <LangTabs>
 <TabItem label="Go">
@@ -407,7 +420,15 @@ app.get(Background.class)
 
 ### Rate limiting one operation
 
-Comments are limited per signed-in person: 30 per minute with a burst of 10. The operation lists
+Comments are limited per signed-in person: 30 per minute with a burst of 10. In Java the comment route takes
+the limit in its route options:
+
+```java
+RouteOptions.none()
+    .with(RateLimit.by(MemoryRateLimiter.create("ticket-comments", commentLimit), KeyResolvers.principal()).build())
+```
+
+where `commentLimit` is `new RateLimitPolicy(30, Duration.ofMinutes(1), 10)` unless a test passes another. The operation lists
 `429 RATE_LIMITED` among its documented errors by hand, because the middleware does not contribute it to the
 OpenAPI document ([Rate limiting](/framework/web/rate-limiting/)).
 
@@ -428,13 +449,25 @@ app.Launch(ctx, args, ticketsweb.BuildWeb(d, ticketsweb.Deps{}))
 ```
 
 The command line is `tickets-trial` (serve), `tickets-trial sync [--dry-run]`, `tickets-trial openapi
---out web/openapi.json` and `tickets-trial e2e` for the browser launcher. The Go service's OpenAPI document
-equals the Java service's byte for byte.
+--out web/openapi.json` and `tickets-trial e2e` for the browser launcher. The Go service's OpenAPI document is identical to the
+Java service's, character for character (a Go test compares the two files), so the single-page
+application and its generated client work against either.
 
 </TabItem>
 <TabItem label="Java">
 
-The write path without a server is the same four modules as the orders example plus the tickets module.
+The write path without a server (`TicketsCore`) is the orders example's database, outbox and use-case modules,
+plus client settings and the tickets module:
+
+```java
+App.builder()
+    .module(new DatabaseModule())
+    .module(new OutboxModule())
+    .module(new UseCaseModule())
+    .module(new ClientSettingsModule())
+    .module(new TicketsModule());
+```
+
 The web build adds the HTTP server, sessions, the admin area, the platform module with the definitions, the
 lock store the scheduled-job receiver needs, the secret store and named HTTP client, the receivers, the API
 and the SPA, each as a line in code:
@@ -472,19 +505,28 @@ fails when the committed one is stale.
 
 ## Testing it
 
-- **Use cases:** a real application on PostgreSQL, a clock the test moves, rows read back from the outbox,
-  and a repository wrapper that pauses the first load for the conflict tests.
-- **The API with real sessions:** a test helper signs in as a person of a client, so the client of every
-  request is the one in that sign-in and the tests with two clients are plain. Neither client sees the
-  other's tickets.
-- **The platform's part:** the platform stand-in for the service account, the sync and the completion
-  calls; signed deliveries built from the outbox row the use case wrote, so a change to an event's fields
-  breaks the handler's test ([Receivers](/framework/flowcatalyst/receivers/#testing-receivers)).
-- **The browser:** a Playwright suite against the real service with a strict content-security-policy
-  monitor and axe at WCAG 2.2 AA; the launcher plays the platform (sign-in provider, fake platform,
-  notification service, a movable clock).
+- **Use cases** (`TicketUseCasesTest`): a real application on a Testcontainers PostgreSQL, a clock the test
+  moves, rows read back from the outbox, and a repository subclass that pauses the first load for the
+  conflict tests.
+- **The API with real sessions** (`TicketsApiTest`): `AuthTesting.clientUser(id, clientId, clientCode, role)`
+  gives a session cookie for a person of a client, so the client of every request is the one in that sign-in
+  and the tests with two clients are plain. Neither client sees the other's tickets.
+- **The platform's part** (`TicketsPlatformTest`): `FakePlatform` stands in for the service account, the sync
+  and the completion calls; `ReceiverTesting.dispatch` and `ReceiverTesting.scheduledJob` build the signed
+  deliveries, and the event a receiver is given is built from the outbox row the use case wrote, so a change to
+  an event's fields breaks the handler's test ([Receivers](/framework/flowcatalyst/receivers/#testing-receivers)).
+- **The browser** (`ui/apps/tickets/e2e`, launched by `TicketsE2e`): a Playwright suite against the real
+  service with a strict content-security-policy monitor and axe at WCAG 2.2 AA; the launcher plays the platform
+  (sign-in provider, fake platform, notification service, a movable clock).
 
 ## Running it
+
+Build and test everything, then run the browser suite:
+
+```sh
+./mvnw -q verify                       # needs Docker: Testcontainers PostgreSQL 18
+cd ui && pnpm install && pnpm tickets:e2e
+```
 
 The service reads `config/application.yaml`: a database on `localhost:5432` named `app` (override
 `DATABASE_INSTANCES_MAIN_URL`; never point a test at a database you care about, the tests and the launcher
@@ -492,6 +534,17 @@ start their own). The platform connection is **off by default** (`flowcatalyst.e
 on with `FLOWCATALYST_ENABLED=true`, `FLOWCATALYST_BASE_URL`, `FLOWCATALYST_CLIENT_ID` and
 `FLOWCATALYST_CLIENT_SECRET`, and set `FLOWCATALYST_RECEIVERS_SIGNING_SECRET` to the secret of the
 subscription's connection.
+
+## What you built, and why it is shaped this way
+
+You built a service that does what most business services do: it keeps records with a life cycle,
+lets people with the right role change them, reacts to its own events, does periodic work for every
+client, and tells another system when something happens. Every one of those paths, the HTTP call, the
+dispatch receiver and the scheduled sweep, ends in a use case, so the same permission check, the same
+transaction and the same audit row apply however a change arrives. The client comes from the context
+of each request or delivery, never from a payload, so a credential or a query cannot cross from one
+client to another. And everything the platform needs to know (event types, roles, the subscription,
+the job) is declared in the code that relies on it.
 
 ## What it did not prove
 

@@ -1,19 +1,29 @@
 ---
 title: "Static assets and the SPA"
-description: "Serving one built single-page application from the same process as the API: the router fallback, what it answers, API prefixes, the not-built behaviour, security headers and the strict content policy, packaging and testing."
+description: "Serving one built single-page application from the same process as the API: when to use it, the router fallback, what it answers, API prefixes, the not-built behaviour, security headers and the strict content policy, packaging and testing."
 sources:
-  - "fw:docs/guide/static-assets-and-spa.md"
-  - "fw:docs/guide/go/http.md"
   - "fw:docs/contracts/static-assets-and-spa.md"
   - "fw:go/httpfw/spa"
   - "fw:ui/packages/ui/src/vite.ts"
+  - "fw:go/httpfw/spa/index.go"
+  - "fw:go/httpfw/spa/mount.go"
+  - "fw:framework-http/src/main/java/io/flowcatalyst/framework/http/SpaHandler.java"
 ---
 
 import { TabItem } from '@astrojs/starlight/components';
 import LangTabs from '../../../../components/LangTabs.astro';
 
+Serving a single-page application looks trivial (return the file, or `index.html`), and most hand-written
+handlers get the details wrong in ways that only show up in production. A typo in an API call answers `200` with
+the HTML of `index.html`, and the browser reports a JSON parse error instead of a `404`. After a deploy, a browser
+still running the old page asks for a JavaScript chunk that no longer exists, gets `index.html` back, and fails
+with a syntax error. If `index.html` is cached like the other files, users keep the old version after a release. A build
+that forgot the UI deploys, starts and reports healthy, with no UI.
+
 An application serves one built single-page application (Vite's output: `index.html`, content-hashed files under
-`assets/`, a few unhashed files such as `favicon.svg`) from the same origin and process as its JSON API. The HTTP
+`assets/`, a few unhashed files such as `favicon.svg`) from the same origin and process as its JSON API. Serving it
+from the same origin means the browser sends the session cookie to the API with no cross-origin setup, and the
+sign-in and CSRF rules of [sessions and login](/framework/web/sessions-and-login/) apply unchanged. The HTTP
 layer does this as the **router's fallback**: a request whose path matches no route goes to the SPA, which answers
 with a file, `index.html`, or a 404. The rules, and why each exists, are in the [static assets and SPA
 specification](/framework/specs/static-assets-and-spa/); this page is how to use them. The SPA itself is built with
@@ -21,7 +31,45 @@ the [Nuxt UI package](/framework/ui/ui-package/).
 
 Behaviour is code. There is no configuration key.
 
+## When to serve an SPA this way, and when not to
+
+Mount the SPA when your application has a browser UI built as a single-page application, typically with the [Nuxt
+UI package](/framework/ui/ui-package/), calling the application's own [typed
+operations](/framework/web/typed-operations-and-openapi/).
+
+| You want to | Use instead | Why |
+|---|---|---|
+| Render pages on the server, with little or no JavaScript build | The [server-rendered UI](/framework/ui/server-rendered/) | Pages come from your routes; there is no separate build to package |
+| Serve files that are not part of the build (uploads, generated reports) | A route that answers with the file | The SPA support serves only the build it indexed at start-up |
+| Host the UI on another origin (a CDN, a separate site) | That host, and [CORS](/framework/web/http/#cors) on the API with bearer tokens | The session cookie is never usable across origins |
+| Serve two separate SPAs from one application | Two applications, or one SPA with both sections | One SPA per application is a start-up rule |
+
+## How a request reaches the SPA
+
+The SPA never shadows a route: it answers only requests whose path matches no route. Within that, it answers in
+three ways. An **API path** (one whose first segment belongs to a server route) gets the JSON `404`, so API mistakes
+fail as JSON. A **file** of the build gets the file with its caching headers. Anything else is a **client route**
+and gets `index.html`, so the SPA's own router can show the page. A path that looks like a static file but is not
+in the build gets `404` rather than `index.html`.
+
+```mermaid
+flowchart TD
+  P[path matched no route] --> A{under an API prefix?}
+  A -- yes --> J[JSON 404]
+  A -- no --> F{a file of the build?}
+  F -- yes --> FILE[the file]
+  F -- no --> X{under assets/, or a static-file extension?}
+  X -- yes --> N[404, no-store]
+  X -- no --> I[index.html, 200]
+```
+
+The diagram leaves out the method check (only `GET` and `HEAD`), unclean paths and the prefix; the table under
+[What it answers](#what-it-answers) has every case in order.
+
 ## Mounting it
+
+Mount it once, next to your routes. The build is read and indexed at that moment, so file problems are found at
+start-up.
 
 <LangTabs>
 <TabItem label="Go">
@@ -96,45 +144,66 @@ Every file carries a strong ETag (the first 16 bytes of the SHA-256 of its bytes
 or CDN compresses. Requests are labelled `(spa)` in the access log and the HTTP metrics, never with their path.
 
 A path with a malformed percent-escape is the router's `400 VALIDATION`, before the SPA. Over Jetty, most unclean
-paths are refused by Jetty's own checks with `400` before the framework sees them. Either way nothing outside the
-index is ever read.
+paths (`..`, `%2e%2e`, `//`, `\`, `%00`) are refused by Jetty's own URI checks with `400 VALIDATION` before the
+framework sees them; the framework's `404` applies to what gets through. Either way nothing outside the index is ever
+read.
 
 ## API prefixes
+
+The SPA needs to know which paths belong to the server, so it never answers them with `index.html`. Rather than
+a list you keep up to date by hand (and forget when you add a route), the list is worked out from your routes.
 
 A path under an API prefix never gets `index.html`, so a mistyped or removed API call fails as JSON instead of
 answering `200` and HTML. Prefixes are matched by whole first segment after the SPA's prefix (`/apiary` is a client
 route, `/api/x` is not) and are:
 
-1. **the first segment of every route you register** (`/api/v1/orders` gives `api`, `/health/ready` gives `health`);
+1. **the first segment of every route you register** (`/api/v1/orders` gives `api`, `/health/ready` gives `health`,
+   a [receiver](/framework/flowcatalyst/receivers/) under `/fc` gives `fc`);
 2. `api` and `auth`, always;
 3. the ones you add explicitly.
 
 The consequence: **a client route and a server route never share a first segment.** With a route `GET
 /orders/{id}`, both `/orders` and `/orders/7/edit` are API paths and answer the JSON 404. Put the SPA's order pages
 under another first segment (for example `/app/orders`), or route the API under `/api`. The start-up log lists the
-prefixes.
+prefixes, for example `SPA / (web): 10 files, API prefixes api, auth, health, runtime`.
 
 Start-up fails when:
 
-- a route sits at the SPA's prefix itself, or its first segment after the prefix is a parameter (`/{tenant}/orders`,
-  which would make every path an API path);
+- a route sits at the SPA's prefix itself (`GET /`, or `POST /`, which would make `GET /` a `405`), or its first
+  segment after the prefix is a parameter (`/{tenant}/orders`, which would make every path an API path);
 - an API prefix equals the first segment of a built file (a route under `/assets` would hide every asset);
 - a second SPA is mounted (one per application);
 - the root is not a directory, a limit is exceeded, or (Java) the classpath root cannot be read.
 
+### Static-file extensions
+
+A missing file is a `404`, not `index.html`, when its last segment ends in one of these extensions (compared
+without regard to case): `.js .mjs .cjs .css .map .json .webmanifest .txt .xml .wasm .html .htm .png .jpg .jpeg .gif
+.svg .ico .webp .avif .bmp .woff .woff2 .ttf .otf .eot`. The list is fixed rather than "has a dot", because client
+routes often carry identifiers with dots in them (`/ingestions/acme.orders`). The consequence: **a client route
+must not end in one of these extensions**. `/reports/q1.json` as a page of your SPA answers `404`.
+
 ## When the build is missing
+
+The server and the SPA are built by different tools, so it is easy to build one without the other. The rule is
+lenient where that is normal (on a developer's machine) and strict where it would be a mistake (a deployment).
 
 With no `index.html` (the developer built only the server side):
 
-- when `APP_ENV` is `local` or `test`, start-up logs a warning and every request the SPA would answer gets `404` with
-  a plain-text body telling the developer to run the web build and rebuild. Unknown API paths keep the JSON 404;
+- when `APP_ENV` is `local` or `test`, start-up logs a warning and every request the SPA would answer gets `404`
+  (`no-store`) with the plain-text body `Frontend not built into this application. Run the web build (pnpm --dir web
+  build) and rebuild.` Unknown API paths keep the JSON 404;
 - in **any other environment it is a start-up problem**: a deployment without its UI must not start and look
   healthy.
 
-In Java, the route table learns the environment from the HTTP module. A table you create in a test is `new
-Routes("test")`; `new Routes()` knows no environment and is as strict as a deployed one.
+In Java, the route table learns the environment from the HTTP module (`Config.environment()`). A table you create in
+a test is `new Routes("test")`; `new Routes()` knows no environment and is as strict as a deployed one.
 
 ## Security headers
+
+The SPA is where a cross-site scripting bug would do its damage, so its answers carry a strict content security
+policy by default: the browser runs only scripts from the application's own origin, plus the inline snippets whose
+hashes you allowed, and refuses everything else.
 
 Every SPA answer (`304`, `404` and `405` included) carries:
 
@@ -187,6 +256,15 @@ Spa.directory(dist).contentSecurityPolicy(Csp.baseline()).build()
 
 In Go that is `spa.Options{CSP: spa.Baseline()}`.
 
+### Choosing a policy
+
+Keep the default (strict, with the hashes from `csp-hashes.json`) for an SPA built with the `flowcatalystUi()`
+Vite plugin; there is nothing to configure. Pass hashes in code only when your build does not write
+`csp-hashes.json`, and remember that a policy passed in code replaces the file entirely. Choose the baseline only for an SPA
+that cannot run under the strict policy (one built without the plugin, or one that loads scripts from another
+origin), and know what it costs: the baseline does not restrict scripts, styles or connections at all, so it
+gives no protection against injected scripts.
+
 HSTS is the TLS terminator's job, and there is no CORS here (see [CORS](/framework/web/http/#cors) for the API).
 
 ## Packaging
@@ -205,8 +283,8 @@ var dist embed.FS
 ```
 
 Run the web build before `go build`. A missing `dist/index.html` behaves as described under [When the build is
-missing](#when-the-build-is-missing). The conformance vector for the SPA (86 requests) passes byte for byte against
-the Java implementation.
+missing](#when-the-build-is-missing). A shared test file of 86 requests checks that the Go SPA support answers
+exactly as the Java one does (status, headers and body).
 
 </TabItem>
 <TabItem label="Java">
@@ -234,8 +312,11 @@ start-up anywhere else. CI therefore runs the web build first, then `./mvnw veri
 
 ## Development
 
+During development you want Vite's instant reloads, not a rebuild of the server for every change to the UI. So
+the browser talks to Vite, and Vite forwards the API calls to the application.
+
 Run Vite's dev server (`pnpm --dir web dev`, port 5173) and let it proxy the API prefixes to the application on its
-own `http.port`, plus the HTML navigations `/auth/login` and `/auth/callback`, so the sign-in round trip reaches the
+own `http.port` (never 8080, where a local FlowCatalyst platform runs), plus the HTML navigations `/auth/login` and `/auth/callback`, so the sign-in round trip reaches the
 application. Set `auth.public-base-url` to the Vite origin so cookies and the OIDC redirect use the page's origin, as
 in production. To serve a local build without rebuilding, mount the directory (`Spa.directory(Path.of("web/dist"))`
 in Java, `os.DirFS("web/dist")` in Go).
@@ -269,6 +350,40 @@ With a prefix, `SpaTesting.assertServesBuild(client, "/app")`. In an application
 
 </TabItem>
 </LangTabs>
+
+## Common mistakes
+
+- **A client route that shares its first segment with a server route.** With `GET /orders/{id}` on the server,
+  the SPA page `/orders/7/edit` answers the JSON `404`. Put the API under `/api`, or the pages under another
+  first segment.
+- **A client route ending in a static-file extension.** `/exports/today.csv` is a client route, but
+  `/exports/today.json` answers `404`. See [Static-file extensions](#static-file-extensions).
+- **A route at the SPA's prefix, or a parameter as the first segment.** `GET /` (any method, in fact) or
+  `/{tenant}/orders` fails start-up, because it would hide `index.html` or make every path an API path.
+- **Vite's `base` not matching the prefix.** With `prefix("/app")`, Vite must build with `base: "/app/"`, or the page
+  asks for its assets at the wrong path.
+- **Replacing Maven's resources without keeping `src/main/resources`.** Listing `<resources>` replaces the default,
+  and everything in `src/main/resources` disappears from the jar.
+- **Building the server before the web build in CI.** The jar or binary has no UI; it starts locally and fails
+  start-up when deployed. Run the web build first.
+- **Expecting a rebuilt `web/dist` to be served without a restart.** The build is read once, at start-up. Restart,
+  or use Vite's dev server.
+- **Copying a script hash by hand.** A stale hash blocks the colour-mode snippet. Let the server read
+  `csp-hashes.json`, and let `SpaTesting.assertServesBuild` (Java) catch a mismatch.
+- **Opting into the baseline policy to fix one violation.** It switches off script protection for the whole UI. Find
+  the violating script instead; the UI package's lint forbids the components known to break the strict policy.
+
+## Differences from the platform's own SPA handler
+
+The FlowCatalyst platform serves its own console with a similar handler, which the specification started from. If
+you know that one, these differences are deliberate:
+
+- The API prefixes are derived from the routes instead of a fixed list, so a client route such as `/auth/login` in
+  the platform's console would be an API path here.
+- The `405` and the missing-asset `404` are the JSON envelope instead of plain text.
+- `X-Content-Type-Options: nosniff` is on every response, not only the SPA's.
+- The index is built at start-up, so a missing `index.html` is found then, not on the first request.
+- Unclean paths (`/dashboard/`, `//x`) are a `404` instead of being cleaned into a client route.
 
 ## Go notes
 

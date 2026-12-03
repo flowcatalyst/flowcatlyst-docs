@@ -97,6 +97,51 @@ Vue components live in `src/components/`. Use them only where they add real valu
 
 Pages are written for any team adopting FlowCatalyst. Do not name customers, customer applications or customer infrastructure. Use generic names: "an order service", "a warehouse application", "a customer ERP". `pnpm check` fails the build if a name from the private deny-list appears in the content (see "Private names" in `README.md`). If a word is a legitimate false positive (for example "mercury" as an English word), add an entry to `scripts/name-allowlist.json` or put `<!-- name-check-allow: mercury -->` on the same line.
 
+## Writing for people as well as for agents
+
+Pages are read by developers who are new to FlowCatalyst and by coding agents. Both need the same
+thing: not only *what* the API is, but *why* it exists, *when* to use it (and when to use something
+else), and *what goes wrong*. A page that lists types and options and stops there is a reference card,
+and it leaves the reader to guess the judgement calls. Write the judgement down.
+
+### The shape of a capability page
+
+Not every page needs every part, but a framework or SDK capability page should cover these, roughly in
+this order:
+
+1. **The problem, in plain words.** Open with one or two paragraphs that say what goes wrong without
+   this capability, using a concrete situation ("a service runs as three replicas, so a nightly export
+   runs three times"). Then say in one sentence what the page covers. Do not open with type names.
+2. **When to use it, and when not to.** List the situations it is for. Then list the near misses: the
+   things it looks like it is for but is not, and what to use instead, with the reason. A table of
+   *You want to / Use instead / Why* works well.
+3. **How it works.** The mental model a reader needs to predict its behaviour: the moving parts, what
+   happens on failure, what is guaranteed and what is not. A small Mermaid diagram helps when there is a
+   sequence or a flow; say in the text what it shows.
+4. **Setting it up and using it.** The existing Go and Java tabs. Before each block, say in a sentence
+   what the step is for and when you need it. After it, say what to do with the result.
+5. **Choosing between options.** Wherever there are drivers, modes or settings, say which one is the
+   default choice and when to pick another, with the trade-off.
+6. **Common mistakes** (or caveats). Specific, from the code, the specification or the tests: what
+   people get wrong and what happens when they do. Not generic advice.
+7. **Testing**, **Not built** and the link to the specification, as today.
+
+### Style
+
+- Write full sentences. Introduce a term before using it, in words, then use the code name:
+  "a **lease** (the time a holder keeps the lock without renewing it)".
+- Explain internal vocabulary or leave it out. Readers do not know what an "owner ruling", a "vector",
+  "byte for byte" or a milestone name means; say what it means for them ("a Java replica and a Go replica
+  share one budget, so you can migrate one replica at a time").
+- Dates of decisions belong in the specifications and the decision records, not in reader pages.
+- Keep the facts exact: real type names, defaults, limits and error names, verified against the code.
+  Adding explanation never means rounding off a number or inventing an API. An illustration that is not
+  a framework API (plain SQL showing a pattern, for example) says so.
+- Each section should make sense on its own, because search results and agents often land in the middle
+  of a page. Prefer descriptive headings ("Choosing a lease length") to labels ("Leases").
+- Prefer a few sentences of reasoning to another table. Tables are for lookups (options, limits, error
+  codes), not for explanations.
+
 ## The docs repository
 
 The site is the `flowcatalyst-docs` repository: Astro 7 with Starlight, Pagefind search, Mermaid and a few Vue

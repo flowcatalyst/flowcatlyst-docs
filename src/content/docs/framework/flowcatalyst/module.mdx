@@ -1,10 +1,10 @@
 ---
 title: "Module"
-description: "Connecting an application to the platform: service-account credentials, definitions in code, the deploy-time sync command, health checks, calling platform APIs and how the outbox reaches the platform."
+description: "Connecting an application to the platform: why the module exists, how work flows between the application and the platform, service-account credentials, definitions in code, the deploy-time sync command, health checks, calling platform APIs, how the outbox reaches the platform, and common mistakes."
 sources:
-  - "fw:docs/guide/flowcatalyst-module.md"
-  - "fw:docs/guide/go/flowcatalyst.md"
   - "fw:docs/contracts/flowcatalyst.md"
+  - "fw:go/Makefile"
+  - "fw:framework-flowcatalyst/src/main/java/io/flowcatalyst/framework/flowcatalyst/DefinitionCatalog.java"
   - "fw:framework-flowcatalyst/src/main/java/io/flowcatalyst/framework/flowcatalyst/FlowCatalystModule.java"
   - "fw:framework-flowcatalyst/src/main/java/io/flowcatalyst/framework/flowcatalyst/PlatformClient.java"
   - "fw:framework-flowcatalyst/src/main/java/io/flowcatalyst/framework/flowcatalyst/Definitions.java"
@@ -14,16 +14,24 @@ sources:
   - "fw:go/flowcatalyst/definitions.go"
   - "fw:go/flowcatalyst/sync.go"
   - "fw:go/flowcatalyst/go.mod"
+  - "fw:go/flowcatalyst/health.go"
   - "go:cmd/fcdev/outbox.go"
 ---
 
 import { TabItem } from '@astrojs/starlight/components';
 import LangTabs from '../../../../components/LangTabs.astro';
 
-The FlowCatalyst module is the framework's only connection to the platform. It holds the
-application's **service-account credentials**, **syncs the application's definitions** (event types,
-roles and permissions, connections, dispatch pools, subscriptions, processes, scheduled jobs) to the
-platform at deploy time, reports health, and mounts the [receivers](/framework/flowcatalyst/receivers/)
+An application next to the FlowCatalyst platform needs three things from it. It has to **prove who it
+is**, so the platform can authorise what it does. It has to **tell the platform what it is**: the event
+types it publishes, the roles people can be given, the subscriptions and scheduled jobs it wants. And it
+has to **exchange work** with it: events going out, dispatch jobs and scheduled-job firings coming in.
+Done by hand, that means a token client in every service, event types and roles created in the console
+and drifting from the code, and every team writing its own webhook endpoint.
+
+The FlowCatalyst module is the framework's one connection to the platform, and it does all three. It
+holds the application's **service-account credentials**, **syncs the application's definitions** (event
+types, roles and permissions, connections, dispatch pools, subscriptions, processes, scheduled jobs) to
+the platform at deploy time, reports health, and mounts the [receivers](/framework/flowcatalyst/receivers/)
 through which the platform delivers work back. It is the only framework module that imports a
 FlowCatalyst SDK (the Java SDK in Java, `github.com/flowcatalyst/go-sdk` in Go), and no other module
 depends on it.
@@ -31,9 +39,76 @@ depends on it.
 The platform is **not on the request path**. If it cannot be reached at start-up the application still
 starts, logs the failure, and the `flowcatalyst` health check reports it.
 
+This page covers when you need the module, how work flows between the application and the platform and
+what happens when the platform is down, how to set it up, declare and sync definitions, call platform
+APIs, and the mistakes people make.
+
 The normative text is the [FlowCatalyst specification](/framework/specs/flowcatalyst/). The two
 languages follow the same rules: settings, defaults, validation and sync order are identical unless a
 section says otherwise.
+
+## When you need the module, and when you do not
+
+You need the module in any application that runs next to a FlowCatalyst platform and does at least one
+of these: publishes events or dispatch jobs, receives dispatch jobs or scheduled-job firings, declares
+roles and permissions that people are given on the platform, or calls platform APIs. The framework has
+no local fan-out, subscription or job dispatch, so an application that wants any of them needs the
+module and a platform ([the outbox](#the-outbox-the-platform-delivers-it)).
+
+An application that only uses the token, the sync or the health check (an ingestor, say) still lists the
+module and registers no handlers ([applications that only want the token](/framework/flowcatalyst/receivers/#applications-that-only-want-the-token)).
+For local development or a test without a platform, `flowcatalyst.enabled: false` makes the module inert,
+and the tests use the platform stand-in ([testing](#testing)).
+
+Some jobs look like they belong to the module but do not:
+
+| You want to | Use instead | Why |
+|---|---|---|
+| Deliver the outbox to the platform from the application | The platform's outbox relay, `fcdev outbox` ([below](#the-outbox-the-platform-delivers-it)) | The framework writes outbox rows and never delivers them; delivery, retries and ordering are the relay's. |
+| Create event types, roles or subscriptions in the platform console | [Declarations in code](#declaring-definitions) and the [`sync` command](#syncing) | Code is the source of truth: the next sync overwrites what it sends (a role's client-managed flag, a subscription's declared mode). |
+| Sync definitions from every replica as it starts | `app sync` as a deploy step | A failed category fails the deploy step (exit code `1`); on start-up a failure is only logged. |
+| Keep an application-wide credential (a database password) on the platform | A configuration setting of type secret ([Configuration](/framework/core/config/)) | The platform's configuration holds per-client values; see [where a value belongs](/framework/flowcatalyst/platform-config/#where-a-value-belongs). |
+| Write your own HTTP client and token handling for a platform API | The client's `SDK()` / `sdk()`, or a named HTTP client with the module's token ([below](#calling-a-platform-api-yourself)) | They share one cached token and refresh it on a `401`. |
+
+## How the application and the platform exchange work
+
+Work crosses between the two in three directions, and each has its own path:
+
+```mermaid
+flowchart LR
+  subgraph App[Application]
+    UC[Use case] -->|same transaction| OB[(outbox_messages)]
+    PC[Platform client]
+    RV[Receivers /fc/...]
+  end
+  OB -->|read by| Relay[Outbox relay, fcdev outbox]
+  Relay -->|batch endpoints| P[Platform]
+  PC -->|token, sync, API calls| P
+  P -->|signed deliveries| RV
+```
+
+The diagram shows the three paths. A use case writes events, dispatch jobs and audit rows to the
+`outbox_messages` table in its own transaction, and the platform's relay reads that table and posts the
+rows to the platform. The platform client calls the platform directly as the application's service
+account: for its token, for the definition sync and for any platform API. And the platform sends
+dispatch jobs and scheduled-job firings back to the receivers, signed.
+
+What happens when the platform cannot be reached:
+
+- **Requests keep being served.** Use cases do not call the platform: they still commit, and their outbox
+  rows wait in your database until the relay can deliver them. The `outbox` health check turns down once
+  the oldest one is older than `flowcatalyst.outbox.stale-after`. Only what reads platform data, such as
+  the platform-backed [admin](/framework/web/admin/) sections, fails while it is away.
+- **Deliveries to you wait at the platform**, which retries them when it is back
+  ([Delivery](/concepts/delivery/)).
+- **Platform calls fail** with the module's platform error. The token is cached and renewed about a
+  minute before it expires, so calls and the `flowcatalyst` health check can keep working briefly after
+  the platform goes down.
+- **Receivers need the token too**: a handler runs as the service principal named in it, so when no token
+  can be fetched, deliveries are answered `503` and retried ([who runs the handler](/framework/flowcatalyst/receivers/#who-runs-the-handler)).
+
+Both health checks are informational by default, so a platform outage does not take every replica out
+of the load balancer ([health and readiness](#health-and-readiness)).
 
 ## What it is not
 
@@ -46,7 +121,10 @@ section says otherwise.
 
 ## Setting it up
 
-The module is listed among the application's modules and configured under `flowcatalyst.*`.
+The module is listed among the application's modules and configured under `flowcatalyst.*`. You need the
+platform's address, the application's code on the platform, and the client id and secret of the
+application's service account; the platform administrator creates the last two
+([what the platform needs](#what-the-platform-needs-before-the-first-sync)).
 
 <LangTabs>
 <TabItem label="Go">
@@ -63,10 +141,17 @@ routes, err := fc.Routes()                        // hand these to httpfw.NewSer
 set that creates `fw_dispatch_once` (module `flowcatalyst`). Run `database.Migrate` before `Build`.
 `WithDatabases` and `WithLocks` give the module what it uses when the application has it (the
 `outbox` check, the purge, the scheduled-job lock); both are optional. `Build` registers the `sync`
-command that `app.Launch` runs.
+command that `app.Launch` runs. Three more options feed the sync: `WithFlags` sends the declared
+[feature flags](/framework/flowcatalyst/platform-flags/), `WithPushes` sends the push gateway its topic
+rules when `push.driver` is `platform`, and `WithPermissionMapping` lets start-up check client-managed
+roles ([below](#declaring-definitions)).
 
-Module path: `github.com/flowcatalyst/framework/go/flowcatalyst`. It requires
-`github.com/flowcatalyst/go-sdk` v0.1.0.
+Module path: `github.com/flowcatalyst/framework/go/flowcatalyst`, a Go module of its own so that no other
+framework package pulls in the platform SDK. It requires `github.com/flowcatalyst/go-sdk` v0.1.0, released from its
+own repository and resolved from the module proxy, so no platform checkout is needed (up to v0.0.8 the SDK was
+`github.com/flowcatalyst/flowcatalyst/pkg/fcsdk`). An application needs both framework modules released with tags.
+To develop against an unreleased SDK, `make -C go fc-modfile FCSDK=<path to the SDK checkout>` writes an uncommitted
+`go/flowcatalyst/go.local.work` and `go.local.mod` with a `replace` to it.
 
 </TabItem>
 <TabItem label="Java">
@@ -90,6 +175,8 @@ switch (App.builder()
 
 </TabItem>
 </LangTabs>
+
+The settings, with the secret taken from the environment:
 
 ```yaml
 flowcatalyst:
@@ -138,6 +225,11 @@ app:
     critical: [flowcatalyst, outbox]
 ```
 
+Leave them informational unless a replica really cannot do useful work without the platform. A critical
+`flowcatalyst` check takes **every** replica out of rotation during a platform outage, including for
+requests that never touch the platform. Alert on the checks instead: a down `outbox` check means events
+are not leaving your database, usually because the relay is not running or cannot reach the platform.
+
 ## The platform client
 
 The module provides a client acting as the application's own service account. Failures are the
@@ -150,8 +242,10 @@ unauthenticated health endpoint.
 
 `Platform.Client()` returns a `*PlatformClient`: `AccessToken(ctx)` (a `config.Secret`, cached),
 `ClearToken()`, `VerifyCredentials`, `ServicePrincipal(ctx)`, `CompleteJobInstance`, `LogJobInstance`,
-`BaseURL()` and `SDK()`. It holds two SDK clients over one token source, because the SDK retries inside
-every call and the completion calls have their own bounded retry.
+`BaseURL()` (`flowcatalyst.base-url` without its trailing slash) and `SDK()`. It holds two SDK clients over one
+token source, because the SDK retries inside every call and the completion calls have their own bounded retry.
+Once receivers have handlers, the `flowcatalyst` check also resolves the service principal, and start-up logs which
+principal the handlers run as.
 
 </TabItem>
 <TabItem label="Java">
@@ -228,7 +322,9 @@ Timeouts and retries are the HTTP client's; `flowcatalyst.timeout` covers only t
 ## Creating a dispatch job
 
 A dispatch job is the platform's unit of delivery ([Dispatch jobs](/concepts/dispatch-jobs/)). Most are
-made by the platform from an event and a subscription. To create one from your application, add it to a
+made by the platform from an event and a subscription. Create one yourself when your application wants
+work done later, with the platform's retries, pacing and ordering: a call to another system that may
+fail, a follow-up step, a deadline. To create one from your application, add it to a
 use case's plan (Java: `plan.andDispatch(DispatchJob)`): it is written to the outbox in the same
 transaction and the platform's outbox relay delivers it to `POST /api/dispatch-jobs/batch`. See the
 [write path](/framework/core/write-path/).
@@ -238,6 +334,8 @@ transaction and the platform's outbox relay delivers it to `POST /api/dispatch-j
 - The platform sets `X-Event-Type` to the job's `code`, so a dispatch handler registered for that code
   receives it like any other ([Receivers](/framework/flowcatalyst/receivers/#dispatch-jobs)).
 - A job's code must start with the application code (`{application}:...`).
+- Its target URL is where the platform delivers it. To have your own application do the work, target
+  your own receiver, `/fc/dispatch` or a [named endpoint](/framework/flowcatalyst/receivers/#independent-subscribers-on-named-endpoints).
 
 Outside a use case there is no framework call. Calling the endpoint yourself works: `{"items": [...]}`,
 at most 1000 items, answered by `{"results": [{"id", "status", "error?"}]}` in item order. Send
@@ -246,7 +344,9 @@ at most 1000 items, answered by `{"results": [{"id", "status", "error?"}]}` in i
 ## Declaring definitions
 
 Definitions are the application's platform-side catalog, written in code next to the code that uses
-them. A module contributes them while it is being declared; nothing is checked at that point, because
+them. Declaring them in code means the event types, roles and subscriptions a version of the application
+needs travel with that version: a reviewer sees a new subscription in the same change as its handler,
+and every environment gets the same catalog from the same sync. A module contributes them while it is being declared; nothing is checked at that point, because
 settings are not readable yet. Everything is validated together at start-up (Go: in `Build`) and each
 problem names the contributing module.
 
@@ -270,7 +370,8 @@ d.Definitions("orders").
 (`NewSubscription(...).ViaConnection(...).InPool(...)`), scheduled jobs
 (`NewScheduledJob(...).Tracking(true).Targeting(url).WithTimeout(n)`; a job's target is an absolute
 URL), processes and docs (`Docs(slug, content)`). Optional numbers (`MaxRetries`, `RateLimit`, ...) are
-0 for "the platform's default"; a negative number is a problem.
+0 for "the platform's default"; a negative number is a problem. (Java's are nullable `Integer`s: `null` is the
+default, and 0 is refused.)
 
 A role has `WithDisplayName`, `WithDescription` and `WithClientManaged` copies. `WithClientManaged()` sets
 `Role.ClientManaged`, the platform's `clientManaged` flag: a client's own administrators may assign the role to their
@@ -387,7 +488,10 @@ Removing a definition from code does **not** delete it on the platform. Deletion
 
 ## Syncing
 
-Sync is a **deploy-time** action, not a start-up one. The module claims the command `sync`:
+Sync is a **deploy-time** action, not a start-up one. Run it once per deploy, before the new version
+takes traffic, so the event types, roles and subscriptions the new code relies on exist when it starts.
+Running it as a separate step also means a failure stops the deploy (exit code `1`) instead of being a
+log line on every replica. The module claims the command `sync`:
 
 ```
 app sync --dry-run     # validate and report; sends nothing to the platform
@@ -400,24 +504,33 @@ app sync               # push to the platform
 - **`--dry-run` never contacts the platform** (neither SDK has a preview). It validates and prints
   `WOULD_SYNC` with the codes.
 - **Order:** roles, event types, connections, dispatch pools, subscriptions, processes, scheduled jobs,
-  docs. Each category is its own SDK call, so one failure does not stop the others. It prints one line
-  per category, for example `ROLES SYNCED sent=2 created=1 updated=1 deleted=0`.
+  docs. Connections and pools come before the subscriptions that name them, so a first deploy works.
+  Each category is its own SDK call, so one failure does not stop the others. It prints one line
+  per category, for example `ROLES SYNCED sent=2 created=1 updated=1 deleted=0`. After them come the
+  feature flags (`FLAGS`) when any are declared and, in Go with `WithPushes` and `push.driver: platform`,
+  the push gateway's rules (`PUSH`, before `FLAGS`).
 - **Idempotent.** Running it again with unchanged definitions changes nothing.
 - The command runs after services are built and **before** any `boot` hook; no server starts.
 - `flowcatalyst.sync.on-boot: true` also syncs in the started phase, logging and continuing on failure.
+  It suits a developer's machine or a single-replica test environment; in production keep it `false` and
+  run `sync` as a deploy step, because every replica would otherwise sync on every start and a failure
+  would not stop anything.
 
-In Java, building services includes the database module, which connects to the default database and
-**applies pending migrations**. So even a dry run needs database access and can change the schema (a
-checksum mismatch fails it). If a deploy step must not touch the schema, set
-`database.instances.<name>.migrate: false` (or `DATABASE_INSTANCES_<NAME>_MIGRATE=false`) for that run;
-the instance must still be reachable.
+:::caution[Java `sync --dry-run` connects to the database and runs pending migrations]
+In Java, building services includes `DatabaseModule`, which connects to the default database and
+**applies pending migrations** even during `sync --dry-run` (a checksum mismatch fails it). If a
+deploy step must not touch the schema, pass `database.instances.<name>.migrate: false` (or
+`DATABASE_INSTANCES_<NAME>_MIGRATE=false`) for that run; the instance must still be reachable.
+:::
 
 <LangTabs>
 <TabItem label="Go">
 
 Programmatically: `Platform.Sync(ctx, mode)` with `flowcatalyst.SyncApply` or `flowcatalyst.SyncDryRun`
 returns a `SyncReport`, and a `*SyncError` carrying it when any category failed. The sync never sets a
-remove-unlisted flag.
+remove-unlisted flag (nor sends an explicit `removeUnlisted=false`). Because the Go SDK has the docs category,
+`Sync` sends documentation pages and a dry run lists them. The SDK's transport retries 408, 425, 429 and 5xx,
+3 attempts, for the main client.
 
 </TabItem>
 <TabItem label="Java">
@@ -452,8 +565,9 @@ without one fails every firing with `No target URL configured for job`. So, with
 `{subscription-target-base-url}{flowcatalyst.receivers.path}/scheduled-jobs` for a job that declares no
 target, as long as a scheduled-job handler is registered and the receivers are enabled. A path target
 (`/internal/run`) resolves against the base like a subscription's, and an absolute URL is sent as
-declared. Without the base nothing is guessed. Java and Go behave the same
-(`conformance/flowcatalyst/job-targets.json`).
+declared. Without the base nothing is guessed. Java and Go behave the same: a shared test file
+(`conformance/flowcatalyst/job-targets.json`) fixes the target each language sends, so a service
+moved from one language to the other syncs the same targets.
 
 ## The outbox: the platform delivers it
 
@@ -466,9 +580,12 @@ Consequently:
 - An application that wants events, dispatch jobs, subscriptions or scheduled jobs needs a platform.
   The framework has no local fan-out, subscription or job dispatch.
 - The relay has to be pointed at **your** database. `fcdev outbox` is the standalone poller for an
-  application's own PostgreSQL; the platform server's own processor reads only the platform's database.
-  Both are described, with their flags and environment variables, in
-  [The transactional outbox](/concepts/outbox/).
+  application's own database. The platform server's own processor (`fc-server` with `FC_OUTBOX_ENABLED=true`
+  and `FC_OUTBOX_PLATFORM_URL`) runs the same processor over the **platform's** database pool and does not
+  read an application's separate PostgreSQL, so use it only when the application's `outbox_messages` lives in
+  the platform's database. Both are described in [The transactional outbox](/concepts/outbox/) and
+  [the outbox processor](/platform/outbox-processor/), and every `fcdev outbox` flag and environment variable
+  is in the [fcdev reference](/reference/fcdev-cli/).
 - The `outbox` health check (above) watches the backlog.
 
 Minimal use of the standalone poller, run beside the application:
@@ -480,10 +597,60 @@ fcdev outbox \
   --client-id orders-service --client-secret "$FLOWCATALYST_CLIENT_SECRET"
 ```
 
-It claims rows with `FOR UPDATE SKIP LOCKED`, posts by row type (`EVENT`, `DISPATCH_JOB`, `AUDIT_LOG`) and
-deletes a row once the platform accepts it. The service account needs the batch-ingest permissions that
-the platform's `application-service` role carries. Two pollers never take the same row, but a message
-group's order is enforced inside one process, so run one poller per outbox.
+Why the platform delivers and not the application: the relay is one implementation of delivery, ordering
+and retry for every application and language, it runs with the application's own credentials so the
+platform can confine each application to its own data, and the application stays up when the platform
+is not, because nothing on the request path waits for it.
+
+Every setting is a flag or an environment variable (the flag wins; a `.env` file in the working directory, or the
+file named by `--env-file`, is loaded without overriding the real environment). The client id and secret fall back
+from `FC_OUTBOX_CLIENT_ID` / `FC_OUTBOX_CLIENT_SECRET` to `FLOWCATALYST_CLIENT_ID` / `FLOWCATALYST_CLIENT_SECRET`,
+so the service's own variables serve both. The poller mints and refreshes the token with the client-credentials grant.
+
+It claims rows with `FOR UPDATE SKIP LOCKED`, posts by row type (`EVENT` to `/api/events/batch`, `DISPATCH_JOB` to
+`/api/dispatch-jobs/batch`, `AUDIT_LOG` to `/api/audit-logs/batch`) and deletes a row once the platform accepts it, so
+the table holds only the backlog. By default (`--init-schema`, `FC_OUTBOX_INIT_SCHEMA=true`) it runs
+`CREATE TABLE IF NOT EXISTS outbox_messages` and its three indexes at start-up, which changes nothing against a
+database the framework already migrated. But the framework's migration is a plain `CREATE TABLE`: if the poller
+starts first (beside a new application, on an empty database) and creates the table, the application's first
+migration fails with `relation "outbox_messages" already exists` and every restart fails the same way. So set
+`FC_OUTBOX_INIT_SCHEMA=false` for a poller beside a framework application; it then runs no DDL and waits for the
+table to appear. `fcdev outbox create-table` creates the table without running the poller, for a database nothing
+else migrates. The service account needs the batch-ingest permissions that the platform's
+`application-service` role carries. Several pollers on one outbox elect a leader through a lock in the source
+database (on by default), so you can run one beside each replica: only the leader claims and sends, and the order of a
+message group holds across a takeover ([`fcdev outbox` in production](/platform/outbox-processor/#fcdev-outbox-in-production)).
+
+## Common mistakes
+
+- **Expecting a definition removed from code to disappear from the platform.** The sync never deletes;
+  ask an operator to remove it.
+- **Changing a definition in the console.** The next sync sends what the code says. A role marked
+  client-managed on the platform but not in code loses the flag, and a subscription whose definition
+  declares a mode gets that mode back.
+- **Assigning the application's roles before the first sync.** They do not exist on the platform until
+  the sync has created them.
+- **Renaming the suggested admin role.** It creates a new role; the people who held the old one must be
+  given the new one.
+- **Five-field cron expressions.** The framework requires six fields, seconds first, and start-up fails
+  on anything else.
+- **A path target without `flowcatalyst.subscription-target-base-url`.** Start-up fails. And a scheduled
+  job without a target, when no base is set, fails every firing on the platform with
+  `No target URL configured for job`.
+- **Running the Java `sync --dry-run` against a database you must not change.** Building the services
+  applies pending migrations; set `migrate: false` for that run ([above](#syncing)).
+- **Leaving the poller's `--init-schema` on beside a framework application.** If the poller creates
+  `outbox_messages` before the application's migration runs, that migration fails and the application cannot
+  start. Set `FC_OUTBOX_INIT_SCHEMA=false`.
+- **Turning off the poller's leader election with several pollers.** With `--leader=false` there is no
+  election, and two pollers on one outbox no longer keep a message group's order. Leave the default on unless
+  something else guarantees one poller.
+- **Making `flowcatalyst` a critical health check by reflex.** A platform outage then takes every replica
+  out of rotation.
+- **Sending `metadata` as an object when calling the dispatch-job batch endpoint yourself.** The platform
+  refuses the whole batch; send an array of `{"key", "value"}`.
+- **Logging the access token.** `AccessToken` / `accessToken()` is a bearer credential; the module's own
+  error messages never include it, and yours should not either.
 
 ## Receivers
 

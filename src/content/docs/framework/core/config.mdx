@@ -2,22 +2,54 @@
 title: "Configuration"
 description: "Declaring and reading settings, sources and their order, environment variable names, named instances, what is configuration and what is code, removed keys, and secrets."
 sources:
-  - "fw:docs/guide/config.md"
-  - "fw:docs/guide/go/core.md"
-  - "fw:docs/guide/migrating-config-to-code.md"
+  - "fw:framework-core/src/main/java/io/flowcatalyst/framework/config/Setting.java"
+  - "fw:framework-httpclient-module/src/main/java/io/flowcatalyst/framework/httpclient/module/HttpClientModule.java"
   - "fw:docs/contracts/config-and-code.md"
   - "fw:docs/contracts/core.md"
   - "fw:go/config/api.go"
   - "fw:conformance/config/config.json"
+  - "fw:go/fw/app.go"
+  - "fw:go/config/keyrules.go"
+  - "fw:docs/contracts/flags.md"
 ---
 
 import { TabItem } from '@astrojs/starlight/components';
 import LangTabs from '../../../../components/LangTabs.astro';
 
-Every setting is declared once, in code, by the module or package that reads it. Values come from
-files and the environment; there is no object binding and no reflection. Java and Go implement the
-same rules and are checked against the same vector (`conformance/config/config.json`), so the same
-file and environment give the same values, the same errors and the same error texts in both.
+Configuration is how one build of a service is told where it runs: which database to connect to, which
+port to listen on, how long shutdown may take, which credentials to use. Handled loosely, it fails in
+quiet ways. A misspelt key is ignored and the default is used; a required value is missing and nobody
+notices until the code that reads it runs; a value out of range is quietly corrected or used as it
+is; a password ends up in a log line or a committed file.
+
+The framework's answer is that **every setting is declared once, in code, by the module or package
+that reads it**, with a type, a default or a "required" marker, and optionally a range. Values come
+from files and the environment; there is no object binding and no reflection. At start-up every
+declared setting is read and checked, and every problem is reported at once, before anything connects.
+Values then stay fixed while the application runs.
+
+Java and Go implement the same rules. Both pass a shared set of test cases
+(`conformance/config/config.json`), so the same files and environment give the same values, the same
+errors and the same error texts in both, and you can move a service from one language to the other
+without changing its configuration.
+
+This page covers what belongs in configuration (and what does not), declaring and reading a setting,
+where values come from, named connection instances, the checks that catch typos and leftover keys,
+and secrets.
+
+## When a value belongs in configuration, and when not
+
+Configuration is for values that are **the same for every client** and **differ per deployment**, and
+that are read at start-up. Several other places look similar but suit other values better:
+
+| You want to | Use instead | Why |
+|---|---|---|
+| Store a value that differs per client and that someone changes while the service runs (an SLA, an invoice prefix) | [Per-client settings](/framework/core/client-settings/) | Configuration has no client dimension and does not change while running; per-client settings are rows in the database, written by a use case |
+| Keep a credential that belongs to one client (that client's SFTP password) | [Per-client secrets](/framework/core/secrets/) | A configuration secret is the application's; a per-client secret is resolved for the client being served, and a reference can never reach another client's |
+| Switch a capability on or off at run time, roll it out gradually, or keep a kill switch | [Feature flags](/framework/core/feature-flags/) | Flags change without a restart and can differ per client; configuration is fixed at start-up |
+| Define several lock stores, HTTP clients, rate limiters or loops | Code ([Configuration or code](#configuration-or-code)) | Their number and policies are a fact of the code, the same in every deployment |
+
+There is no hot reload. A value that must change while the service runs is not configuration.
 
 ## Configuration or code
 
@@ -39,6 +71,10 @@ The reasoning is in the [config and code specification](/framework/specs/config-
 
 ## Declaring and reading a setting
 
+You declare a setting in the module or package that reads it, keep the declaration in a constant or a
+field, and read it after configuration has loaded. The declaration is the single source of the key,
+its type, its default and its description; nothing else in the application names the key.
+
 <LangTabs>
 <TabItem label="Go">
 
@@ -51,10 +87,11 @@ drain: config.Declare(d, config.Duration("app.shutdown.drain",
 ```
 
 Constructors: `config.String`, `Int` (32 bits), `Int64`, `Bool`, `Duration`, `URL`, `StringList`,
-`SecretValue` and `Enum[E](key, description, values...)`. A setting takes `WithDefault`, a required
-marker and `Checked(config.Between(lo, hi))` for a range.
+`SecretValue` and `Enum[E](key, description, values...)`. A setting takes `.WithDefault(v)`,
+`.Required()`, and `.Checked(config.Between(lo, hi))` (or a custom check function returning `""`
+when valid).
 
-`handle.Get(b)` cannot fail for a required setting or one with a default; `Lookup` returns
+`handle.Get(b)` cannot fail for a required setting or one with a default; `handle.Lookup(b)` returns
 `(value, false)` for an optional one that nobody set.
 
 </TabItem>
@@ -85,12 +122,16 @@ public void register(AppBuilder app) {
 
 Settings are values, not annotations: `Setting.string`, `integer`, `longValue`, `bool`, `duration`,
 `uri`, `stringList`, `enumOf(key, values)` and `secret`. Each starts optional with no default;
-`asRequired()`, `withDefault(value)` and `describedAs(text)` return a modified copy.
+`asRequired()`, `withDefault(value)`, `describedAs(text)`, and `checked(Setting.between(lo, hi))`
+(or a custom check returning `null`/empty when valid) return a modified copy.
 
 - `config.get(setting)` throws `IllegalStateException` for an optional setting nobody set, so use
-  `config.find(setting)` (an `Optional`) for those. Passing a setting that was not declared is
-  `IllegalArgumentException`.
+  `config.find(setting)` (an `Optional`) for those. Passing a setting that was not declared, or that
+  was declared differently, is `IllegalArgumentException`.
 - Settings are **not readable in `register`**; read them in a provider, `boot` or later.
+- The framework's own settings are declared the same way and many are public constants you can read
+  too, for example `JettyHttpModule.PORT`. `setting.envName()` returns the environment variable that
+  overrides a setting.
 
 </TabItem>
 </LangTabs>
@@ -121,6 +162,21 @@ type. The raw text of a secret is never included in an error.
 
 ## Sources, lowest to highest
 
+Values are layered. The declaration gives a default, the files describe the deployment, and the
+environment overrides single values, which is how a container platform injects a URL or a password
+without changing a file. Each key is resolved on its own, so one variable overrides one key and
+leaves the rest of the file in force.
+
+```mermaid
+flowchart LR
+  Def[Declared default] --> Files[application.yaml, then application-env.yaml]
+  Files --> Local[secrets.local.yaml, local and test only]
+  Local --> Env[Environment variables]
+  Env --> Value[The value the setting reads]
+```
+
+The diagram reads left to right: each source overrides the ones before it, key by key.
+
 1. The declaration's default.
 2. `config/application.yaml`, then `config/application-{env}.yaml`. Missing files are fine.
 3. `config/secrets.local.yaml`, **only when `env` is `local` or `test`**. In any other environment
@@ -135,20 +191,31 @@ external stores yet.
 ### Environment variable names
 
 The key uppercased, with `.` and `-` replaced by `_`: `mail.host` is `MAIL_HOST`, `http.port` is
-`HTTP_PORT`. The environment is **never scanned**: only names derived from declared keys and instance
+`HTTP_PORT`, `flowcatalyst.client-secret` is `FLOWCATALYST_CLIENT_SECRET`. The environment is **never scanned**: only names derived from declared keys and instance
 sections are looked up. Tests pass their own map (`builder.environment(Map)` in Java,
 `fw.WithEnvironment` in Go) so they never touch the real one.
 
 **Two keys, one variable.** A key may contain `_`, and both `.` and `-` become `_`, so `a.b-c`,
-`a.b_c` and `a.b.c` all read `A_B_C`. Start-up **fails** when it finds two such keys (declared keys,
-or an instance key from your files and a declared key). Rename one.
+`a.b_c` and `a.b.c` all read `A_B_C`, so setting that variable would configure all of them. Start-up
+**fails** when it finds two such keys: two declared keys (the message names both keys and both
+modules), or a key under an `instances` section in your files (`database.instances.main.url`) and a
+declared key or another instance key. Rename one. The check looks only at keys the framework knows
+about, the declared ones and the instance keys present in the files; a typo in some other YAML key is
+not its business (see [claimed components](#removed-keys-and-claimed-components) for that).
 
 ### Names and components
 
 Keys are one global namespace shared by every module: pick a key that cannot collide, usually
 starting with your component (`mail.host`). The first segment is the **component**, the rest the
-**path**. The framework's own settings (`app`, `http`, `database`, `redis`, `flowcatalyst`, `auth`)
-stay in environment variables and files.
+**path**: in `mail.smtp.host` the component is `mail` and the path is `smtp.host`. The framework adds
+no module prefix, and a module id does not have to appear in its keys. The framework's own settings
+(`app`, `http`, `database`, `redis`, `flowcatalyst`, `auth`) stay in environment variables and files.
+
+The component and path matter for one planned feature: settings held by the FlowCatalyst platform
+(not built). There the same setting is addressed as `{application}:{component}` plus the path, for
+example `orders:mail` / `smtp.host` for an application with the code `orders`. The application code
+comes from `flowcatalyst.application` and is never written in a key, and the framework's own
+components can never be stored on the platform.
 
 ## Named instances
 
@@ -179,9 +246,11 @@ environment variables alone. A key an instance does not read fails start-up as u
 
 | Section | Keys |
 |---|---|
-| `database.instances.<n>` | `url` (required), `username`, `password` (secret), `pool.max` (10; 1 to 1000), `pool.min-idle` (1; 0 to `pool.max`), `pool.connect-timeout` (5s; 250 ms to 5 min), `pool.login-timeout` (10s; 1 s to 5 min, whole seconds; **Java only**), `migrate` (true; counts on the default instance) |
+| `database.instances.<n>` | `url` (required), `username`, `password` (secret), `pool.max` (10; 1 to 1000), `pool.min-idle` (1; 0 to `pool.max`), `pool.connect-timeout` (5s; 250 ms to 5 min), `pool.login-timeout` (10s; 1 s to 5 min, whole seconds; `DATABASE_INSTANCES_<NAME>_POOL_LOGIN_TIMEOUT`; **Java only**), `migrate` (true; counts on the default instance) |
 | `redis.instances.<n>` | `url` (required, `redis://` or `rediss://`, may carry user, password and database number), `password` (secret, wins over the URL's), `timeout` (2s; more than 0, at most 5 min), `pool.max` (16; 1 to 1000) |
 | `http-clients.instances.<n>` | `base-url` and the credentials of the client's auth strategy; the client itself is named in code ([HTTP client](/framework/web/http-client/)) |
+
+A `driver` key in an instance section fails start-up as removed: each connection type has one driver.
 
 ### Settings the framework declares
 
@@ -192,6 +261,9 @@ environment variables alone. A key an instance does not read fails start-up as u
 | `app.health.critical`, `app.health.informational` | string lists | empty | core |
 | `app.metrics.driver` | `memory` or `noop` | `memory` | core |
 | `app.metrics.max-series` | integer, 1 to 100 000 | `1000` | core |
+| `app.log.level` (Go only so far) | `debug`, `info`, `warn` or `error` | `info` | core |
+| `app.log.format` (Go only so far) | `json` or `text`; `text` is a start-up problem unless `APP_ENV` is `local` or `test` ([Tracing and logging](/framework/core/tracing-and-logging/#logging-with-the-context)) | `json` | core |
+| `tracing.*` (Go only so far) | the exporter, the share kept, the slow threshold and the limits ([Tracing and logging](/framework/core/tracing-and-logging/)) | `tracing.exporter` `none` | core |
 | `http.host`, `http.port`, `http.max-body-bytes`, `http.request-timeout`, `http.shutdown-grace`, `http.metrics.*`, `http.cors.*` | | | [HTTP](/framework/web/http/) |
 | `flowcatalyst.*`, `flowcatalyst.receivers.*` | | | [FlowCatalyst module](/framework/flowcatalyst/module/), [Receivers](/framework/flowcatalyst/receivers/) |
 | `auth.issuer`, `client-id`, `client-secret`, `public-base-url`, `cookie-keys` | | | [Sessions and login](/framework/web/sessions-and-login/) |
@@ -214,51 +286,151 @@ HttpClientModule.builder()
     .build();
 ```
 
-In Go the build function reads the handle and passes the value in.
+In Go the build function reads the handle and passes the value in. A value out of range, or a setting
+nobody declared, fails start-up as a problem of the module that resolved it.
 
 ## Removed keys and claimed components
 
 **Removed keys.** The framework keeps one list of keys whose behaviour moved to code (Java
 `KeyRules.frameworkRemovedKeys()`, Go `config.FrameworkRemovedKeys()`). Start-up fails when one is in
 a file (the key or anything under it; `locks` covers every `locks.*`), or in the environment (the
-variable named after the key; a `*` is replaced by each instance name your files have there). The
-problem says where the thing is defined now, for example:
+variable named after the key; a `*` is replaced by each instance name your files have there). Patterns
+of one segment (`locks`) are not looked up in the environment. The problem says where the thing is defined now, for example:
 
 ```text
 key 'http-clients.default' (from environment variable HTTP_CLIENTS_DEFAULT): moved to code: nothing: clients are named in code, HttpClientModule.builder().client(name, options)
 ```
 
 The list applies whatever modules you list, so a leftover section of a module you dropped still
-fails. A key that some module **declares** is never treated as removed.
+fails. A key that some module **declares** is never treated as removed. In a file pattern, a `*`
+stands for any instance name. The full table of removed keys is section 8 of the
+[config and code specification](/framework/specs/config-and-code/).
 
 **Claimed components.** A module claims a component (the first key segment) so that a typo does not
 pass silently: every key under it in your files must be declared by some module, or start-up fails
 naming the keys the component has. Java: `app.claimComponent("mail")` in `register`; Go:
-`Declarer.ClaimComponent`. The framework claims `app`, `http`, `http-client`, `locks`, `secrets`,
-`flowcatalyst`, `auth`, `object-stores`, `push` and `idempotency` (the last in Java; Go claims `object-stores` and `push` too). Two claims of one component fail start-up. Environment variables are not
-checked for unknown keys, because they are never listed.
+`Declarer.ClaimComponent`. In both languages the framework claims `app`, `http`, `http-client`,
+`locks`, `secrets`, `flowcatalyst`, `auth`, `object-stores`, `push` and `flags`; Java also claims
+`idempotency`, and Go also claims `tracing`. Two claims of one component fail start-up. Environment
+variables are not checked for unknown keys, because they are never listed.
+
+A key under a component that **nobody** claims is not checked at all: if your files say `mail.hots`
+and no module claimed `mail`, the misspelt key is ignored and `mail.host` keeps its default. Claim the
+components your own modules use.
 
 ### Migrating older configuration
 
-Applications written before the code-and-config ruling had keys that now fail start-up. The mapping:
+Earlier versions of the framework configured lock stores, secret stores, HTTP client policies and rate
+limiters in YAML. Those keys now fail start-up, because these things are defined in code (see
+[Configuration or code](#configuration-or-code)). If you upgrade an application written that way, this
+is what each old key becomes:
 
 | Old configuration | Now |
 |---|---|
 | `locks.*` (store with `driver`, `database`, `connection`, `prefix`, `locks.default`) | `LocksModule.builder().store(name, DatabaseLockStores.database(..) / RedisLockStores.redis(..) / LockStores.memory())` and `.defaultStore(..)` ([Locks](/framework/core/locks/)) |
-| `secrets.*` (stores, `cache-ttl`, `cache-max`, `default`) | `SecretsModule.builder().store(name, SecretStores.env(..) / file(..) / platform())`, `.withCache(CachePolicy.of(..))`, `.defaultStore(..)` ([Secrets](/framework/core/secrets/)) |
+| `secrets.*` (stores, `cache-ttl`, `cache-max`, `default`) | `SecretsModule.builder().store(name, SecretStores.env(..) / SecretStores.file(..) / PlatformSecrets.store())` (`SecretStores.platform()` is only a placeholder that fails start-up naming `PlatformSecrets.store()`), `.withCache(CachePolicy.of(..))`, `.defaultStore(..)` ([Secrets](/framework/core/secrets/)) |
 | an `http-clients` instance's retry, timeouts, `auth.type` | `HttpClientModule.builder().client(name, HttpClientOptions...)`; the section keeps `base-url` and credentials ([HTTP client](/framework/web/http-client/)) |
 | `rate-limits.*` | `MemoryRateLimiter.create(..)` or `RedisRateLimiter.create(..)` ([Rate limiting](/framework/web/rate-limiting/)) |
 | `driver:` in database or Redis instances | delete it (one driver each) |
 
 Start the application: each leftover key fails with a message naming it and its replacement, so
-nothing is ignored silently. The Go packages have the equivalents (`locks.WithStore`,
-`secrets` stores built in code, `ratelimit` limiters in code).
+nothing is ignored silently. Delete the key and write the replacement in code; if one of its values
+must differ per deployment, declare a setting of your own and read it where the thing is built
+([above](#making-a-code-defined-thing-differ-per-deployment)). The Go packages have the equivalents
+(`locks.WithStore`, `secrets` stores built in code, `ratelimit` limiters in code). Everything else is
+still configuration: `app.*`, `http.*`, `flowcatalyst.*` (receivers included), `auth.*` and the
+database and Redis instances with their pools and `migrate`.
+
+The rest of this section is the Java detail, key by key.
+
+**Code that no longer compiles.**
+
+| Gone | Instead |
+|---|---|
+| `new LocksModule()`, `new SecretsModule()` | `LocksModule.builder()...build()`, `SecretsModule.builder()...build()` |
+| `LocksRedisModule` | delete it from the module list; `RedisLockStores.redis(..)` in `LocksModule.builder().store(..)` |
+| `LocksModule.MEMORY`, `LocksDatabaseModule.DRIVER`, `LocksRedisModule.DRIVER`, `DEFAULT_PREFIX` | `LockStores.memory()`, `DatabaseLockStores.database()`, `RedisLockStores.redis()`, `RedisLockStores.DEFAULT_PREFIX` |
+| `SecretsModule.ENV`, `FILE`, `PLATFORM` | `SecretStores.env(..)`, `file(..)`, `PlatformSecrets.store()` |
+| `DatabaseModule.DRIVER`, `RedisModule.DRIVER`, `HttpClientModule.DRIVER` | nothing (one driver each; clients are named in code) |
+| `HttpClientModule.MAX_CONNECTIONS` | `HttpClientModule.MAX_CONNECTIONS_PER_HOST` (still configuration, like `EVENT_LOOPS`) |
+| `Drivers`, `DriverFactory`, `AppBuilder.drivers()`, `Instances.build(capability, section, lookup[, defaultDriver])` | choose a driver in code; for connection instances, `Instances.build(capability, section, lookup, InstanceFactory)` |
+
+An application that used the short-lived option types `HealthPolicy`, `MetricsOptions`,
+`HttpOptions`, `DatabasePool`, `RedisPool`, `FlowCatalystOptions`, `ReceiverOptions`,
+`AppBuilder.shutdownDrain`, `DatabaseModule.builder()` or `RedisModule.builder()` goes back to the
+configuration keys and to `new JettyHttpModule()`, `new DatabaseModule()`, `new RedisModule()` and
+`new FlowCatalystModule()`: those types are gone, and their keys are configuration with the old names,
+defaults and environment variables.
+
+**Database and Redis instances.** Only `driver` moves: delete `driver: postgresql` and `driver: redis`.
+The pool keys are now range-checked at start-up (the ranges in [Named instances](#named-instances));
+a connect timeout under 250 ms used to be raised silently and is now refused.
+
+**Locks** (the whole `locks` section):
+
+| Before | Now |
+|---|---|
+| `main: { driver: memory }` | `LocksModule.builder().store("main", LockStores.memory())` |
+| `main: { driver: database }` | `.store("main", DatabaseLockStores.database())`; keep `DatabaseModule` and `LocksDatabaseModule` |
+| `main: { driver: database, database: reporting }` | `.store("main", DatabaseLockStores.database("reporting"))` |
+| `shared: { driver: redis }` | `.store("shared", RedisLockStores.redis())`; keep `RedisModule` |
+| `shared: { driver: redis, connection: cache, prefix: "x:" }` | `.store("shared", RedisLockStores.redis("cache", "x:"))` |
+| `locks.default: main` | `.defaultStore("main")` (needed with several stores) |
+
+The database store checks for the `fw_lock` table on the default instance: without
+`LocksDatabaseModule`, start-up fails saying so, rather than the first lock failing.
+
+**Secrets** (the whole `secrets` section):
+
+| Before | Now |
+|---|---|
+| `env: { driver: env, prefix: CLIENT_SECRET_ }` | `SecretsModule.builder().store("env", SecretStores.env("CLIENT_SECRET_"))` |
+| `files: { driver: file, directory: /run/secrets/clients, max-bytes: 4096 }` | `.store("files", SecretStores.file(Path.of("/run/secrets/clients")).withMaxBytes(4096))` |
+| `cache-ttl: 1m, cache-max: 500` | `.withCache(CachePolicy.of(Duration.ofMinutes(1), 500))`; `cache-ttl: 0s` is `CachePolicy.none()` |
+| `driver: platform` | `PlatformSecrets.store()` from `framework-flowcatalyst` |
+| `secrets.default: files` | `.defaultStore("files")` |
+
+A relative directory and a forbidden prefix are refused when the store is built.
+
+**HTTP clients** (`http-client.*`, `http-clients.*`). Each client is named in code; its section keeps
+`base-url` and the credentials of its auth strategy (`auth.token`, `username`, `password`, `value`,
+`token-url`, `client-id`, `client-secret`). A section for a client the code does not name fails
+start-up.
+
+| Key | Default | Now |
+|---|---|---|
+| a client under `http-clients.instances.<n>` | | `HttpClientModule.builder().client("<n>", HttpClientOptions.defaults()...)` |
+| `connect-timeout`, `request-timeout`, `max-response-bytes` | `5s`, `30s`, 10 MiB | `HttpClientOptions.withConnectTimeout`, `withRequestTimeout`, `withMaxResponseBytes` |
+| `retry.*` | `RetryPolicy.defaults()` | `withRetry(RetryPolicy.defaults().withMaxAttempts(..).withBackoff(..).withMaxRetryAfter(..))` |
+| `auth.type`: `bearer`, `basic`, `header` with `auth.name`, `client-credentials` | `none` | `withAuth(ClientAuth.bearer())`, `basic()`, `header("X-Api-Key")`, `clientCredentials()` |
+| `auth.scope`, `auth.audience`, `auth.method` | | `ClientAuth.clientCredentials().withScope(..).withAudience(..).withMethod(..)` |
+| `http-client.event-loops`, `http-client.max-connections-per-host` | `2`, `50` | unchanged: configuration (one engine for all clients), range-checked at start-up (1 to 64, 1 to 1000) |
+| `http-clients.default`, `driver` | | delete them |
+
+```java
+// before: http-clients.instances.billing: { base-url: ..., request-timeout: 10s,
+//           auth: { type: client-credentials, token-url: ..., client-id: orders, scope: billing } }
+HttpClientModule.builder()
+    .client("billing", HttpClientOptions.defaults()
+        .withRequestTimeout(Duration.ofSeconds(10))
+        .withAuth(ClientAuth.clientCredentials().withScope("billing")))
+    .build()
+// after:  http-clients.instances.billing: { base-url: ..., auth: { token-url: ..., client-id: orders } }
+```
+
+**Rate limits** (`rate-limits.*`). A leftover section fails start-up; build the limiter with
+`MemoryRateLimiter.create` or `RedisRateLimiter.create`.
 
 ## Secrets
 
+Passwords, tokens and keys are settings like any other, with one difference: their value must never
+end up in a log line, an error message, a JSON response or a committed file. The framework makes that
+the default rather than something each call site has to remember.
+
 `Secret` is its own type. It prints `Secret[****]` through every formatting path, cannot be
 serialised, and gives its value only through `reveal()` (Java) or `Reveal` (Go). `matches(candidate)`
-compares a presented value in constant time. A secret declaration never has a default.
+compares a presented value in constant time. A secret declaration never has a default: in Java
+declaring one throws `IllegalArgumentException`, in Go it is reported as a start-up problem.
 
 - **Local and tests:** put it in `config/secrets.local.yaml` (add the file to your `.gitignore`) or set
   the environment variable.
@@ -277,8 +449,42 @@ instance section, a duplicate declaration, two keys reading one environment vari
 file, a removed key, an unknown key under a claimed component. Each names the key and the source, for
 example the file or `environment variable MAIL_HOST`.
 
-**Allowed difference.** A YAML file with a duplicate key is refused by Go
-(`invalid YAML: ... mapping key "k" already defined`), where the Java reader keeps the last value.
+**One known difference between the languages.** A YAML file with a duplicate key is refused by Go
+(`invalid YAML: ... mapping key "k" already defined`), where the Java reader keeps the last value. The
+shared test cases contain no duplicate key, so this is a recorded, accepted difference rather than a
+bug. Keep each key once per file and both behave the same.
+
+## Common mistakes
+
+- **A misspelt key under your own component.** Unless some module claims the component, the typo is
+  ignored and the default applies. Claim your component (`app.claimComponent("mail")`,
+  `Declarer.ClaimComponent`) so the typo fails start-up instead.
+- **Reading an optional setting with `get` (Java).** `config.get(setting)` throws
+  `IllegalStateException` when an optional setting without a default has no value. Use
+  `config.find(setting)`, or give the setting a default. In Go, use `Lookup` for the same case.
+- **Reading settings in `register` (Java).** They are not readable there; read them in a provider, in
+  `boot` or later.
+- **Creating a connection from the environment alone.** `DATABASE_INSTANCES_REPORTING_URL` does nothing
+  unless a YAML file names the `reporting` instance. Name the instance in a file, then override its
+  values from the environment.
+- **Two keys that become one variable.** `mail.host-name` and `mail.host.name` both read
+  `MAIL_HOST_NAME`, and start-up fails naming both. Rename one.
+- **Relying on `secrets.local.yaml` outside development.** It is read only when `APP_ENV` is `local`
+  or `test`. In any other environment its values are simply absent, so a required secret fails
+  start-up as missing. Deployments set secrets as environment variables.
+- **Expecting a change to take effect without a restart.** Values are read once at start-up. For a
+  value that changes at run time, see [When a value belongs in
+  configuration](#when-a-value-belongs-in-configuration-and-when-not).
+- **Leftover keys after an upgrade.** A key that moved to code fails start-up with a message naming
+  its replacement; follow it rather than deleting the key and moving on, or the behaviour it set is
+  lost. See [Migrating older configuration](#migrating-older-configuration).
+
+## Testing
+
+Give the application its own environment map so a test never reads, or depends on, the real
+environment: `builder.environment(Map)` in Java, `fw.WithEnvironment` in Go. Put `APP_ENV` in that map
+(`test` also lets `config/secrets.local.yaml` be read), and point the configuration directory at test
+files with `builder.configDirectory(path)` or `fw.WithConfigDir(dir)` when a test needs its own YAML.
 
 The specifications are [Core](/framework/specs/core/), [Config and code](/framework/specs/config-and-code/)
 and [Database and Redis](/framework/specs/database-and-redis/).

@@ -1,11 +1,15 @@
 ---
 title: "Write path"
-description: "Use cases, plans, repositories, optimistic locking, the conflict policy, events, the outbox rows the framework writes, dispatch jobs, append-only rows and running inside another transaction."
+description: "Why every change runs as a use case in one transaction with its events and audit row: aggregates, repositories, plans, no-change outcomes, append-only rows, conflict policies, errors, and joining another transaction."
 sources:
-  - "fw:docs/guide/write-path.md"
-  - "fw:docs/guide/go/write-path.md"
   - "fw:docs/contracts/write-path.md"
+  - "fw:docs/framework-plumbing.md (section 7)"
   - "fw:framework-usecase/src/main/java/io/flowcatalyst/framework/usecase"
+  - "fw:go/usecase/dispatch_timer_test.go"
+  - "fw:go/usecase/nochange_test.go"
+  - "fw:go/usecase/errlog_test.go"
+  - "fw:framework-usecase/src/test/java/io/flowcatalyst/framework/usecase/UseCaseErrorLogTest.java"
+  - "fw:framework-core/src/main/java/io/flowcatalyst/framework/core/ErrorLog.java"
   - "fw:go/usecase"
   - "fw:go/event"
   - "fw:examples/orders-demo"
@@ -15,17 +19,103 @@ sources:
 import { TabItem } from '@astrojs/starlight/components';
 import LangTabs from '../../../../components/LangTabs.astro';
 
-All behaviour that changes data goes through a **use case**. A use case validates, authorizes, loads,
-decides and returns a *plan*; one runner then applies the plan in a single transaction, together with
-the domain events and an audit row. Application code never begins, commits or rolls back a
-transaction. The idea is explained, for all of FlowCatalyst, in [The write path: use
-cases](/concepts/write-path/); this page is the framework's version of it.
+When a service changes business data, other systems usually need to hear about it: a billing service
+wants to know an order was placed, an audit trail must record who cancelled it, a webhook must go out
+to a partner. The obvious way to do that is to save the row and then publish the event. But those are
+two writes to two places, and either can fail on its own. If the process crashes after the commit and
+before the publish, the order exists and nobody ever hears of it. If it publishes first and the commit
+then fails, every other system believes in an order that does not exist. Retrying does not fix this,
+because the process that knew what to retry is gone. This is the **dual-write problem**, and it is the
+reason the framework's write path looks the way it does.
+
+The framework's answer: all behaviour that changes data goes through a **use case**. A use case
+validates, authorizes, loads, decides and returns a *plan* (a value that describes the writes to make
+and the events that record them). One runner then applies the plan in a **single database
+transaction**, together with the domain events, any dispatch jobs and an audit row, all written to an
+outbox table in the same database. Either all of it commits or none of it does. The platform delivers
+the outbox rows afterwards. Application code never begins, commits or rolls back a transaction. The
+idea is explained, for all of FlowCatalyst, in [The write path: use cases](/concepts/write-path/) and
+[The transactional outbox](/concepts/outbox/); this page is the framework's version of it, in Go and
+Java.
 
 The running example is `orders-demo` (`examples/orders-demo` for Java, `go/examples/orders-demo` for
 Go): an `Order` with `OrderLine`s and three use cases, `placeOrder`, `addLine` and `cancelOrder`. The
 normative rules are in the [write path specification](/framework/specs/write-path/).
 
+## When to write a use case, and when not to
+
+Write a use case for every operation that **changes business data**: a request that places an order, a
+receiver that records a delivery, a scheduled job that closes overdue tickets, an admin screen that
+changes a per-client setting. It does not matter who calls it (a person over HTTP, the platform through
+a receiver, a loop); the same use case serves them all, with the caller described by the
+[Context](/framework/core/context/). Name it for what the business does ("cancel order"), not for the
+table it touches, so that one transaction wraps one decision and its event means something.
+
+Some things look like they belong in a use case but do not:
+
+| You want to | Use instead | Why |
+|---|---|---|
+| Show a screen, a list or a report | A typed query ([Checked SQL](/framework/core/checked-sql/)) | Reads do not load aggregates and need no transaction, event or audit row |
+| Write a row that is only ever inserted (an activity line, a projection row) as part of a change | An [append-only row](#append-only-rows) in the same plan | It needs no version and must not become the audit row's subject |
+| Call another system (an HTTP API, a payment provider) as a consequence of a change | A [dispatch job](/framework/core/events-and-outbox/#dispatch-jobs) in the plan, handled by a [receiver](/framework/flowcatalyst/receivers/) | A call made inside `execute` is in no transaction and runs again on every retry |
+| Do something later: a deadline, a reminder, a timeout | A [durable timer](/framework/core/events-and-outbox/#durable-timers): a dispatch job with `ScheduledFor` | It commits with the change that needs it and survives restarts; an in-process timer does neither |
+| Tell browsers that something changed | A [push](/framework/web/push/) step in the plan | It is sent only if the transaction commits |
+| Make sure only one replica does a piece of work at a time | A [lock](/framework/core/locks/), or a [lock-gated loop](/framework/core/background-and-metrics/#one-replica-at-a-time-the-lock-gate) | A use case protects one aggregate with its version; it does not stop two replicas starting the same job |
+
+## How the write path behaves when things go wrong
+
+Three ideas explain almost everything on this page.
+
+**The runner owns the transaction, and only the runner.** A use case cannot open a connection to write;
+it can only return a plan, and only the runner applies plans. That is what makes the guarantee hold by
+construction rather than by discipline: if a business row was written, its event and its audit row were
+written too, in the same transaction, and if the transaction rolled back none of them exist. A use
+case that opened its own transaction, or wrote a row outside its plan, would bring the dual-write
+problem straight back.
+
+**Conflicts are detected, not prevented.** Every aggregate row carries a version. A use case loads the
+aggregate (outside any transaction), decides, and the runner writes it back only if the version is still
+the one that was loaded. If someone else committed in between, the write affects no row, the whole
+attempt rolls back, and the use case's **conflict policy** decides: give up with `409 STALE_AGGREGATE`,
+or run the whole use case again on fresh data. Nothing holds a row lock while a person thinks or a
+remote call runs. This is **optimistic locking**, and the framework uses it everywhere.
+
+**Everything outside the database is outside the transaction.** The outbox rows are written in the
+transaction, but they are delivered by the platform after the commit, at least once. An HTTP call, an
+email or a message sent from inside `execute` is not rolled back with the transaction, and it is sent
+again when a conflict makes the use case run again. Anything that leaves the process belongs in the
+plan as a dispatch job (or a push), so that it happens only when the change committed, and its handler
+must be idempotent.
+
+```mermaid
+sequenceDiagram
+  participant C as Caller
+  participant R as Runner
+  participant U as Use case
+  participant DB as Database
+  participant P as Platform
+  C->>R: run(context, command)
+  R->>U: validate, authorize
+  U->>DB: load the aggregate (no transaction)
+  U-->>R: plan: writes, events, jobs
+  R->>DB: BEGIN
+  R->>DB: write the aggregate where the version still matches
+  R->>DB: outbox rows: events, dispatch jobs, audit row
+  R->>DB: COMMIT
+  R-->>C: committed event
+  P->>DB: read the outbox rows after the commit
+```
+
+In the diagram, the use case only reads and decides; the runner does every write inside one
+transaction; and the platform picks the outbox rows up after the commit, so nothing is published for a
+change that rolled back. If the version check fails, the runner rolls back and the conflict policy
+decides whether the use case runs again from the start.
+
 ## The modules
+
+Three pieces are wired once per application: the database, the outbox (its table and its writer) and
+the runner that applies plans. Your own module then provides the use cases, built from your
+repositories.
 
 <LangTabs>
 <TabItem label="Go">
@@ -38,7 +128,8 @@ svc, err := orders.NewService(runner, b.Ids(), event.NewFactory(b.Clock(), b.Ids
 ```
 
 `usecase.Declare(app)` declares the outbox module (id `outbox`) and contributes its migration set: the
-FlowCatalyst SDK's `outbox_messages` table byte for byte, then a migration widening `client_id`.
+FlowCatalyst SDK's own migration for the `outbox_messages` table, unchanged (so its checksum matches the
+SDK's), then a migration widening `client_id`.
 `NewRunner` takes the returned `*Declared` as proof that the migrations are part of the application.
 `event.NewFactory(clock, ids)` makes event metadata. The packages are `usecase`, `event` and `id`.
 
@@ -81,9 +172,15 @@ Use cases run against the **default** database instance only.
 
 ## 1. Aggregates
 
-An aggregate holds what its rules need to decide. Methods that change it **return a new value** and
-write nothing. Child collections belong to the aggregate: they are saved with it and covered by its
-version.
+An **aggregate** is the unit a use case loads, changes and saves as one: an order with its lines, a
+ticket with its comments. It holds what its rules need to decide. Methods that change it **return a new
+value** and write nothing. Child collections belong to the aggregate: they are saved with it and covered
+by its version.
+
+Keep aggregates small. Every change to any part of an aggregate bumps its one version, so a large
+aggregate makes unrelated edits conflict with each other, and it is loaded whole on every use case.
+High-volume facts attached to it (readings, telemetry, history) are not part of it: write them as
+[append-only rows](#append-only-rows) and read them with queries.
 
 <LangTabs>
 <TabItem label="Go">
@@ -140,8 +237,10 @@ plus 13 time-ordered characters, monotonic within the application.
 
 ## 2. Repositories
 
-You write the repository, with explicit SQL (or [checked SQL](/framework/core/checked-sql/)). It reads
-outside the transaction and writes inside the attempt's transaction.
+You write the repository, with explicit SQL (or [checked SQL](/framework/core/checked-sql/)). There is
+no ORM and no generated persistence layer: the repository is where you say exactly which rows an
+aggregate occupies. It reads outside the transaction and writes inside the attempt's transaction, which
+the runner hands it; the repository never begins or commits one itself.
 
 <LangTabs>
 <TabItem label="Go">
@@ -205,12 +304,24 @@ with it, adding a line bumps the order's version, so a concurrent edit of the he
 above `1` is a bug and fails the attempt as `INTERNAL`.
 
 You need a `version BIGINT NOT NULL` column and the `WHERE ... AND version = ?` guard in every update.
-The framework cannot add them for you.
+The framework cannot add them for you. An update without the guard still reports one row, so the runner
+cannot tell that it overwrote someone else's change: the second writer silently wins. A test that runs
+two use cases on the same aggregate at once is what catches a missing guard (in Go,
+`usecasetest.Repository` checks that a stale write affects no row).
 
 ## 3. Use cases
 
 A use case is defined once and run many times. It has a name matching `[a-z][a-z0-9-]*`, which appears
-in logs, metrics and the audit row.
+in logs, metrics and the audit row. Its phases run in a fixed order, and each has one job:
+
+- **validate** checks the command's shape (required fields, ranges, formats) without loading anything;
+- **authorize** checks that the caller may do this at all, from the Context's principal and permissions;
+- **execute** loads what the decision needs, applies the business rules and returns the outcome.
+
+Authorization is a **required** phase, not something each use case remembers to do. A check that every
+handler has to remember is a check that one handler eventually forgets; making it a phase means a use
+case without one cannot be defined, and an operation that is deliberately open says so in code where a
+reviewer can see it.
 
 <LangTabs>
 <TabItem label="Go">
@@ -230,8 +341,10 @@ type UseCase[C any, E event.Event] interface {
 ```
 
 `Authorize` returns a `usecase.Grant`: `usecase.Public()` for a deliberately open operation,
-`usecase.Require(cx, permission)` against the Context's permissions, or an error. `Execute` receives a
-`usecase.Authorized[C]`, which only the runner makes (`a.Command()` gives the command):
+`usecase.Require(cx, permission)` against the Context's permissions, or an error. Returning the zero
+`Grant` with no error is refused as `AUTHORIZATION` / `NOT_AUTHORIZED` (and logged at WARN), so a
+forgotten grant fails closed. `Execute` receives a `usecase.Authorized[C]`, which only the runner makes
+(`a.Command()` gives the command):
 
 ```go
 // AddLineUseCase adds a line to an open order.
@@ -315,7 +428,9 @@ private static final Check<Object> PRINCIPAL_REQUIRED =
 </LangTabs>
 
 **Load once.** `execute` finds each aggregate once; if it needs fresher state the attempt has failed
-and runs again from the start.
+and runs again from the start. Reloading half-way through would mix two versions of the same record in
+one decision; failing the attempt and running it again, under the conflict policy, keeps every decision
+based on one consistent read.
 
 There is **no built-in permission model**: authorize is your own check of the `Context` (its principal
 and permissions, see [Context](/framework/core/context/)). Two checks ship with the framework:
@@ -377,7 +492,7 @@ use cases are unchanged. It has `Name`, `Validate` and `Authorize` as before, th
 - `Execute(ctx, cx, cmd, record L, db)`
 
 The record-level check is part of the type, so a use case that forgets it, or declares it with a
-drifted signature, does not compile; the runner never skips it. A use case with no record-level rule
+drifted signature (another command type, a pointer receiver), does not compile; the runner never skips it. A use case with no record-level rule
 says so by embedding `usecase.NoRecordCheck[C, L]`, which permits every record. (Java makes
 `authorizeLoaded` an optional builder call; Go makes the same choice explicit.) `Find` filters by
 client, so another client's record is missing.
@@ -407,15 +522,16 @@ required.
 
 ### Plans and no-change outcomes
 
-:::note[Not released yet]
-This is on the framework's development line and is not in a released version yet (checked 2026-12-02).
-:::
-
 `execute` returns a rejection (nothing is written), a **no-change** outcome (idempotent no-op:
 valid and authorized, nothing written, no events or audit rows emitted, recorded under
 `outcome="no_change"` rather than `business_rule`), or a **plan**: the writes to make and the
 events to publish. Every plan carries at least one event; the **first is the use case's result**.
 Events are written in step order.
+
+:::note[No-change outcomes are not released yet]
+Plans are released in both languages. **No-change outcomes** (`usecase.NoChange` / `Decision.noChange`)
+are on the framework's development line and not in a released version yet.
+:::
 
 <LangTabs>
 <TabItem label="Go">
@@ -426,7 +542,13 @@ Return `(*Plan[E], error)`; a non-nil error that is a `*usecase.Error` is the re
 - Steps: `usecase.Insert(fresh, repo)`, `usecase.Update(loaded, repo)`, `usecase.Delete(loaded, repo)`,
   `usecase.Append(row, appender)`, `usecase.Push(topic, type, data, opts...)`.
 - `plan.Emit(event)` adds a further event; `plan.Dispatch(job)` adds a [dispatch
-  job](#dispatch-jobs).
+  job](/framework/core/events-and-outbox/#dispatch-jobs); `plan.Push(msg)` adds a validated push built
+  with `usecase.NewPush(...)`.
+- `usecase.NoChange[E]()` or `usecase.NoChangeBecause[E](reason)` is the no-change outcome. It must
+  stay empty: a no-change plan that was given steps, events or dispatch jobs is refused as `INTERNAL`
+  (logged as a bug), and so is a `nil` plan returned with a `nil` error.
+- Every event must carry metadata made by an `event.Factory`; an event with empty metadata fails the
+  run as `INTERNAL` (logged as a bug).
 
 </TabItem>
 <TabItem label="Java">
@@ -439,7 +561,7 @@ or polluting `business_rule` failure metrics. Otherwise return a `Plan`:
 - `Plan.delete(aggregate, repository, event)`.
 - `Plan.emit(event)`: an event with no aggregate write.
 - `.andSave(...)`, `.andDelete(...)`, `.andEmit(event)` add further steps.
-- `.andDispatch(DispatchJob)` adds a [dispatch job](#dispatch-jobs).
+- `.andDispatch(DispatchJob)` adds a [dispatch job](/framework/core/events-and-outbox/#dispatch-jobs).
 - `.andAppend(row, appender)` adds an [append-only row](#append-only-rows).
 - `.andPush(Push.of(topic, type, data))` adds a [push to clients](/framework/web/push/).
 
@@ -451,8 +573,33 @@ or polluting `business_rule` failure metrics. Otherwise return a `Plan`:
 A push is a row of `fw_push_outbox` for the context's client, written in the same transaction right
 after the steps added so far, and sent only if the transaction commits. It is not an event (not
 audited, never the result). An invalid push, or data over `push.max-data-bytes`, fails the run as
-`INTERNAL` / `INVALID_PUSH`; a failure writing it is `INTERNAL` / `PUSH`. See [Push to
-clients](/framework/web/push/).
+`INTERNAL` / `INVALID_PUSH` before anything is written; a failure writing it is `INTERNAL` / `PUSH`.
+A push is not an append either: a Go plan whose only steps are pushes is not refused as
+appends-only. In Go the runner takes the data limit from `usecase.WithPushMaxDataBytes(n)` (default
+16384, at most 65536), which the push module's `RunnerOption()` passes with the configured
+`push.max-data-bytes`. See [Push to clients](/framework/web/push/).
+
+### Choosing the outcome: rejection, no change or a plan
+
+`execute` has three honest answers, and picking the right one matters for callers and for your
+dashboards.
+
+- **A plan** when the command changes something. Its first event is what the caller gets back.
+- **No change** when the command is valid and allowed, but the state it asks for is already the state
+  that exists, or there is nothing left to do: cancelling an order that is already cancelled, a
+  reminder that fires after the invoice was paid, a delivery the platform sent twice. Nothing is
+  written, no transaction is opened, no event or audit row is produced, and the run counts as
+  `outcome="no_change"`. The caller gets a success without an event (Go: `Committed.Changed()` is
+  `false` and `NoChangeReason()` gives the reason; Java: `UseCaseResult.Unchanged`). A receiver answers
+  such a run with an acknowledgement, because retrying would find the same state.
+- **A rejection** when the command cannot be carried out and the caller should hear why: an order
+  that does not exist (`NOT_FOUND`), a line added to a closed order (`BUSINESS_RULE`). The run counts
+  under the error's kind.
+
+The mistake to avoid is disguising a no-op as a `BUSINESS_RULE` rejection. It turns an idempotent
+retry into a `409` the caller must handle, and it fills the `business_rule` count in
+`fw_usecase_runs_total` with runs where nothing went wrong, which hides the real rule violations you
+want to see.
 
 ### Append-only rows
 
@@ -467,15 +614,16 @@ application's INSERT, and add them to the plan.
 An `Appender[R]` has `Append(ctx, tx *database.Tx, row R) error`:
 
 ```go
-// journal appends entries; with fail set it fails.
-type journal struct{ fail error }
+type activityLog struct{}
 
-func (j journal) Append(ctx context.Context, tx *database.Tx, e entry) error { /* INSERT */ }
+func (activityLog) Append(ctx context.Context, tx *database.Tx, e ActivityEntry) error {
+	// INSERT INTO order_activity (client_id, order_id, note) VALUES (...)
+	return dbq.New(tx.Conn()).InsertActivity(ctx, e)
+}
 
-return usecase.NewPlan(e.created(cx, t1),
-	usecase.Append(entry{client: cx.Client(), thing: t1.id, note: "before"}, journal{}), // first in the plan, yet not the audit subject
-	usecase.Insert(usecase.NewFresh(cx, t1), thingRepo{}),
-	usecase.Append(entry{client: cx.Client(), thing: t1.id, note: "after"}, journal{}),
+return usecase.NewPlan(placed,
+	usecase.Insert(usecase.NewFresh(cx, order), u.Orders),
+	usecase.Append(ActivityEntry{ClientID: cx.Client(), OrderID: order.ID, Note: "placed"}, activityLog{}),
 ), nil
 ```
 
@@ -524,7 +672,15 @@ decide, it is an aggregate (with a version). If it is written once and only read
 or other services, append it. Do not fake an append-only row as an insert-only aggregate: it would need
 a version column, and placing it first would make it the audit row's subject.
 
+An append-only table grows for as long as the service runs. When it will be large, range-partition it on
+its timestamp and let the [partition manager](/framework/core/partitions/) create and drop partitions,
+rather than deleting old rows with a sweep; see [When to partition](/framework/core/partitions/#when-to-partition-and-when-not).
+
 ## 4. Running a use case
+
+A caller (an HTTP handler, a receiver, a loop) runs a defined use case with a Context and a command, and
+gets back either the committed result or an error value. Expected outcomes, such as a validation
+failure or a conflict, are never thrown; they are values to branch on.
 
 <LangTabs>
 <TabItem label="Go">
@@ -537,7 +693,9 @@ if ue, ok := usecase.AsError(err); ok {
 ev := committed.Event()
 ```
 
-`Run` returns `(Committed[E], error)`; the error is always a `*usecase.Error`.
+`Run` returns `(Committed[E], error)`; the error is always a `*usecase.Error`. When `execute` chose
+[no change](#plans-and-no-change-outcomes), the error is `nil`, `committed.Changed()` is `false` and
+`committed.Event()` is the zero value, so check `Changed()` before using the event.
 
 </TabItem>
 <TabItem label="Java">
@@ -547,12 +705,15 @@ UseCaseResult<OrderEvents.OrderPlaced> placed =
     useCases.run(orders.placeOrder(), context, new PlaceOrder("Ada Lovelace"));
 ```
 
-`UseCaseResult<E>` is sealed: `Committed(E event)` or `Failed(UseCaseError error)`. It never throws for
-an expected outcome.
+`UseCaseResult<E>` is sealed: `Committed(E event)` or `Failed(UseCaseError error)`, and on the
+development line also `Unchanged(String reason)` for a [no-change](#plans-and-no-change-outcomes)
+outcome (the reason may be `null`). It never throws for an expected outcome. A `switch` over it must
+name every case:
 
 ```java
 return switch (result) {
   case UseCaseResult.Committed<?> ok -> "committed " + ok.event().metadata().type();
+  case UseCaseResult.Unchanged<?> same -> "unchanged";
   case UseCaseResult.Failed<?> failed -> failed.error().kind() + " " + failed.error().code();
 };
 ```
@@ -578,11 +739,21 @@ One attempt:
 | SQLSTATE `40001` or `40P01` (serialization failure, deadlock) | conflict: the policy applies |
 | SQLSTATE `23505` (unique violation) | `CONFLICT` / `UNIQUE_VIOLATION`, constraint name in the details, not retried |
 | any other exception from a phase, repository or the database (Go: or a panic in a phase) | `INTERNAL`; the code names the step (`VALIDATE`, `AUTHORIZE`, `LOAD`, `EXECUTE`, `BEGIN`, `PERSIST`, `OUTBOX`, `AUDIT`, `COMMIT`); the cause is logged, never put in the message |
-| interrupted (Go: the context ends) while waiting between attempts | `INTERNAL` / `INTERRUPTED` |
+| interrupted (Go: the context ends) while waiting between attempts | `INTERNAL` / `INTERRUPTED` (Java restores the thread's interrupt flag) |
+| a plan whose aggregates belong to another client | `INTERNAL` / `CROSS_CLIENT_WRITE`, logged as a bug, not retried |
+| (Go) appends and no aggregate step | `INTERNAL` / `APPEND_ONLY_PLAN`, logged as a bug, not retried |
 
 Every failed attempt rolls back fully: a failing line insert rolls back the order header and the
-outbox rows too. The Go runner reports `fw_usecase_runs_total{usecase,outcome}` and
-`fw_usecase_duration_seconds{usecase}`.
+outbox rows too. Both runners report `fw_usecase_runs_total{usecase,outcome}` (outcome `committed`,
+`no_change` or the failure's kind in lower case) and `fw_usecase_duration_seconds{usecase}`, which
+covers every attempt of a run, retries and their waits included ([built-in
+metrics](/framework/core/background-and-metrics/#built-in-metrics)).
+
+Two rows of the table deserve a word. A **unique violation** is not retried because running the use case
+again would hit the same constraint: it usually means "this already exists", which the caller should
+hear. If a duplicate is a normal, idempotent case for your operation, check for it in `execute` and
+return no change instead. A **serialization failure or deadlock** is treated like a stale aggregate
+because it is the database saying the same thing: another transaction got there first.
 
 ### Conflict policy
 
@@ -590,6 +761,11 @@ outbox rows too. The Go runner reports `fw_usecase_runs_total{usecase,outcome}` 
 from step 1**, up to `n` attempts in total (2 to 10, anything else is refused), waiting `backoff`
 randomised between half and one and a half times its value; when attempts run out the result is
 `CONFLICT` / `STALE_AGGREGATE`.
+
+Choose per use case, by asking whether the decision would still be right on fresh state. Adding a line
+to an order is safe to repeat on whatever the order now holds, so the demo's add-line retries. A
+cancellation that a person made while looking at a stale view of the order is for that person to decide
+again, so it fails and they see the order as it is now.
 
 **The default is `fail()`.** A use case that does not choose a policy gives up at the first conflict.
 That suits a person editing a form: they get `409 STALE_AGGREGATE`, reload and decide again. It rarely
@@ -626,8 +802,9 @@ UseCase.named("add-line", AddLine.class, OrderLineAdded.class)
 </TabItem>
 </LangTabs>
 
-A handler that still gets `CONFLICT` after the attempts can answer with a deferral so the platform
-delivers the job again later (see [Receivers](/framework/flowcatalyst/receivers/)).
+A handler that still gets `CONFLICT` after the attempts can answer with a deferral (Go
+`flowcatalyst.Defer{}`, Java `DispatchResult.defer()`) so the platform delivers the job again later,
+without spending its retry budget (see [Receivers](/framework/flowcatalyst/receivers/)).
 
 ### Errors
 
@@ -651,6 +828,106 @@ status. In Go they are `usecase.Validation(...)`, `usecase.NotFound(...)` and so
 `HttpErrors.of(error)` turns one into the error response ([HTTP](/framework/web/http/)) without the HTTP
 module depending on the write path.
 
+**Choosing a kind.** Use `VALIDATION` for a command that is malformed whatever the data says (from
+`validate`); `AUTHORIZATION` for a caller who may not do this; `NOT_FOUND` for a record that does not
+exist for this client (also when a rule must not reveal that it exists); `BUSINESS_RULE` for a valid
+command that the current state forbids; and leave `CONFLICT` to the runner, which makes it from stale
+aggregates and unique violations. Use `INTERNAL` only for something that should never happen: its
+message is fixed text naming the code ("The operation could not be completed (CODE)." in Go), so the
+caller learns nothing useful, and it is logged as an error. The message of every other kind is shown to
+callers, so write it for a person and never put internal detail in it.
+
+### What an error carries for the log
+
+When an `INTERNAL` reaches the log, the person reading it needs two things the caller must never see:
+what went wrong underneath (a refused connection to a rates service, with its address) and where in
+the code the error was made. An error therefore carries both, kept out of the message, the details and
+the HTTP response:
+
+- **A cause.** `WithCause(...)` keeps what went wrong underneath. Give an `INTERNAL` its cause this way
+  instead of logging the cause yourself beside it; the runner logs it for you.
+- **Where it was made.** The origin is the function, file and line that called the constructor
+  (`notFound`, `businessRule` and the rest). An `INTERNAL` the runner makes from a failed step has none;
+  its code is the step (`EXECUTE`, `PERSIST`, ...).
+- **Whether it was logged.** The runner marks every error it logged as **reported**, so the place that
+  answers it (the HTTP layer) does not log it a second time.
+
+**The runner logs every `INTERNAL` it returns, once, at `ERROR`**: one your use case returned itself
+(from validate, authorize or execute) as well as one it made because a step failed. The line carries
+the use case, the client, the correlation id, the principal when there is one, the step, and the
+error's fields: `error`, `error_type`, `error_kind`, `error_code`, `error_origin`, and when there is a
+cause `error_cause` and `error_cause_type`. An expected outcome (`VALIDATION`, `AUTHORIZATION`,
+`NOT_FOUND`, `CONFLICT`, `BUSINESS_RULE`) is not logged at `ERROR` by anyone; over HTTP it appears on
+the request's access line with its code and origin ([HTTP](/framework/web/http/)). An `INTERNAL` that
+never went through the runner is not reported, so the HTTP layer logs it when it answers it.
+
+<LangTabs>
+<TabItem label="Go">
+
+`(*Error).WithCause(err)` keeps the cause, and `errors.Is` and `errors.As` find it again;
+`(*Error).Origin()` gives where it was made and `(*Error).Reported()` whether the runner logged it.
+From `go/usecase/errlog_test.go`:
+
+```go
+cause := errors.New("dial tcp 10.0.0.7:443: connection refused")
+internal := usecase.Internal(ratesUnavailable).WithCause(cause)
+if !errors.Is(internal, cause) {
+	t.Fatal("errors.Is finds the cause")
+}
+```
+
+`internal.Error()` is `INTERNAL RATES_UNAVAILABLE: The operation could not be completed
+(RATES_UNAVAILABLE).`: the cause is in neither the text nor the details. Returned from `Execute`, it
+is logged once as `use case failed`; the test checks the line holds `level=ERROR`,
+`usecase=test-thing`, `step=EXECUTE`, `client=acme`, `error_kind=INTERNAL`,
+`error_code=RATES_UNAVAILABLE`, `error_type=*usecase.Error`, the cause's text,
+`error_cause_type=*errors.errorString` and an `error_origin` naming the test file and line.
+
+To add context while returning an error, wrap it the Go way, `fmt.Errorf("pricing line %s: %w", sku,
+err)`: `usecase.AsError` still finds the kind and code, and `error_type` names the error beneath the
+added context.
+
+</TabItem>
+<TabItem label="Java">
+
+**Not released yet:** the cause, origin and reported flag of `UseCaseError` are on the framework's
+development line and not in a released version yet.
+
+`UseCaseError` has three more components, `origin()` (an `ErrorOrigin`, or `null` for an `INTERNAL`
+the runner made from a step that threw), `cause()` (given with `withCause(throwable)`, or `null`) and
+`reported()`. From `UseCaseErrorLogTest`:
+
+```java
+ConnectException cause = new ConnectException("dial 10.0.0.7:443: connection refused");
+UseCaseError internal = UseCaseError.internal("RATES_UNAVAILABLE").withCause(cause);
+assertThat(internal.cause()).isSameAs(cause);
+assertThat(internal.message()).isEqualTo("The operation could not be completed (RATES_UNAVAILABLE).");
+assertThat(internal.details()).isEmpty();
+assertThat(internal.toString()).doesNotContain("refused").doesNotContain("10.0.0.7");
+```
+
+`UseCaseError` is still a record, and **two errors a caller cannot tell apart are equal**: `equals`,
+`hashCode` and `toString` use the kind, the code, the message and the details only. A test that
+compares a result with `UseCaseError.conflict("TAKEN", "already taken")` passes although the two were
+made on different lines, and adding a cause does not change equality.
+
+The log line keeps its text, `use case <name> failed at step <STEP>`, and carries the fields above as
+SLF4J key-value pairs; the cause is the line's throwable, so its stack trace follows. A backend that
+knows key-value pairs writes them as fields (a JSON encoder; Logback's pattern needs `%kvp`); slf4j-simple
+prints them as `key=value` in front of the message:
+
+```text
+[main] ERROR io.flowcatalyst.framework.usecase.UseCases - usecase=price-thing client=acme correlation_id=dcf485eb-3864-4a63-b3a3-dbe678836951 principal=prn_importer step=EXECUTE error=The operation could not be completed (RATES_UNAVAILABLE). error_type=io.flowcatalyst.framework.usecase.UseCaseError error_kind=INTERNAL error_code=RATES_UNAVAILABLE error_origin=usecase.UseCaseErrorLogTest.lambda$anInternalTheUseCaseReturnedIsLoggedOnceWithItsCauseAndWhereItWasMade$0 (UseCaseErrorLogTest.java:177) error_cause=dial 10.0.0.7:443: connection refused error_cause_type=java.net.ConnectException use case price-thing failed at step EXECUTE
+```
+
+When a step throws, the error is `INTERNAL` with the step as its code, the exception as its cause and
+no origin, and the line names the exception (`error=loading the rates: dial 10.0.0.7:443: connection
+refused error_type=java.net.ConnectException`). An application can describe its own failures the same
+way with core's `ErrorLog.add(LOG.atError(), failure).log(...)`.
+
+</TabItem>
+</LangTabs>
+
 ### Inside another transaction
 
 Work that owns the transaction (a receiver's idempotency step) can run a use case in it, so the
@@ -664,8 +941,10 @@ example the one `flowcatalyst.Once` hands to its work. Each attempt runs under a
 aggregate, a serialization failure, a deadlock, a unique violation or any failed step rolls back **to
 the savepoint**, so the caller's earlier work survives and the transaction stays usable. The runner
 never commits or rolls back the caller's transaction: `Committed` means "applied in your transaction".
-It is a method of the defined use case, not of the runner, because Go has no generic methods.
-`usecasetest.Begin` plays the caller in tests.
+It is a method of the defined use case, not of the runner, because Go has no generic methods. The
+handle is a `*database.Tx`, which only the framework makes (`Once`, the runner), so Java's
+"connection in auto-commit" error cannot happen in Go. A failure releasing the savepoint is `INTERNAL`
+/ `SAVEPOINT`, as in Java. `usecasetest.Begin` plays the caller in tests.
 
 </TabItem>
 <TabItem label="Java">
@@ -679,8 +958,8 @@ OnceResult<UseCaseResult<InvoiceSent>> once =
 `run(useCase, context, command, Tx)` writes the plan, the events and the audit row on that connection
 under a savepoint and never commits. A failed or conflicting attempt rolls back to the savepoint only,
 so the caller's earlier work survives; the conflict policy retries on the same transaction (assuming
-READ COMMITTED, which `once` uses). The connection must be in a transaction, else
-`IllegalArgumentException`.
+READ COMMITTED, which `once` uses). The connection must be in a transaction (auto-commit off), else
+`IllegalArgumentException`. A failure releasing the savepoint is `INTERNAL` / `SAVEPOINT`.
 
 </TabItem>
 </LangTabs>
@@ -690,287 +969,71 @@ see the caller's uncommitted writes; and an HTTP call, an email or a message is 
 all (a rolled-back transaction does not unsend it). Make those calls idempotent, using the dispatch job
 id as the key.
 
-## 5. Events
+## 5. Events, outbox, dispatch jobs, and durable timers
 
-A domain event carries **metadata** and its own **data fields**. The type is four segments,
-`application:domain:aggregate:action`, each matching `[a-z][a-z0-9-]*`.
+Domain events, `outbox_messages`, opt-in `AuditData`, dispatch jobs, and durable timers
+(`ScheduledFor` / `ExpiresAt`) are covered on
+[Events, outbox, and dispatch jobs](/framework/core/events-and-outbox/).
 
-<LangTabs>
-<TabItem label="Go">
+## 6. Reading
 
-An event is a struct with its data as json-tagged fields (the Java record's component names) and its
-`event.Metadata` in a field tagged `json:"-"` (marshalling metadata fails, so a missing tag is found at
-once):
+Screens and lists do not load aggregates. Query the database directly with
+[Checked SQL](/framework/core/checked-sql/) (and for dynamic filter screens, `database.Filter` /
+`go-jet` in Go or `Jdbc` in Java — see [Dynamic queries](/framework/core/checked-sql/#dynamic-queries)).
+Always filter by `client_id`. For choosing between direct queries, reference tables, and
+projections, see [Principles and design patterns](/framework/principles/#reads-direct-queries-reference-tables-and-projections).
 
-```go
-var Placed = event.MustType("orders:sales:order:placed")
+## 7. Common mistakes
 
-// OrderLineAdded is the result of add-line.
-type OrderLineAdded struct {
-	Meta           event.Metadata `json:"-"`
-	OrderID        domain.OrderID `json:"orderId"`
-	LineID         domain.LineID  `json:"lineId"`
-	SKU            string         `json:"sku"`
-	Quantity       int32          `json:"quantity"`
-	UnitPriceCents int64          `json:"unitPriceCents"`
-	LineCount      int            `json:"lineCount"`
-}
-
-func (e OrderLineAdded) Metadata() event.Metadata { return e.Meta }
-```
-
-`event.Factory.Metadata(cx, type, subjectID)` fills the metadata. JSON is `encoding/json/v2` with
-options that make it write what Jackson writes (times as Java's `Instant.toString`, floats as Java's
-`Double.toString`, upper-case `\u` escapes). Use pointers with `omitzero` for optional data (Jackson's
-`NON_NULL`); a nil slice is written `[]`.
-
-</TabItem>
-<TabItem label="Java">
-
-A domain event is a record implementing `DomainEvent`, with `EventMetadata metadata()` first:
-
-```java
-public static final EventType PLACED = new EventType("orders", "sales", "order", "placed");
-
-public record OrderPlaced(EventMetadata metadata, String orderId, String customer)
-    implements DomainEvent {}
-```
-
-`events.metadata(context, OrderEvents.PLACED, order.id())` (an `Events`, provided by `UseCaseModule`)
-fills in the metadata. The event's **data payload is the record's own fields** as JSON (Jackson 3;
-records only), without `metadata`. Keep event records plain: strings, numbers, nested records, lists.
-
-</TabItem>
-</LangTabs>
-
-The factory fills in:
-
-| Field | Value |
-|---|---|
-| event id | a TSID |
-| spec version | `1.0` |
-| type | `orders:sales:order:placed` (`application:domain:aggregate:action`) |
-| source | `orders:sales` |
-| subject | `sales.order.<id>` (`domain.aggregate.id`) |
-| time | from the injected clock |
-| correlation id, principal id | from the `Context` |
-| causation id, execution id | from the `Context` when present |
-| message group | `sales:order:<id>` (`domain:aggregate:id`), so one aggregate's events stay in order. `withMessageGroup(group)` changes it |
-
-The event type must also exist on the platform for it to be delivered. The framework's [definition
-sync](/framework/flowcatalyst/module/) can declare it.
-
-## 6. The outbox
-
-Events and audit rows are written to `outbox_messages` in the **same transaction** as the aggregate.
-The table and the payloads are those of the FlowCatalyst SDKs, so the platform's outbox processor reads
-them unchanged (see [The transactional outbox](/concepts/outbox/)):
-
-- an event row has type `EVENT`, the event's message group, the SDK's `CreateEventDto` JSON, status
-  `0`, and `client_id` set. `deduplicationId` is the event id; `clientCode` is the `ClientId` value,
-  which must therefore be the platform's **client code** (an identifier such as `acme`), not the
-  `clt_...` id ([Context](/framework/core/context/)). In the platform's own context (`_platform`)
-  neither the event nor the audit payload has a `clientCode`; the `client_id` column still holds the value.
-  The principal and execution id travel as `contextData` entries;
-- the audit row has type `AUDIT_LOG` and the SDK's `CreateAuditLogDto` JSON: entity type and id from
-  the first aggregate (or the event subject), `operation` = the use case name, the principal, time,
-  correlation id and client;
-- a command's data goes into the audit row **only if the command opts in**. Otherwise just the fact of
-  the operation is recorded. Take care not to put secrets in it.
-
-<LangTabs>
-<TabItem label="Go">
-
-The command implements `usecase.AuditData`, returning ordered fields (`usecase.Field("customer", ...)`):
-Java's `LinkedHashMap` order, which a Go map cannot keep. The outbox rows (`EVENT`, `DISPATCH_JOB`,
-`AUDIT_LOG`) are written with the shared `conformance/sql/outbox/insert.sql` and equal
-`conformance/outbox/outbox.json` byte for byte, payload text included.
-
-</TabItem>
-<TabItem label="Java">
-
-The command implements `AuditData` (`Map<String, Object> auditData()`):
-
-```java
-public record PlaceOrder(String customer) implements AuditData {
-  @Override
-  public Map<String, Object> auditData() {
-    return Map.of("customer", customer);
-  }
-}
-```
-
-</TabItem>
-</LangTabs>
-
-:::caution[The framework writes the outbox; it does not deliver it]
-Delivery is the platform's outbox processor, pointed at your database. Without a platform nothing
-consumes the rows. See [The FlowCatalyst module](/framework/flowcatalyst/module/).
-:::
-
-An application that already ran the SDK's outbox migration by other means has the table and must not
-also list the framework's outbox migration. The first migration file's content (and checksum) is the
-SDK's, and a second migration widens `client_id` to `VARCHAR(100)`.
-
-### Dispatch jobs
-
-A plan can carry **dispatch jobs**: work the platform delivers to a URL, such as a webhook to another
-system. Each becomes an outbox row of type `DISPATCH_JOB`, written after the events in the same
-transaction, and the platform's outbox processor sends it to `/api/dispatch-jobs/batch`. See [Dispatch
-jobs](/concepts/dispatch-jobs/) for what the platform does with them.
-
-<LangTabs>
-<TabItem label="Go">
-
-```go
-job, err := usecase.NewDispatchJob("test:things:notify", "https://hooks.example.com/n", usecase.JobID("job-1"))
-if err != nil {
-	return nil, err
-}
-plan := usecase.NewPlan(ev, steps...).Dispatch(job)
-```
-
-`NewDispatchJob(code, targetURL, options...)` checks every rule of the specification with the Java
-builder's messages. Options include `JobID`, `KindOf`, `TextPayload(text, contentType)`,
-`JSONPayload(v)`, `DataOnly`, `MessageGroup`, `Mode`, `Sequence`, `TimeoutSeconds`, `MaxRetries`,
-`Metadata(key, value)`, `Queue`, `ExternalID`, `EventID`, `SubscriptionID`, `ServiceAccountID`,
-`DispatchPoolID`, `PlatformClientID`, `IdempotencyKey` and `ConnectionID`. `Plan.Dispatch` writes it
-after the events and before the audit row.
-
-</TabItem>
-<TabItem label="Java">
-
-```java
-Plan<ThingEvent> plan =
-    Plan.save(t, repo, new ThingEvent(events.metadata(c, CREATED, t.id()), cmd.id(), t.name(), t.code()));
-for (DispatchJob job : cmd.jobs()) {
-  plan = plan.andDispatch(job);
-}
-return plan;
-```
-
-and a job:
-
-```java
-DispatchJob.builder("orders:billing:export", TARGET)
-    .payload("<invoice id=\"inv_1\"/>", "application/xml")
-    .messageGroup("invoice:inv_1")
-    .mode(DispatchJob.Mode.BLOCK_ON_ERROR)
-    .maxRetries(5)
-    .metadata("invoice", "inv_1")
-    .queue(DispatchJob.Queue.HIGH_PRIORITY)
-    .build();
-```
-
-The payload is `payload(text, contentType)` or `jsonPayload(value)` (Jackson, `application/json`);
-`kind(EVENT)` changes the kind; `id(...)` sets the job id.
-
-</TabItem>
-</LangTabs>
-
-- `code` is `{application}:...`; for an application's own service account the platform requires the
-  first segment to be one of its applications. `targetUrl` is an absolute `http(s)` URL.
-- Without a payload it is `{}`. `dataOnly(true)` delivers it without the platform's envelope.
-- Defaults: kind `TASK`, source = the code's application segment, correlation id = the context's.
-  Mode, sequence, timeout and retries are left to the platform (`NEXT_ON_ERROR`, 99, 30 s, 3) unless
-  set; when set they must be at least 1.
-- A job id is at most 17 characters; otherwise one is generated. The id travels in the payload, so if
-  the processor sends a batch twice the platform gets the same id and a receiver's once-only step runs
-  the work once ([Receivers](/framework/flowcatalyst/receivers/)).
-- **The context's client.** A job made in a client's context carries that client: the writer sends the
-  `ClientId` as the item's `clientCode`, the platform resolves it, and delivers the job with
-  `X-FlowCatalyst-Client`, so the [receiver](/framework/flowcatalyst/receivers/) runs it as that
-  client. No `clientCode` is written when the context is the platform client (`_platform`, a scheduled
-  job's context: the job is platform-scoped) or when `platformClientId(...)` names the platform's id of
-  the client explicitly, which wins. The code must be a client the platform knows and the application's
-  service account may write for, as for the events of the same use case; otherwise the platform refuses
-  the whole batch (`400 CLIENT_NOT_FOUND` for an anchor account, `403` otherwise) and the row stays
-  undelivered.
-- **Idempotency.** `idempotencyKey(key)` (not blank, at most 100 bytes) makes the create idempotent:
-  the platform keeps a key for 7 days, scoped by the application (the code's first segment) and the
-  client, and answers a later item with the same key with the first job's id, creating nothing. It is
-  explicit only: `externalId` never becomes the key, because two jobs that share a reference must not
-  silently merge.
-- **Who signs the delivery.** `connectionId(id)` names the connection (the platform's id) the job is
-  delivered through: pausing the connection holds the job, and for a job without a subscription the
-  connection's service account signs the delivery. Without a connection (and without a subscription)
-  the platform signs with the **oldest active service account of the application named by the code's
-  first segment** (`orders:billing:export` signs as `orders`); a job with a subscription is signed by
-  the subscription's own account, else its connection's. The platform refuses the whole batch when the
-  connection does not exist, belongs to another client or application, or is not the named
-  subscription's connection.
-- Values the platform would refuse for the whole batch are refused when the job is built (a malformed
-  code or URL, text over the platform's column sizes, platform ids over 17 characters, `0` for the
-  numbers above, blank metadata keys). In Java that is an `IllegalArgumentException`; in Go
-  `NewDispatchJob` returns an error.
-- Fields the platform's batch endpoint does not read (`headers`, `retryStrategy`, `scheduledFor`,
-  `expiresAt`) are not offered. `metadata` is sent as the platform's array of key/value pairs.
-
-The exact row and payload are in the [specification](/framework/specs/write-path/).
-
-## 7. Reading
-
-Screens and lists do not load aggregates. They use plain typed queries on the database, written as
-[checked SQL](/framework/core/checked-sql/). Always filter by `client_id`.
-
-<LangTabs>
-<TabItem label="Go">
-
-Reads go through sqlc-generated queries (or `database.DB` directly) and the pool. There is no
-framework JDBC-style helper to learn: see [Checked SQL](/framework/core/checked-sql/).
-
-</TabItem>
-<TabItem label="Java">
-
-```java
-public static List<Summary> summaries(Database db, ClientId client) throws SQLException {
-  try (Connection c = db.dataSource().getConnection()) {
-    return OrderSql.summaries(c, client).stream().map(r -> new Summary(...)).toList();
-  }
-}
-```
-
-For dynamic queries (optional filters, a variable `IN` list) there is a small JDBC helper in
-`io.flowcatalyst.framework.usecase.jdbc`: `Jdbc.query(dataSource, sql, mapper, params...)`,
-`Jdbc.queryOne(...)`, `Jdbc.update(...)`, a `Row` with typed column getters (`string`, `integer`,
-`longValue`, `instant`, `optionalString`, `optionalInstant`, `uuid`, `bytes`, `decimal`, ...) and
-`Jdbc.nullOf(sqlType)` for a null parameter.
-
-**Parameter types `Jdbc` can bind.** Anything else throws `IllegalArgumentException` at run time naming
-the parameter position and the class (for example `parameter 2 has unsupported type
-java.sql.Timestamp`):
-
-| You pass | Bound as |
-|---|---|
-| `String` | text |
-| `Integer`, `Long`, `Short`, `Double`, `Boolean` | the matching SQL type |
-| `BigDecimal` | numeric |
-| `Instant` | `timestamptz`, as a UTC `OffsetDateTime` |
-| `UUID` | `uuid` |
-| `byte[]` | `bytea` |
-| any `Enum` | its `name()` as text |
-| `AggregateId`, `ClientId`, `PrincipalId`, `CorrelationId` | their `value()` as text |
-| `Jdbc.nullOf(Types.X)` | a typed SQL `NULL` |
-
-**Rejected:** a bare `null` (a `NullPointerException`; write `Jdbc.nullOf(Types.VARCHAR)`),
-`float`/`Float`, `byte`/`Byte`, `char`, and every date and time type except `Instant`
-(`java.sql.Timestamp`, `java.sql.Date`, `java.util.Date`, `LocalDateTime`, `LocalDate`,
-`OffsetDateTime`, `ZonedDateTime`). The helper has exactly one way to say "a moment in time": the other
-types either carry no zone or the JVM's default one, so the helper does not guess. Convert instead:
-`timestamp.toInstant()`, `localDateTime.toInstant(ZoneOffset.UTC)` (choose the zone yourself),
-`offsetDateTime.toInstant()`. A `LocalDate` is passed as its ISO text with an explicit cast in the SQL
-(`localDate.toString()` bound to `?::date`), or the query is written as checked SQL.
-
-</TabItem>
-</LangTabs>
-
-## 8. What to watch for
-
-- **Client scoping is yours to write into the SQL.** The runner refuses a cross-client plan, but a
-  query you write that forgets `client_id` leaks. The repository contract requires it.
+- **Doing side effects inside a use case.** A retried use case re-runs `validate`, `authorize` and
+  `execute` from scratch, and a rolled-back transaction does not unsend anything. An HTTP call, an email
+  or a message made inside them can happen several times, or for a change that never committed. Put the
+  work in the plan as a [dispatch job](/framework/core/events-and-outbox/#dispatch-jobs) and do it in a receiver.
+- **Opening a transaction or writing outside the plan.** Application code never begins, commits or
+  rolls back a transaction in a use case. A row written on the side is not covered by the version
+  check, has no event and no audit row, and survives when the use case's own transaction rolls back:
+  the dual-write problem again.
+- **Forgetting the client in the SQL.** The runner refuses a cross-client plan (`INTERNAL` /
+  `CROSS_CLIENT_WRITE`), but a query you write that forgets `client_id` leaks another client's data.
+  The repository contract requires the filter in `find` and in every write.
+- **An update without the version guard.** It reports one row even when the aggregate was stale, so
+  concurrent edits overwrite each other silently. Every `UPDATE` and `DELETE` of an aggregate matches
+  `id`, `client_id` and `version`, and returns the root row's count. A repository that affects more than
+  one root row fails the attempt as `INTERNAL`.
+- **Keeping the default conflict policy for receivers and process steps.** `fail()` suits a person
+  who can reload a form; a use case run by a receiver or a loop usually wants `retry`, or concurrent
+  deliveries fail where a second attempt would have succeeded ([Conflict policy](#conflict-policy)).
+- **Reporting an idempotent no-op as a business rule.** Return no change instead (Go
+  `usecase.NoChange`, Java `Decision.noChange()`), so that a redelivery is acknowledged and the
+  `business_rule` count shows only real violations ([Choosing the
+  outcome](#choosing-the-outcome-rejection-no-change-or-a-plan)).
+- **Using the event of a no-change run (Go).** `Committed.Event()` is the zero value when
+  `Changed()` is `false`; check `Changed()` first.
+- **Building timers in the process.** A `time.AfterFunc`, a sleeping goroutine or a loop polling a
+  due-date table is lost on restart or runs once per replica. Use a [durable
+  timer](/framework/core/events-and-outbox/#durable-timers), with instants from the injected clock, and expect it
+  to fire even when it is no longer needed.
+- **Putting secrets or personal data in `AuditData`.** The command's audit data is copied into the
+  audit row and sent to the platform. Opt in only the fields an auditor needs.
+- **Using the platform's client id instead of the client code.** The outbox sends the `ClientId` value
+  as `clientCode`, so it must be the platform's client identifier (such as `acme`), not the `clt_...`
+  id; an unknown code makes the platform refuse the whole batch.
+- **Expecting the outbox to deliver itself.** Without the platform's outbox processor pointed at your
+  database, rows accumulate and nothing is sent. The event type must also exist on the platform.
+- **Running the outbox migration twice.** An application that already created `outbox_messages` with
+  the SDK's migration must not also list the framework's outbox migration.
+- **Expecting a joined run to see your uncommitted writes.** In a run inside another transaction,
+  `find` reads on its own connection and does not see what the caller wrote earlier in that
+  transaction.
 - **Use cases and migrations use the default database instance.** You may configure several named
   instances, each with its own pool, and query another one yourself; only the runner, the outbox and
   the migrations are tied to the default ([Database and Redis](/framework/core/database-and-redis/)).
-- **Idempotence of retries.** A retried use case re-runs `validate`, `authorize` and `execute` from
-  scratch; do not do side effects (HTTP calls, emails) inside them.
-- **Tests** run use cases against a real PostgreSQL; see [Testing](/framework/testing/testing/).
+
+## Testing
+
+Tests run use cases against a real PostgreSQL, because the guarantees on this page (the version check,
+the rollback, the outbox rows) live in the database; see [Testing](/framework/testing/testing/). In Go,
+`usecasetest.Repository` checks a repository against the contract (stale writes affect no row, `find`
+filters by client) and `usecasetest.Begin` plays the caller of a joined run. A test that runs two use
+cases on the same aggregate at the same time is the one that finds a missing version guard or a missing
+`retry` opt-in.

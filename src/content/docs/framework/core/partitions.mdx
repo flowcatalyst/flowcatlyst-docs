@@ -2,8 +2,6 @@
 title: "Partitioned tables"
 description: "Range-partitioned tables whose partitions are created ahead of time and dropped whole or archived to an object store first: the key, the interval, retention, the health check, backfills, the status read and the operators-only admin section. Go and Java."
 sources:
-  - "fw:docs/guide/partitions.md"
-  - "fw:docs/guide/go/partitions.md"
   - "fw:docs/contracts/partitions.md"
   - "fw:go/partitions"
   - "fw:go/partitions/partitionsadmin"
@@ -23,6 +21,18 @@ names, bounds, DDL, tables, health check and metric names are identical. Postgre
 PostgreSQL only and MySQL is not supported.
 :::
 
+Some tables only ever grow: sensor readings, delivery events, an audit trail, the record of which
+messages a service has already processed. Rows arrive all day and are wanted for a while (weeks, months,
+years), then not at all. Removing the old rows with `DELETE` looks easy, but at volume it is expensive:
+PostgreSQL writes every deleted row to its write-ahead log and must vacuum the space afterwards, so a
+clean-up costs about as much as the data it removes, and it competes with the day's traffic.
+
+A **range-partitioned** table is split into child tables (**partitions**), one per day, week, month or
+year. Removing a month of data is then dropping one partition, which takes about the same time whatever
+its size. The work is in the bookkeeping: the next partition must exist before the first row for it
+arrives, old ones must go on schedule, and someone must notice when either stops happening. This page
+covers the module that does that bookkeeping for you.
+
 The module (Go package `partitions`, Java `framework-partitions` with the package `io.flowcatalyst.framework.partitions`)
 implements the [partitions specification](/framework/specs/partitions/): range-partitioned tables
 whose partitions are created ahead of time and dropped whole (or archived to an object store first), with a critical
@@ -32,7 +42,13 @@ health check that goes down when the next partition is missing.
 
 Partition a table that is **large, append-mostly and time-ordered**, and that is queried **by id or by a
 recent time window**: readings, telemetry, logs, history, audit. The reason is retention: `DELETE` at volume
-costs as much WAL and vacuum as the data deleted, and dropping a partition is O(1).
+costs as much WAL (the write-ahead log) and vacuum as the data deleted, and dropping a partition is O(1): it
+costs the same whatever the partition holds.
+
+For applications built on the framework this is a rule, not a suggestion: every append-only or otherwise
+unbounded table (operational records, audit entries, decisions, idempotency or deduplication records) is
+range-partitioned on its time and declared with this module. Do not rely on a scheduled `DELETE` sweep
+for a high-volume table.
 
 Do not partition:
 
@@ -40,6 +56,52 @@ Do not partition:
 - tables mostly queried **without** the key (every query then scans every partition);
 - with an interval so small that there would be thousands of partitions (a table with daily partitions kept a
   year is 365; hourly is not supported for this reason).
+
+Some needs look like partitioning but are not served by this module:
+
+| You want to | Use instead | Why |
+|---|---|---|
+| Keep data for a different time per client | Not provided | Retention is one value per table, declared in code, and a partition holds every client's rows |
+| Split a table by client, region or status | Not provided | Only `RANGE` on a time or a time-ordered id is supported; `HASH` and `LIST` partitioning and sub-partitions are not |
+| Partition an existing, already large table | Not built yet | See [Converting an existing table](#converting-an-existing-table) |
+| Restore archived rows into a table | Not provided | An archive is written and verified, but the framework does not read it back |
+
+## How the module keeps partitions
+
+The module runs one background **pass** for all declared tables, every hour by default. For each table a
+pass does two things in order:
+
+1. **Ensure.** It creates any missing partition for the current interval and the next `Ahead` intervals,
+   so a partition always exists well before the first row that needs it. Creating a partition takes a
+   strong lock on the parent table; doing it ahead of time keeps that off the path of your inserts.
+2. **Retention.** It removes the partitions whose whole range is older than the retention: dropped, or
+   first written to an object store and then dropped.
+
+```mermaid
+flowchart LR
+  T[Pass starts] --> E[Ensure: create missing current and future partitions]
+  E --> R{Retention}
+  R -- DropAfter --> D[Detach and drop due partitions]
+  R -- ArchiveThenDropAfter --> A[Detach, archive, verify, drop]
+  R -- KeepForever --> K[Nothing removed]
+```
+
+The diagram shows one table in one pass. What makes it safe to run unattended:
+
+- **The first ensure runs before the service serves.** Building the module validates every table and
+  runs the ensure step synchronously, so the first insert never finds no partition.
+- **Replicas do not trip over each other.** Creation for one table is serialised by a PostgreSQL advisory
+  lock, and each create or drop runs with a lock timeout of 10 seconds, so a pass that cannot get its
+  table lock fails and is retried at the next pass instead of making every insert queue behind it. With
+  the lock option (Go `WithLocks`, Java `.locks()`) only one replica runs each pass; without it every
+  replica runs the pass, which is safe but wasteful.
+- **The current and future partitions are never removed**, whatever the clock or a mistaken retention
+  says: the pass refuses to remove a partition whose range ended less than one interval ago.
+- **Failures are loud and contained.** A table's failure does not stop the other tables. It is logged at
+  ERROR and counted in `fw_partition_failures_total`, and the health check goes down when the next
+  partition is missing, which is the moment inserts would start failing.
+- **Only the module's own partitions are touched.** Anything else attached to the table, under a name the
+  module did not make, is left alone and logged once at WARN.
 
 ## Choosing the key
 
@@ -106,7 +168,10 @@ part of your module's migration set: `DatabaseModule` applies every module's set
 
 ## Declaring and building
 
-Tables are code, not configuration: there is no `partitions` section.
+Tables are code, not configuration: there is no `partitions` section. Which tables are partitioned and how
+long their data is kept are facts of the application, the same in every deployment, so they are declared
+next to the code that writes the tables. Declare the module once, then build it with one `Table` value per
+partitioned table, after the migrations have run:
 
 <LangTabs>
 <TabItem label="Go">
@@ -185,24 +250,30 @@ App.builder()
 
 The module contributes the migration set (module id `partitions`) that creates `fw_partition_archives` and
 `fw_partition_passes` on the **default** database instance. A table in another instance says so with
-`.database("analytics")`; migrations run on the default instance only, so for that instance create
-`fw_partition_archives` yourself if it archives, and `fw_partition_passes` (the last pass of its tables is not
-recorded without it; start-up warns once per instance). Make `fw_partition_passes` as in the module's
-`V0002__create_partition_passes_table.sql` and `V0003__add_partition_pass_trigger.sql`: a table made in the shape of
-V0002 alone still records and reads, but without what ran the last pass and who, and start-up warns once that the
-columns `pass_trigger` and `actor` are missing.
+`.database("analytics")`; migrations run on the default instance only, so create `fw_partition_archives`
+(if archiving) and `fw_partition_passes` yourself on that instance (otherwise start-up warns once per
+instance and last-pass history is not recorded).
 
-At start-up the module checks every declaration (all problems at once, each naming `table <name>`, in a
-`StartupException`), validates every table against its database, runs one ensure pass before the application's `started`
-hooks, adds a critical health check `partitions:<table>` per table (named as declared), and registers the background loop
-`partitions` (every hour by default; `.every(Duration)` changes it; the first pass is one minute after start). `.locks()`
-gates the loop with the service lock `fw-partitions` on the default lock store, so one replica runs each pass;
-`.archiveSegmentBytes(n)` sets the size an archive object is cut at. Metrics: `fw_partitions_ahead{table}`,
-`fw_partition_failures_total{table,step}` (`ensure`, `retention`, `archive`, `record`), `fw_partitions_dropped_total`,
-`fw_partitions_archived_total` and `fw_partition_rows_archived_total`.
+At start-up the module checks every declaration (reporting all problems together in a `StartupException`),
+validates every table against its database, runs one ensure pass before `started`, adds a critical
+health check `partitions:<table>` per table, and registers the `partitions` background loop (`.every(Duration)`
+changes the default hourly interval, `.locks()` enables the lock gate, and `.archiveSegmentBytes(n)` sets
+the archive segment size).
 
 </TabItem>
 </LangTabs>
+
+### Runtime behaviour, locks, and metrics (Go and Java)
+
+In both languages, the `partitions` background loop runs hourly by default (first pass one minute
+after start) and can be lock-gated with the service lock `fw-partitions` on the default lock store
+so only one replica runs each pass. Both expose these Prometheus metrics:
+
+- `fw_partitions_ahead{table}`
+- `fw_partition_failures_total{table,step}` (`ensure`, `retention`, `archive`, `record`)
+- `fw_partitions_dropped_total`
+- `fw_partitions_archived_total`
+- `fw_partition_rows_archived_total`
 
 ## Choosing the retention
 
@@ -217,6 +288,18 @@ gates the loop with the service lock `fw-partitions` on the default lock store, 
 `d` is at least one interval. A partition is removed only when its **whole** range is past the cutoff, so
 with monthly partitions and `DropAfter(90 days)` the oldest data on disk is between 90 days and 90 days plus a
 month old. The current and future partitions are never removed whatever the clock says.
+
+There is no default on purpose: nothing is deleted unless someone wrote down that it may be. To choose:
+
+- **`DropAfter`** is the usual choice, for data nobody needs once it is old: telemetry, technical logs,
+  deduplication records. Set `d` to how long the data is actually used, not to "as long as possible".
+- **`ArchiveThenDropAfter`** is for data that must be kept somewhere but not in the live database: an
+  audit trail with a legal retention, history someone may ask for once a year. It needs an
+  [object store](/framework/core/object-stores/) and costs a read of the whole partition at archive time.
+  The framework writes and verifies the archive but never reads it back into a table, so plan how you
+  would use the archived files if you ever need them.
+- **`KeepForever`** is for low-volume data that really is kept for good. It still gives you partitions
+  that are created ahead and the health check; it only records that removal was decided against.
 
 An archive is NDJSON (`row_to_json`, one object per line) in objects of about 16 MiB compressed (an object
 store takes whole values; `partitions.ArchiveSegmentBytes(n)` changes it, keep it below the store's
@@ -268,7 +351,9 @@ create tables. `fw_partitions_ahead{table}` is how many partitions beyond the cu
 
 ## Imports and backfills
 
-Rows older than the window the loop keeps need their partitions first:
+The loop only creates partitions from the current interval forward. Rows older than that window (an import
+of last year's history, a backfill after an outage) need their partitions created first, or their inserts
+fail with no partition to go to:
 
 <LangTabs>
 <TabItem label="Go">
@@ -334,16 +419,31 @@ gates on the same permission), and a navigation entry. In Go it is the package `
 the module `framework-partitions-admin` (`PartitionsAdminModule`, package `io.flowcatalyst.framework.partitions.admin`), a
 module of its own because `framework-admin` must not depend on `framework-partitions`; list it after `AdminModule` and
 `PartitionsModule`. A partition holds every client's rows, so the section is **operators-only**: besides the permission the
-caller must be a platform operator (tier `ANCHOR`); a PARTNER, a CLIENT and a caller with no tier get `403 FORBIDDEN` and
+caller must be a platform operator (tier exactly `ANCHOR`); a `PARTNER`, a `CLIENT`, a caller with no tier and a lower-case
+`anchor` get `403 FORBIDDEN` "this is for platform operators only" whatever permissions they hold (the wildcard included), and
 the navigation does not show the section
 ([the application admin](/framework/web/admin/#operators-only-sections), operators-only sections). It works in an ordinary
 admin area and in an operators-only one (Java `AdminModule.Option.OPERATORS_ONLY`).
 
+The section's navigation entry has the id `partitions` and the path `/admin/partitions`. Its five operations:
+
+| Operation | Id | Permission | Answers |
+|---|---|---|---|
+| `GET /api/admin/partitions` | `listAdminPartitions` | view | `tables`, each without its partitions: `partitionCount`, `bytes`, `rows`, `partitionsWithoutEstimate`, `oldestFrom`, `nextRemovalDue` |
+| `GET /api/admin/partitions/{table}` | `getAdminPartitionTable` | view | the table with every partition, `detached` and `strays`; `404 PARTITION_TABLE_NOT_FOUND` |
+| `GET /api/admin/partitions/{table}/archives` | `listAdminPartitionArchives` | view | a page (`items`, `nextCursor`; `limit` 50, 1 to 200; `after`), newest first; `404 PARTITION_TABLE_NOT_FOUND` |
+| `POST /api/admin/partitions/passes` | `runAdminPartitionPass` | manage | body `{"table": "..."}` or `{}`; `{"results": [...]}`; `404 PARTITION_TABLE_NOT_FOUND`, `409 PARTITION_PASS_RUNNING` |
+| `POST /api/admin/partitions/{table}/ensure` | `ensureAdminPartitions` | manage | body `{"from", "to"}`; `{"created", "alreadyDue"}`; `404 PARTITION_TABLE_NOT_FOUND`, `400 PARTITION_RANGE_INVALID`, `400 PARTITION_RANGE_TOO_LARGE`, `409 PARTITION_DETACHED_LEFTOVER` |
+
+A missing or malformed body field is `400 VALIDATION`. A manual pass from the section is recorded against the caller's
+context: trigger `MANUAL`, the caller's id as `actor`, and the log line. In Java the wire types are
+`PartitionsAdminApi.AdminPartition...`, named as in Go's OpenAPI document.
+
 On the wire the table's `key` is an object (`kind` `ID` or `COLUMN`, `column`, `prefix` for an ID key, `type`
 `TIMESTAMPTZ` or `DATE` for a COLUMN key), `lastPass` has `trigger` and `actor` (omitted when not recorded), and
-`rows` is omitted when no partition has an estimate yet; `partitionsWithoutEstimate` is always there. The archives list is a
-page (`items`, `nextCursor`; `limit` 50, 1 to 200; `after`), newest first; at the largest page size (200) it still returns
-`nextCursor` when more follow.
+`retention.after` is an ISO-8601 duration (`PT2160H` for 90 days), and `rows` is omitted when no partition has an estimate
+yet; `partitionsWithoutEstimate` is always there. The partitions module serves at most 200 archives a call, so at
+`limit=200` the section asks once more to say whether another page follows (`nextCursor`).
 
 <LangTabs>
 <TabItem label="Go">
@@ -378,7 +478,9 @@ Declare the **operators' role**, which holds these permissions, as a role that i
 `fc.AdminDefinitions(adm)` and `flowcatalyst.WithPermissionMapping(mapper)` start-up refuses a client-managed role
 that holds the permissions, directly or through `orders:admin:*:*` in the mapping, naming the role and the
 permission. The suggested role `admin` that `AdminDefinitions` adds (not client-managed) holds them. In Java the same refusal applies
-with `FlowCatalystModule.withPermissionMapping(mapper)`, and the suggested `admin` role holds the permissions.
+with `FlowCatalystModule.withPermissionMapping(mapper)` (through `orders:admin:*:*` or `orders:admin:partitions:*` as well), and
+the suggested `admin` role holds the permissions. `PartitionsAdminModule.section(app)` returns the declared section without
+handlers, for a test of those rules.
 
 ## Unique keys
 
@@ -398,6 +500,32 @@ The use case inserts into `telemetry_refs` first; a duplicate fails there, in th
 holds one narrow row per business key, so it can stay (or be pruned by its own, cheap job).
 `ByID` tables avoid the problem for `id` itself.
 
+## Common mistakes
+
+- **Declaring the id column without `COLLATE "C"` on the column itself.** Start-up refuses the table and
+  prints the column DDL to use. With the collation only on the partition key, PostgreSQL would route rows
+  correctly but scan every partition for `WHERE id = $1`.
+- **Creating partitions, or a `DEFAULT` partition, in your migration.** The module creates every
+  partition itself, the first included, and start-up refuses a table with a default partition.
+- **Filtering a `ByID` table with a function of the id** (`substr(id, ...)`) or by time alone. Pruning is
+  lost and every partition is scanned; use `IDRange` for a time window.
+- **Inserting an id with another prefix into a `ByID` table.** Its range has no partition, so the insert
+  fails. Every id in the table must carry the declared prefix.
+- **Backfilling data older than the retention.** The next pass removes it again. Check `AlreadyDue` in the
+  result of `Ensure` before an import, or declare a longer retention first.
+- **Not watching the archive counter.** A partition whose archive keeps failing is left detached and is
+  never dropped, so the database keeps growing quietly. Alert on
+  `fw_partition_failures_total{step="archive"}`.
+- **Setting the archive segment size above the store's limit.** Each archive object must fit within the
+  object store's `MaxBytes`; keep `ArchiveSegmentBytes` below it.
+- **A unique business key on a `ByColumn` table.** PostgreSQL requires the partition column in every unique
+  constraint; use the side table described in [Unique keys](#unique-keys).
+- **Granting the partitions permissions to a client-managed role.** A partition holds every client's rows,
+  so only operators may manage them. With the FlowCatalyst module's permission mapping, start-up refuses
+  such a role (see [The admin section](#the-admin-section-operators-only)).
+- **A table on a non-default instance without the framework's tables.** Migrations do not run there, so
+  create `fw_partition_archives` (if it archives) and `fw_partition_passes` yourself.
+
 ## Converting an existing table
 
 Planned, not built (in Go or in Java). The approach: a new partitioned parent, the old table attached as one partition with a
@@ -411,3 +539,11 @@ advances a `fwtest.Clock` and calls `ps.Pass(ctx)` (one ensure-then-retention pa
 partitions created and dropped. In Java, `PostgresFixture` (the `framework-database` test-jar) gives a real PostgreSQL; the
 module reads the application's `InstantSource` (`AppBuilder.instantSource`), so a test moves a clock and calls
 `partitions.pass()`.
+
+The modules' own tests show the patterns. In Go, `go/partitions` and `go/partitions/partitionsadmin` (the operations, every
+tier and the shared vector). In Java, `PartitionsLifecycleTest`, `PartitionsStatusTest` and `PassRecordTest`;
+`BoundsConformanceTest` runs the shared vector `conformance/partitions/bounds.json`, and `DdlPinTest` and `DdlGoParityTest`
+pin every statement against Go's. For the admin section (a real PostgreSQL), `PartitionsAdminOperationsTest` (the five
+operations, paging, a pass and its 409, ensure and each refusal), `PartitionsAdminOperatorsTest` (every tier, the
+navigation, the OpenAPI marker, an operators-only area, and the gate and refusals of `conformance/admin/partitions.json`) and
+`PartitionsAdminProjectionTest` (the vector's projection and durations, without a database).

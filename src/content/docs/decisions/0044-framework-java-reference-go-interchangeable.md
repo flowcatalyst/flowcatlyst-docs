@@ -5,7 +5,7 @@ sources:
   - "fw:docs/go/design.md"
   - "fw:conformance/README.md"
   - "fw:docs/handover.md"
-  - "fw:docs/guide/STATUS.md"
+  - "fw:docs/STATUS.md"
 ---
 
 ## Status

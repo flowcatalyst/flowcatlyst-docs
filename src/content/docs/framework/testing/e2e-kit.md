@@ -2,33 +2,76 @@
 title: "Browser end-to-end kit"
 description: "Testing a single-page application in a real browser against its real backend: Playwright, a test sign-in provider, the strict content security policy monitor, control endpoints and axe."
 sources:
-  - "fw:docs/guide/e2e-kit.md"
-  - "fw:docs/guide/testing.md"
-  - "fw:docs/guide/go/sessions-and-login.md"
   - "fw:framework-auth/src/test/java/io/flowcatalyst/framework/auth/E2eLauncher.java"
   - "fw:ui/packages/ui/src/e2e"
   - "fw:go/examples/orders-demo/e2e"
+  - "fw:ui/apps/orders/playwright.config.ts"
+  - "fw:ui/apps/tickets/playwright.config.ts"
+  - "fw:ui/apps/gallery/playwright.config.ts"
 ---
 
-An application with a `web/` single-page application tests it in a real browser against its real
-backend: Playwright drives Chromium, the backend is the application itself on a real PostgreSQL and a
-test sign-in provider, and the strict Content Security Policy is on. The kit is the part of that which
-does not depend on the application. It has two halves:
+Some failures only happen when a real browser talks to the real backend. The sign-in round trip
+leaves the application for the sign-in provider and comes back through several redirects. A strict Content Security Policy (the header that tells
+the browser which scripts, styles and connections a page may use) blocks an inline script or a request
+to another origin, and the page breaks silently: no test of the backend or of a component alone shows
+it. An accessibility problem shows only in the rendered page. A browser test of a few real user
+journeys catches these.
+
+An application with a `web/` single-page application therefore tests it in a real browser against its
+real backend: Playwright drives Chromium, the backend is the application itself on a real PostgreSQL
+and a test sign-in provider, and the strict Content Security Policy is on. Writing that harness is the
+same work in every application, so the framework provides the part that does not depend on the
+application: the **kit**. It has two halves:
 
 | Half | Where | What it gives |
 |---|---|---|
 | Java | `E2eLauncher` in the `framework-auth` test-jar | the test OIDC provider with your client registered, the standard control endpoints, the `READY` handshake, orderly shutdown |
 | TypeScript | `@flowcatalyst/ui/e2e` (`ui/packages/ui/src/e2e`) | `defineE2eConfig`, the CSP monitor (`test`), the control client, `openPage`, `fetchJson`, `axeViolations` |
 
-The orders demo (`ui/apps/orders`, with `OrdersE2e` on the Java side) and the tickets service are the
-two users and the proof; the component gallery uses the CSP monitor and the axe helper without a
+:::caution[Unpublished, SPA-focused kit]
+The browser end-to-end kit is **not published** to npm or Maven Central — it lives in the framework
+repository and is consumed from a checkout via `link:` dependencies. The walkthrough below focuses on
+Java + Nuxt UI SPAs; see [On the Go framework](#on-the-go-framework) for Go backends.
+:::
+
+The orders demo (`ui/apps/orders`, with `OrdersE2e` on the Java side) and the tickets service
+(`ui/apps/tickets`, with `TicketsE2e`) are the two reference suites; the component gallery uses the CSP monitor and the axe helper without a
 backend. Nothing here touches a developer's database or port 8080: the ports are the ones you choose,
 the database is a container (or an embedded server in Go) and the platform is a fake.
 
-The kit is not published. It lives in the framework repository and is consumed from a checkout with a
-`link:` dependency like the rest of `@flowcatalyst/ui`.
+## When to write a browser test, and when not to
+
+Write a browser test for what only a browser shows: that a journey a person takes (sign in, open the
+list, change a record, sign out) works end to end, that no page breaks the Content Security Policy, and
+that pages pass axe. Keep the suite to a few such journeys. Business rules, permissions per operation,
+conflicts and client isolation belong in the much faster use-case and HTTP tests on
+[Testing](/framework/testing/testing/); a browser test that repeats them is slow and fails for reasons
+that have nothing to do with the rule.
+
+The pieces fit together like this: Playwright starts the backend through the launcher and waits for it,
+then each test resets the data and chooses who signs in through the **control endpoints** (a small HTTP
+server on a second port that only tests use), drives the page, and asserts that the CSP monitor saw
+nothing.
+
+```mermaid
+flowchart LR
+  PW[Playwright test] -->|reset, sign-in-as| CTL[Control port]
+  PW -->|drives Chromium| APP[Application port]
+  CTL --> L[Launcher]
+  L --> APP
+  L --> OIDC[Test sign-in provider]
+  L --> PG[(PostgreSQL)]
+  APP -->|sign-in redirect| OIDC
+```
+
+The diagram shows the two ports: the test drives the browser against the application's port, and uses
+the control port to reset data and choose who signs in; the launcher owns the application, the test
+sign-in provider and the database.
 
 ## Adding it to an application: five steps
+
+The steps are a package script to run the suite, a Playwright configuration, a launcher that starts
+your backend for the tests, a fixtures file with your roles and helpers, and the specs themselves.
 
 **1. The package script** (in the application's `package.json`; the kit needs `@playwright/test` and
 `@axe-core/playwright` as dev dependencies, the peer dependencies of `@flowcatalyst/ui`):
@@ -50,7 +93,8 @@ Playwright subcommand works the same way (`... cli.ts playwright test --headed -
 and `runPlaywright(args)` from `@flowcatalyst/ui/e2e`.
 
 **2. The configuration** (`playwright.config.ts`). The two ports are yours and must be free of 8080,
-15432 and the other applications' (the orders demo uses 4392 and 4393). The Go orders suite
+15432 and the other applications'. Already taken: 4391 (the gallery), 4392 and 4393 (orders), 4394 and
+4395 (tickets), 4396 and 4397 (another application on the kit), and Vite's dev servers on 5173 to 5176. The Go orders suite
 (`make e2e-orders`) uses the same 4392 and 4393 as the Java one, so the two cannot run at the same time;
 run one, then the other:
 
@@ -195,3 +239,19 @@ suites, which run on the kit.
 Not covered: browsers other than Chromium, a real platform, more than one worker, and publishing: the
 Java side is used by an application that builds in the framework repository (an application elsewhere
 needs the framework installed and its own copy of the launcher's test-jar dependencies).
+
+## Common mistakes
+
+- **Running your own `playwright` binary.** With the kit linked from a checkout, two copies of
+  `@playwright/test` end up in one process and Playwright fails with `did not expect test.beforeEach()
+  to be called here`. Run it through the kit's `cli.ts`, as in step 1.
+- **Every sign-in fails with `LOGIN_FAILED`.** A real `auth.client-secret` in
+  `config/secrets.local.yaml` made the test client confidential. Build the environment with
+  `environment()`, or set `AUTH_CLIENT_SECRET` to the empty string yourself.
+- **Running the Java and Go orders suites at the same time.** They use the same two ports (4392 and
+  4393). Run one, then the other. For your own application, pick a port pair no other suite uses, and
+  never 8080 or 15432.
+- **Tests that depend on each other's data.** The suite has one worker and one database; start each
+  test from a known state with your reset control endpoint (`freshData()` in the orders fixtures).
+- **Repeating business-rule tests in the browser.** They belong in use-case tests; see [When to write a
+  browser test](#when-to-write-a-browser-test-and-when-not-to).

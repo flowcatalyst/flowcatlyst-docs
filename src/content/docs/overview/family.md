@@ -19,9 +19,7 @@ sources:
   - "go:clients/field-ios/README.md"
   - "go:ingestor/README.md"
   - "go:docs/published/60-functions.md"
-  - "fw:docs/guide/index.md"
-  - "fw:docs/guide/go/index.md"
-  - "fw:docs/guide/STATUS.md"
+  - "fw:docs/STATUS.md"
   - "fw:ui/README.md"
 ---
 

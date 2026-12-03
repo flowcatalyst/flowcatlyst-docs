@@ -2,8 +2,6 @@
 title: "Checked SQL"
 description: "Queries written as SQL and checked against the real migrated schema at build time: the Maven plugin for Java, sqlc and go-jet for Go, typed parameters and results, nullability, and dynamic queries."
 sources:
-  - "fw:docs/guide/checked-sql.md"
-  - "fw:docs/guide/go/checked-sql.md"
   - "fw:docs/contracts/checked-sql.md"
   - "fw:framework-sql"
   - "fw:framework-sql-maven-plugin"
@@ -15,10 +13,15 @@ sources:
 import { TabItem } from '@astrojs/starlight/components';
 import LangTabs from '../../../../components/LangTabs.astro';
 
-You write queries as SQL. A generator checks each one **against the real, migrated schema** and writes
-typed code: a function per query and a row type per result. The generated code is committed, so
-ordinary builds need no database; a check step fails the build when the committed code is stale. It is
-the approach of sqlc and of sqlx's offline mode.
+SQL written as a string in application code is checked by nobody until it runs. A column renamed in a
+migration, a typo in a table name or a parameter of the wrong type compiles without complaint and fails
+in production, on the one screen that uses the query. The usual cure, an ORM, makes a different
+trade-off: it hides the SQL that actually runs and tends to load more than a screen needs.
+
+**Checked SQL** keeps the SQL and moves the check to the build. You write queries as SQL. A generator
+checks each one **against the real, migrated schema** and writes typed code: a function per query and a
+row type per result. The generated code is committed, so ordinary builds need no database; a check step
+fails the build when the committed code is stale. It is the approach of sqlc and of sqlx's offline mode.
 
 You get: a misspelled column or a wrong type is a build error, parameters and results are typed, and
 the SQL you read is the SQL that runs.
@@ -27,6 +30,45 @@ The Java and Go toolchains differ (a Maven plugin and its own generator for Java
 driven by a small framework tool, for Go) but keep the same promise. The normative rules are in the
 [checked SQL specification](/framework/specs/checked-sql/). Queries that cannot be static (optional
 filters, variable `IN` lists) are written by hand, see [Dynamic queries](#dynamic-queries).
+
+## When to use checked SQL, and when not
+
+Use checked SQL for every query whose shape is fixed: the same tables, columns and conditions each
+time, with only the values changing. That covers most reads for screens and reports, the inserts and
+updates inside a repository, and the optimistic-locking update of an aggregate (the demo's `updateOrder`
+below is one). The framework deliberately has no ORM and no query builder of its own; static queries are
+checked SQL.
+
+| You want to | Use instead | Why |
+|---|---|---|
+| Filter a list by whichever of several optional fields the user filled in | [Dynamic queries](#dynamic-queries): go-jet or `database.Filter` in Go, the `Jdbc` helper in Java | The text of the query changes with the input, so there is no single statement to check |
+| Create or change tables | A [migration](/framework/core/database-and-redis/#migrations) | Migrations are plain SQL files the framework applies at start-up; checked SQL reads the schema they produce |
+| Decide whether a change is allowed and save it | The [write path](/framework/core/write-path/) | A use case loads, decides and saves inside a transaction the framework owns. Its repository may use checked SQL for the statements |
+| Run several statements in one call, or `COPY` | Hand-written code on the connection | Out of scope: a query is exactly one statement |
+
+## How it fits together
+
+The generator needs the same schema your application will have, so it builds one from your migration
+sets, applied in the order the application applies them, with the framework's own migration runner. In
+Java it applies them to an empty scratch PostgreSQL and asks the database to describe each query without
+running it. In Go, sqlc reads the migration files as the schema, and `check` also prepares every query
+against a scratch PostgreSQL migrated the same way. Then it writes the code:
+
+```mermaid
+flowchart LR
+  M[Migration files] --> DB[(Scratch PostgreSQL)]
+  Q[Query files] --> G[Generator]
+  DB --> G
+  G --> C[Generated code, committed]
+  C --> K{check in CI}
+  K -- matches --> OK[Build passes]
+  K -- stale --> F[Build fails, naming the files]
+```
+
+The diagram shows both steps. You run `generate` when you change a query or a migration and commit
+the result. CI runs `check`, which does the same work without writing and fails if the committed code no
+longer matches. Because the result is committed, a build that only compiles the committed code never
+needs a database.
 
 ## The workflow
 
@@ -53,13 +95,34 @@ filters, variable `IN` lists) are written by hand, see [Dynamic queries](#dynami
 
 ## Setting up
 
+You set this up once per application. The generator has to know two things: where your queries are,
+and which migration sets make up your schema, in the order the application applies them.
+
 <LangTabs>
 <TabItem label="Go">
 
-`sqlc.yaml` follows the platform's style (pgx/v5, pointers for nullable types, db tags) and names typed
-ids per column; a type alias of a generic id works as the override type:
+`sqlc.yaml` follows the platform's style (`pgx/v5`, pointers for nullable types, db tags) and names
+typed ids per column; a type alias of a generic id works as the override type:
 
 ```yaml
+version: "2"
+sql:
+  - engine: postgresql
+    schema: [".fw/schema"]
+    queries: sql
+    database:
+      uri: ${FW_SQL_DATABASE_URL}
+    analyzer:
+      database: false
+    rules: [sqlc/db-prepare]
+    gen:
+      go:
+        package: dbq
+        out: internal/dbq
+        sql_package: pgx/v5
+        emit_pointers_for_null_types: true
+        emit_db_tags: true
+        overrides:
           - column: orders.id
             go_type: { import: "github.com/flowcatalyst/framework/go/examples/orders-demo/domain", type: OrderID }
 ```
@@ -80,8 +143,11 @@ os.Exit(sqlfw.Main(context.Background(), os.Args[1:], sqlfw.Config{
 The application's own sets are named with `sqlfw.MigrationDir(module, dir)`: read from the directory by
 path, relative to `Config.Dir` (a missing directory fails naming the set and the path). The command
 then imports no application package, so it compiles before the queries generated from a set exist: the
-first `generate` of a new package needs no stub. The directory holds the files the package embeds; the
-module id must be the one the package declares. The framework's own sets are imported as before.
+first `generate` of a new package needs no stub. (The alternative, importing the package for its
+`Migrations()`, fails until the queries exist, because a package that embeds its migration set usually
+also uses the queries generated from it.) The directory holds the files the package embeds; the module
+id must be the one the package declares. Framework-owned sets (such as `usecase.OutboxMigrations()`)
+are imported directly from their packages.
 
 | Command | What it does |
 |---|---|
@@ -142,11 +208,12 @@ dependency classpath; your own `src/main/resources` is searched too.
 | `check` | `verify` | does the same in memory, writes nothing, and fails if any generated file differs from the committed one, is missing, or has no source. Lists the files |
 | `add-source` | `generate-sources` | adds `src/main/java-generated` to the compile source roots. A build that only compiles the committed code needs this |
 
-**`check` needs Docker (or a database) too.** As configured above it is bound to `verify`, so a plain
-`./mvnw verify` starts a container. `-Dfw.sql.skip=true` skips a goal, but it skips *all three*,
-including `add-source`: the committed generated sources are then no longer on the compile path and the
-build will not compile. To make `check` optional, bind it in a profile instead of in the main
-`<executions>` and leave `add-source` bound always.
+:::caution[`-Dfw.sql.skip=true` breaks compilation]
+As configured above, `check` is bound to `verify` and starts a PostgreSQL container. Passing
+`-Dfw.sql.skip=true` skips *all three* goals — including `add-source` — which removes the committed
+generated sources from the compile path and fails compilation. To make `check` optional, bind it in
+a Maven profile instead and leave `add-source` bound unconditionally.
+:::
 
 Parameters (all optional): `fw.sql.sqlDirectory`, `fw.sql.outputDirectory`, `fw.sql.databaseUrl`,
 `fw.sql.databaseUser`, `fw.sql.databasePassword`, `fw.sql.image` (default `postgres:18-alpine`),
@@ -198,10 +265,24 @@ Commit the result.
 <LangTabs>
 <TabItem label="Go">
 
-sqlc's own syntax applies: `-- name: X :one` (or `:many`, `:exec`, ...) and `@name` parameters. See
-`go/examples/orders-demo/sql/orders.sql` and the [sqlc documentation](https://docs.sqlc.dev/) for the
-full set of query annotations. The generated functions take a `database.DB` or `Tx`-compatible handle,
-and typed ids per column come from the `sqlc.yaml` overrides above.
+`sqlc` uses `-- name: Name :one` (or `:many`, `:exec`) and `@name` parameters:
+
+```sql
+-- name: FindHeader :one
+SELECT version, customer, status
+  FROM orders
+ WHERE id = @id AND client_id = @client_id;
+
+-- name: LinesOf :many
+SELECT line_id, sku, quantity, unit_price_cents
+  FROM order_lines
+ WHERE order_id = @order_id
+ ORDER BY position;
+```
+
+The generated functions accept `db.Pool()` or `tx.Conn()`, and typed ids per column come from the
+`sqlc.yaml` overrides above. See the [sqlc documentation](https://docs.sqlc.dev/) for the full set of
+query annotations.
 
 </TabItem>
 <TabItem label="Java">
@@ -346,7 +427,10 @@ Output is deterministic: same input, same bytes. Do not edit it; it carries a
 
 ## Dynamic queries
 
-Optional filters and variable `IN` lists cannot be a static query, so they stay hand-written.
+Optional filters and variable `IN` lists cannot be a static query, so they stay hand-written. Keep them to
+the queries that need them (typically a list screen with filters) and write everything else as checked
+SQL. In every form below, values are bound as parameters; only column names and fixed SQL fragments are
+text, and those must be constants in your source, never something a user sent.
 
 <LangTabs>
 <TabItem label="Go">
@@ -379,20 +463,75 @@ if q.Search != "" {
 }
 ```
 
-Values are always bound in both.
+Values are always bound in both. go-jet's runtime package imports `lib/pq` (pure Go). The MySQL driver
+and `go-sqlite3` appear in the module graph because go-jet supports those databases, but no package the
+framework or the demo compiles imports them.
+
+Which to choose: go-jet gives the compiler's check on column names, at the cost of the go-jet dependency
+and its generated table code (which `check` keeps fresh). `database.Filter` has no dependency and reads
+like the SQL it produces, but a misspelled column is only found by a test that runs the query, so write
+one that covers every filter.
 
 </TabItem>
 <TabItem label="Java">
 
-Use the `Jdbc` helper from the write path module: see [Reading](/framework/core/write-path/#7-reading)
-for its methods and the parameter types it binds. Multi-statement queries, `COPY` and MySQL are out of
-scope.
+For dynamic queries (optional filters, a variable `IN` list) use the `Jdbc` helper in
+`io.flowcatalyst.framework.usecase.jdbc`: `Jdbc.query(dataSource, sql, mapper, params...)`,
+`Jdbc.queryOne(...)`, `Jdbc.update(...)`, a `Row` with typed column getters (`string`, `integer`,
+`longValue`, `instant`, `optionalString`, `optionalInstant`, `uuid`, `bytes`, `decimal`, ...) and
+`Jdbc.nullOf(sqlType)` for a typed SQL `NULL`.
+
+**Parameter types `Jdbc` binds** (anything else throws `IllegalArgumentException` naming the parameter
+position and class):
+
+| You pass | Bound as |
+|---|---|
+| `String` | text |
+| `Integer`, `Long`, `Short`, `Double`, `Boolean` | matching SQL type |
+| `BigDecimal` | numeric |
+| `Instant` | `timestamptz` (UTC `OffsetDateTime`) |
+| `UUID` | `uuid` |
+| `byte[]` | `bytea` |
+| any `Enum` | its `name()` as text |
+| `AggregateId`, `ClientId`, `PrincipalId`, `CorrelationId` | their `value()` as text |
+| `Jdbc.nullOf(Types.X)` | typed SQL `NULL` |
+
+**Rejected:** bare `null` (`NullPointerException`; use `Jdbc.nullOf(...)`), `float`/`Float`,
+`byte`/`Byte`, `char`, and every date/time type except `Instant` (`Timestamp`, `java.sql.Date`,
+`LocalDateTime`, `LocalDate`, `OffsetDateTime`, `ZonedDateTime`). Convert instants with `.toInstant()`
+or pass `LocalDate.toString()` to `?::date`.
 
 </TabItem>
 </LangTabs>
 
+Multi-statement queries, `COPY` and non-PostgreSQL databases are out of scope in both languages.
+
 ## Errors
 
-Errors name the file and the line of the query's `-- name:` line: SQL syntax or an unknown column (the
-database's message), an unsupported type, a parameter used with two types, or a wrong override. All
-queries are described first and then every failure is reported, one line each.
+In Java, errors name the file and the line of the query's `-- name:` header (SQL syntax, unknown
+column, unsupported type, parameter used with two types, or wrong override); all queries are
+described first and every failure is reported together. In Go, `go run ./tools/fwsql check` reports
+stale schema/generated files and every `sqlc vet` failure.
+
+## Common mistakes
+
+- **Editing the generated code.** The next `check` fails because the file no longer matches. Change the
+  query file and regenerate.
+- **Forgetting to commit the output.** Commit the generated sources (and, in Go, the `.fw/schema`
+  directory); CI's `check` fails on anything missing or stale.
+- **Listing migration sets in a different order from the application.** The scratch schema then differs
+  from the real one. List them in the order the application applies them (its module registration order),
+  such as the outbox set before your own sets.
+- **Pointing `FW_SQL_DATABASE_URL` at a database that already has tables.** It must be empty; the generator
+  applies every migration set to it.
+- **Skipping the plugin with `-Dfw.sql.skip=true` in Java.** That also skips `add-source`, so the committed
+  generated sources leave the compile path and the build does not compile. Bind `check` in a profile
+  instead.
+- **Claiming non-null with `!` when the query cannot promise it.** The first null read throws
+  `IllegalStateException` naming the query and column. Use `!` only after `COALESCE`, `count(*)` or a
+  `RETURNING` of a `NOT NULL` column.
+- **Trusting sqlc's nullability around outer joins in Go.** A column with a type override, or a cast
+  expression, can still arrive as NULL and fail to scan. Write it with `coalesce`, as the demo does.
+- **Writing the jsonb `?` operator in a Java query.** A literal `?` is an error; use `jsonb_exists()`.
+- **Building a dynamic query from user input.** Pass values only as parameters; column names and SQL
+  fragments are constants in the source.

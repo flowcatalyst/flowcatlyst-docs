@@ -73,10 +73,10 @@ tagged in that repository.
 
 | Package | Channel | Install | Current |
 |---|---|---|---|
-| Java modules `io.flowcatalyst.framework:framework-*` (and `framework-bom`) | GitHub Packages (Maven). Pushing a tag `vX.Y.Z` runs the `publish` workflow: it sets that version on every module, runs the full build (the tests need Docker) and deploys with sources jars | Import `framework-bom` in `dependencyManagement` at the version, then list the modules without versions; configure the GitHub Packages repository with a token. Contract: [build and publishing](https://github.com/flowcatalyst/flowcatalyst-framework/blob/main/docs/contracts/build.md) | 0.2.0 |
-| Go core module `github.com/flowcatalyst/framework/go` | Go module proxy, tag `go/vX.Y.Z` (`make -C go release-go BUMP=...`) | `go get github.com/flowcatalyst/framework/go@v0.4.2` | 0.4.2 |
-| Go UI module `github.com/flowcatalyst/framework/go/ui` | Tag `go/ui/vX.Y.Z` (`make -C go release-go-ui BUMP=...`) | `go get github.com/flowcatalyst/framework/go/ui@v0.5.0` | 0.5.0 |
-| Go platform integration `github.com/flowcatalyst/framework/go/flowcatalyst` | Tag `go/flowcatalyst/vX.Y.Z`, released on its own | `go get github.com/flowcatalyst/framework/go/flowcatalyst@v0.3.3` | 0.3.3 |
+| Java modules `io.flowcatalyst.framework:framework-*` (and `framework-bom`) | GitHub Packages (Maven). Pushing a tag `vX.Y.Z` runs the `publish` workflow: it sets that version on every module, runs the full build (the tests need Docker) and deploys with sources jars | Import `framework-bom` in `dependencyManagement` at the version, then list the modules without versions; configure the GitHub Packages repository with a token. Contract: [build and publishing](https://github.com/flowcatalyst/flowcatalyst-framework/blob/main/docs/contracts/build.md) | 0.2.2 |
+| Go core module `github.com/flowcatalyst/framework/go` | Go module proxy, tag `go/vX.Y.Z` (`make -C go release-go BUMP=...`) | `go get github.com/flowcatalyst/framework/go@v0.4.4` | 0.4.4 |
+| Go UI module `github.com/flowcatalyst/framework/go/ui` | Tag `go/ui/vX.Y.Z` (`make -C go release-go-ui BUMP=...`) | `go get github.com/flowcatalyst/framework/go/ui@v0.6.0` | 0.6.0 |
+| Go platform integration `github.com/flowcatalyst/framework/go/flowcatalyst` | Tag `go/flowcatalyst/vX.Y.Z`, released on its own | `go get github.com/flowcatalyst/framework/go/flowcatalyst@v0.3.5` | 0.3.5 |
 | `go/ui/fwui`, `go/tools` | Nested Go modules, released on their own and not part of the core tag | Not tagged yet | unreleased |
 | `@flowcatalyst/ui`, `@flowcatalyst/api-runtime` | Private workspace packages of the framework (`private: true`) | Not installable | unreleased |
 | Rust crates | In `rust/` of the framework repository | Not released | unreleased |

@@ -2,7 +2,6 @@
 title: "Framework configuration keys"
 description: "Every configuration key the application framework declares, per module, with type, default and meaning, plus the named instance sections for databases, Redis and HTTP clients, how keys map to environment variables, and the differences between the Java and Go frameworks."
 sources:
-  - "fw:docs/guide/config.md"
   - "fw:docs/contracts/config-and-code.md"
   - "fw:framework-core/src/main/java/io/flowcatalyst/framework/core/CoreModule.java"
   - "fw:framework-http-jetty/src/main/java/io/flowcatalyst/framework/http/jetty/JettyHttpModule.java"
@@ -164,6 +163,48 @@ The push module (server-sent events to clients; see [Push wire format](/referenc
 | `push.max-streams-per-principal` | integer | `20` | at least 1 | Most streams of one principal on one instance. |
 | `push.stream.secret` | secret | none | at least 32 chars | **Required** (not with `platform`). Signs stream tokens (HMAC-SHA256); the same on every instance. |
 | `push.ticket.key` | secret | none | | **Required.** Ticket signing keys `<kid>:<base64url of a 32-byte Ed25519 seed>`, comma-separated, the current key first, then the previous one. |
+
+## MCP tools (`mcp.*`) (Go)
+
+The MCP module (typed operations served to agents as tools; see [MCP tools for agents](/framework/web/mcp-tools/)). The tools, the
+instructions text, the version and the rate limit are code.
+
+| Key | Type | Default | Range | Meaning |
+|---|---|---|---|---|
+| `mcp.enabled` | boolean | `false` | | Serve the endpoint. When false its routes do not exist. |
+| `mcp.path` | string | `/mcp` | literal segments | Path of the endpoint. |
+| `mcp.public-url` | string | `auth.public-base-url` followed by `mcp.path`, when the auth module is declared | `https`, or `http` when `APP_ENV` is `local` or `test` | The endpoint's public URL. **Required** when enabled and there is no default. |
+| `mcp.authorization-server` | string | `auth.issuer`, when the auth module is declared | as above | The platform's base URL, where an agent gets its token. **Required** when enabled and there is no default. |
+| `mcp.allowed-origins` | list of string | none | `scheme://host[:port]` | Origins a browser-based MCP client may call from; a request with any other `Origin` is refused. |
+| `mcp.max-result-bytes` | integer | `262144` | 1024 to 4194304 | Largest tool result returned, in bytes. |
+
+## Long-running operations (`longrun.*`) (Go)
+
+The long-running operations module (see [Long-running operations](/framework/core/long-running-operations/)). The kinds with
+their limits, the routes' base path, the permissions and the table's retention are code.
+
+| Key | Type | Default | Range | Meaning |
+|---|---|---|---|---|
+| `longrun.delivery-budget` | duration | `10s` | `0s` to `10m` | How long a delivery goes on taking steps of a run before it hands over to a follow-up dispatch job. Keep it, plus one step, below `flowcatalyst.receivers.dispatch-timeout`. |
+| `longrun.retry-backoff` | duration | `5s` | `0s` to `5m` | The wait before a failed step is tried again; doubled for each failure in a row, at most 5 minutes. |
+| `longrun.progress-interval` | duration | `1s` | `0s` to `1m` | The shortest time between two progress pushes of one run. |
+| `longrun.max-checkpoint-bytes` | integer | `65536` | 1024 to 1048576 | The largest checkpoint, and the largest parameters, of a run, in bytes of JSON. |
+| `longrun.max-result-bytes` | integer | `65536` | 1024 to 1048576 | The largest result stored on a run's record, in bytes of JSON. |
+| `longrun.dispatch-pool-id` | string | none | `[0-9A-Za-z_-]{1,17}` | The platform's id of the dispatch pool the runs' jobs use. |
+
+## Object stores (`object-stores.*`) (Go)
+
+The object stores module (see [Object stores](/framework/core/object-stores/)). Which stores exist, their drivers, buckets and
+limits are code. These settings are for the signed URLs of the memory and folder drivers and for the clean-up of abandoned
+multipart uploads; an application whose stores are all S3 needs none of the first three.
+
+| Key | Type | Default | Range | Meaning |
+|---|---|---|---|---|
+| `object-stores.signed-urls.key` | secret | none | `<kid>:<base64url of 32 to 64 random bytes>`, comma-separated, at most two | The keys that sign and verify the URLs of the memory and folder stores, the current key first, then the previous one. Without it each process signs with a random key of its own. |
+| `object-stores.signed-urls.public-base-url` | string | `auth.public-base-url`, when the auth module is declared | `https`, or `http` when `APP_ENV` is `local` or `test` | Where clients reach the application. Without one, a memory or folder store cannot sign URLs. |
+| `object-stores.signed-urls.path` | string | `/object-stores` | literal segments | Base path of the signed routes. |
+| `object-stores.uploads.max-age` | duration | `24h` | 1h to 168h | An unfinished multipart upload older than this is aborted. |
+| `object-stores.uploads.cleanup-interval` | duration | `1h` | 1m to 24h | How often abandoned multipart uploads are looked for. |
 
 ## Idempotency (`idempotency.*`) (Java)
 

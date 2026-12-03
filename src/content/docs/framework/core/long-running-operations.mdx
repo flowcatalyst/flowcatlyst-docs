@@ -1,0 +1,607 @@
+---
+title: "Long-running operations"
+description: "Run work that takes minutes (an export, an import, a bulk change) outside the request that asked for it: a record with state, progress and a result, started inside a use case, run in bounded steps on a dispatch endpoint of its own, resumable from a checkpoint, with a 202 answer, a read route, cancel, a time limit, progress pushes, limits, common mistakes and testing. Go only so far."
+sources:
+  - "fw:docs/contracts/long-running-operations.md"
+  - "fw:go/longrun"
+  - "fw:go/longrun/harness_test.go"
+  - "fw:go/longrun/longrun_test.go"
+  - "fw:go/longrun/longruntest/longruntest.go"
+  - "fw:go/flowcatalyst/longruns.go"
+  - "fw:go/flowcatalyst/longruns_test.go"
+---
+
+import { TabItem } from '@astrojs/starlight/components';
+import LangTabs from '../../../../components/LangTabs.astro';
+
+Someone asks an order service to export a year of orders. The export takes four minutes. An HTTP
+request cannot wait that long: a proxy cuts it off, the browser gives up, and a replica that restarts
+in the middle loses everything. So the work has to move out of the request, and then four questions
+come up at once. How does the person see how far it is? What happens when the replica doing the work
+is replaced by a deployment? What if the same piece of work is delivered twice? What if it never
+finishes?
+
+Without help, each service answers those with a status table, a loop that polls it, and its own
+half-tested rules. The framework's long-running operations module answers them once. The work is a
+**run**: a record in your database with a state, a progress count and a result or an error. A use
+case starts it, the platform delivers it to your service as dispatch jobs, and your code does it one
+bounded **step** at a time, saving a **checkpoint** after each step so that a restart goes on where
+it stopped.
+
+This page explains when to use a run, how one executes, how to write and start one, who may read and
+cancel it, and what goes wrong.
+
+:::note[Go only]
+The module is built in Go (`go/longrun`, with `flowcatalyst.ServeLongRuns` in the FlowCatalyst
+module) and is not yet in a release. **Java does not have it yet.**
+:::
+
+The capability is called long-running operations, but in code the thing is a **run** (`longrun.Run`),
+because "operation" already means a [typed HTTP operation](/framework/web/typed-operations-and-openapi/)
+and "job" already means a dispatch job or a scheduled job.
+
+## When to use a run, and when not to
+
+Use a run when a person or a client system asks for work that takes longer than a request should
+(more than a few seconds), wants to see its progress and its outcome, and may want to stop it:
+an export, an import of a file, a bulk change over thousands of records, a report.
+
+A run is more machinery than most background work needs. These are the near misses:
+
+| You want to | Use instead | Why |
+|---|---|---|
+| Do one thing later: send a reminder in an hour, time out an approval tomorrow | A durable timer: a dispatch job with `usecase.ScheduledFor` ([the write path](/framework/core/write-path/)) | There is no progress to show and nothing to resume; the handler decides from the record it finds |
+| Do something on a schedule: a nightly clean-up | A scheduled job ([receivers](/framework/flowcatalyst/receivers/)) | Nobody asked for it and nobody watches it. If the nightly work is itself long, the scheduled job starts a run |
+| React to an event after the request: send a notification, update another system | A plain dispatch job or a subscription on its own named endpoint | It is one short piece of work; the platform's own retry is enough |
+| Coordinate several steps that wait for outside events: an order waits for payment, then for stock | A process manager on its own named dispatch endpoint | A run is one function repeated over a checkpoint. It does not wait for events and has no branches |
+| Do several things at once inside one request | An `errgroup` with a limit, written out | That is concurrency inside one piece of work, not work that outlives the request |
+| Work that takes two seconds | Do it in the request | A record, two outbox rows and a delivery are a poor trade for two seconds |
+
+A run needs the FlowCatalyst platform: the platform delivers the dispatch jobs that drive it. With
+`flowcatalyst.enabled` false a run cannot be started.
+
+## How a run executes
+
+The diagram shows one run: the request starts it and gets an answer at once, and the platform then
+delivers the work to the service in one or more deliveries.
+
+```mermaid
+sequenceDiagram
+  participant C as Caller
+  participant A as Service
+  participant D as Database
+  participant P as Platform
+  C->>A: POST /api/orders/exports
+  A->>D: one transaction: the use case's change, the run (QUEUED), two dispatch jobs
+  A-->>C: 202, Location: /api/long-runs/{id}
+  D-->>P: outbox: work job, deadline timer
+  P->>A: POST /fc/dispatch/long-runs (work job 1)
+  loop until the delivery's budget is spent
+    A->>D: one transaction: one step, its checkpoint
+  end
+  A->>D: with the last step: follow-up job 2
+  A-->>P: ack
+  P->>A: POST /fc/dispatch/long-runs (job 2)
+  A->>D: steps, then the result (SUCCEEDED)
+  A-->>P: ack
+  C->>A: GET /api/long-runs/{id}
+```
+
+**Starting.** A run is started by one step in the plan of a use case. In the use case's transaction
+that step inserts the run in state `QUEUED` and writes two rows to the outbox: the **work job** and a
+**deadline timer** (a dispatch job the platform holds until the run's time limit). The run exists
+exactly when the change that asked for it committed. If the use case fails or is retried, there is no
+run and no job.
+
+**Running.** The platform delivers the work job to a named dispatch endpoint that belongs to this
+module, `POST {flowcatalyst.receivers.path}/dispatch/long-runs`. The handler takes a lock on the run,
+reads the record, and calls your step function. Each step runs in **one database transaction** that
+also saves the checkpoint and the progress, so a step's database work and "this step is done" commit
+together or not at all. The delivery keeps taking steps until the run ends or the delivery has used
+its budget (`longrun.delivery-budget`, 10 seconds by default). Then the last step also writes a
+**follow-up job**, the delivery is acknowledged, and the follow-up job carries on from the checkpoint.
+
+**States.** A run is `QUEUED`, then `RUNNING`, then one of `SUCCEEDED`, `FAILED` or `CANCELLED`, and
+a run in one of the last three never changes again. Only the worker changes the state: a cancel
+request and the time limit both go through a delivery.
+
+**What is guaranteed.**
+
+- A step's writes through the transaction it is given are applied once, however often the step is
+  attempted.
+- A replica that dies in a step loses that step only. Nothing acknowledged the job, so the platform
+  delivers it again, and the run goes on from the last committed checkpoint.
+- A job delivered twice does nothing the second time. Each job carries a number; the record says which
+  number is in charge; a job with an older number is acknowledged and ignored.
+- Two deliveries never run steps of the same run at once. The second is deferred for two seconds.
+- Every run ends: by its last step, by a failure, by a cancel, or by its time limit.
+
+**What is not guaranteed.** Anything a step does *outside* its transaction (a call to another
+service, a write to an object store) can happen more than once, because the step can be attempted
+again. Make those safe to repeat.
+
+## Writing the work
+
+A **kind** is one sort of run. Declare it once, as a package-level value, with three types: the
+**parameters** (what this run was asked to do, written when it starts and never changed), the
+**checkpoint** (where the work is; the zero value before the first step) and the **result** (the
+small value a finished run returns). All three are stored as JSON. The options are the kind's limits.
+
+<LangTabs>
+  <TabItem label="Go">
+    ```go
+    // ExportParams is what an export was asked to do.
+    type ExportParams struct {
+    	Pages int `json:"pages"`
+    }
+
+    // ExportCheckpoint is where an export is: the next page, and the rows written so far.
+    type ExportCheckpoint struct {
+    	Page int `json:"page"`
+    	Rows int `json:"rows"`
+    }
+
+    // ExportResult is what a finished export says.
+    type ExportResult struct {
+    	Rows int `json:"rows"`
+    }
+
+    // OrdersExport is the kind: at most two exports per client at once, half an hour each, and a step
+    // that fails three times in a row fails the export.
+    var OrdersExport = longrun.NewKind[ExportParams, ExportCheckpoint, ExportResult]("orders-export",
+    	longrun.MaxActive(2), longrun.TimeLimit(30*time.Minute), longrun.StepAttempts(3))
+    ```
+  </TabItem>
+  <TabItem label="Java">
+    Not built yet.
+  </TabItem>
+</LangTabs>
+
+The work is a **step function**. It is given the parameters, the checkpoint the step before left, and
+the step's open transaction, and it returns one of four outcomes:
+
+| The step returns | The step's transaction | The run |
+|---|---|---|
+| `s.Continue(next, progress)` | commits, with `next` as the checkpoint | stays `RUNNING`; another step follows |
+| `s.Done(result)` or `s.DoneWithObject(result, object)` | commits | `SUCCEEDED` |
+| `s.Fail(code, message)` | commits | `FAILED` for good, with your code and a message written for the reader |
+| an error (or a panic) | rolls back | the step is tried again after a wait |
+
+<LangTabs>
+  <TabItem label="Go">
+    ```go
+    // exportPage is one step of the export: it writes one page in the step's transaction, so the page
+    // and the checkpoint that says it is done commit together, and says whether there is more.
+    func exportPage(ctx context.Context, cx fw.Context, s *longrun.Step[ExportParams, ExportCheckpoint, ExportResult]) (longrun.Outcome[ExportCheckpoint, ExportResult], error) {
+    	page := s.Checkpoint.Page
+    	if _, err := s.Tx.Conn().Exec(ctx, "INSERT INTO exported_pages (run, client_id, page) VALUES ($1, $2, $3)",
+    		s.Run, cx.Client().String(), page); err != nil {
+    		return longrun.Outcome[ExportCheckpoint, ExportResult]{}, err
+    	}
+    	next := ExportCheckpoint{Page: page + 1, Rows: s.Checkpoint.Rows + rowsPerPage}
+    	if next.Page >= s.Params.Pages {
+    		return s.Done(ExportResult{Rows: next.Rows}), nil
+    	}
+    	return s.Continue(next, longrun.Progress{Done: int64(next.Page), Total: int64(s.Params.Pages)}), nil
+    }
+    ```
+  </TabItem>
+  <TabItem label="Java">
+    Not built yet.
+  </TabItem>
+</LangTabs>
+
+The SQL in that step is the application's own table, not a framework API. Three things about a step
+matter more than the rest:
+
+- **Keep a step short**, a second or two. A delivery lasts its budget plus one step, and that must
+  end before the receiver's dispatch timeout (`flowcatalyst.receivers.dispatch-timeout`, 25 seconds
+  by default). A page of an export or a batch of an import is a step; "the whole export" is not.
+- **Write through `s.Tx`.** Use `s.Tx.Conn()` for your own statements, or join a use case to it with
+  `RunJoined`, when a step should emit events and an audit record. Do not open a transaction of your
+  own for the step's work: it would commit even when the checkpoint does not.
+- **`cx` is the service, not the person.** The step runs with the delivery's `Context`: the run's
+  client, and the application's service principal. `s.StartedBy` tells you who started the run, as a
+  fact.
+
+### When a step fails
+
+Return an **error** for a failure that may pass: a service that does not answer, a deadlock. The
+step's transaction is rolled back, the failure is counted on the record, and the step is tried again
+by a follow-up job after a wait: `longrun.retry-backoff` (5 seconds by default), doubled for each
+failure in a row, at most 5 minutes. When a step has failed the kind's `StepAttempts` times in a row
+(5 by default), the run becomes `FAILED` with the code `STEP_FAILED`. A step that then commits sets
+the count back to zero.
+
+The error's text is logged and never shown: a reader sees `STEP_FAILED` and a fixed message. Return
+`s.Fail(code, message)` when trying again cannot help (the uploaded file is not a spreadsheet) and you
+want the reader to know why.
+
+The retry is counted on the run, not on the platform's dispatch job. The delivery of a failed step is
+acknowledged, and the next attempt is a new job. The platform's own retry is left for what the module
+cannot record, such as the database being down.
+
+## Wiring it
+
+Declare the module with the others, register its table with the
+[partition manager](/framework/core/partitions/), build it, give each kind its step function, and
+call `flowcatalyst.ServeLongRuns`, which registers the dispatch endpoint and tells the module where
+its jobs are delivered. The table of runs grows without bound, so the module **refuses to start**
+unless the partition manager has it; you choose how long a finished run stays readable.
+
+<LangTabs>
+  <TabItem label="Go">
+    At declaration, beside the other modules:
+
+    ```go
+    runsDecl := longrun.Declare(app, web, declareOpts...)
+    ```
+
+    In the build function, after the migrations:
+
+    ```go
+    built, err := partitions.Build(ctx, boot, parts, dbs,
+    	partitions.WithTable(longrun.Table(partitions.DropAfter(90*24*time.Hour))))
+    if err != nil {
+    	return err
+    }
+    runs, err := declared.Build(ctx, boot, db, built)
+    if err != nil {
+    	return err
+    }
+    ```
+
+    Then the work of each kind, and the receiving half:
+
+    ```go
+    if err := longrun.Handle(runs, OrdersExport, r.step); err != nil {
+    	return nil, err
+    }
+    ```
+
+    ```go
+    if err := flowcatalyst.ServeLongRuns(fc, runs); err != nil {
+    	return err
+    }
+    ```
+
+    Mount `runs.Routes()` with your other route tables. `longrun.Declare` declares the read, list and
+    cancel operations on `web`, so they are in your OpenAPI document and your generated client.
+  </TabItem>
+  <TabItem label="Java">
+    Not built yet.
+  </TabItem>
+</LangTabs>
+
+`ServeLongRuns` needs `flowcatalyst.subscription-target-base-url` (the public address the platform
+reaches this service at) and the receivers enabled; either missing is a start-up problem that names
+the setting. Call it before `Platform.Routes()`.
+
+## Starting a run
+
+Start a run inside a use case. `longrun.Start` checks the parameters, makes the run's id and returns
+a value with **one plan step**; it writes nothing itself. Put the step in the plan, and put the id in
+the use case's event so that the caller can say where the run is.
+
+<LangTabs>
+  <TabItem label="Go">
+    ```go
+    func (u requestExport) Execute(_ context.Context, cx fw.Context, a usecase.Authorized[RequestExport], _ *database.DB) (*usecase.Plan[ExportRequested], error) {
+    	started, err := longrun.Start(u.runs, cx, OrdersExport, ExportParams{Pages: a.Command().Pages})
+    	if err != nil {
+    		return nil, err
+    	}
+    	requested := ExportRequested{
+    		Meta: u.events.Metadata(cx, event.MustType("orders:reporting:export:requested"), started.ID()),
+    		Run:  started.ID(),
+    	}
+    	return usecase.NewPlan(requested, started.Step()), nil
+    }
+    ```
+  </TabItem>
+  <TabItem label="Java">
+    Not built yet.
+  </TabItem>
+</LangTabs>
+
+When the client already has the kind's `MaxActive` runs queued or running, the step refuses and the
+use case fails with `BUSINESS_RULE` / `LONG_RUN_LIMIT` (HTTP 409). The limit is per client and per
+kind, whoever starts the run.
+
+The HTTP answer is your own route: a typed operation with the success status `202` whose handler runs
+the use case and then calls `runs.Accepted`, which sets the `Location` header to the run's read route
+and returns the run's view.
+
+<LangTabs>
+  <TabItem label="Go">
+    ```go
+    // StartExportOp is the application's own route: it answers 202 and where the run is.
+    var StartExportOp = httpfw.PostNoBody[longrun.RunView]("/api/orders/exports").
+    	ID("startOrdersExport").Summary("Export the client's orders").Tag("orders").
+    	Query(exportPages).Status(http.StatusAccepted).RequiresContext().
+    	Error(409, "LONG_RUN_LIMIT", "too many exports are already in progress").Build()
+    ```
+
+    ```go
+    own.Bind(httpfw.Handle(StartExportOp, func(ctx context.Context, cx fw.Context, in httpfw.In[httpfw.NoBody]) (longrun.RunView, error) {
+    	committed, err := r.export.Run(ctx, cx, RequestExport{Pages: int(exportPages.Value(in.Params))})
+    	if err != nil {
+    		return longrun.RunView{}, err
+    	}
+    	return runs.Accepted(ctx, cx, in.Header, committed.Event().Run)
+    }))
+    ```
+  </TabItem>
+  <TabItem label="Java">
+    Not built yet.
+  </TabItem>
+</LangTabs>
+
+A request that its sender repeats starts a second run. If that must not happen, give the route the
+HTTP layer's `Idempotency-Key` support, or give the kind `MaxActive(1)`.
+
+## Reading, listing and cancelling
+
+The module serves these routes under a base path you choose with `longrun.BasePath` (default `/api`):
+
+| Route | Operation id | Answers |
+|---|---|---|
+| `GET {base}/long-runs/{id}` | `getLongRun` | the run's view |
+| `GET {base}/long-runs` | `listLongRuns` | a page of views, newest first; `kind`, `state`, `all`, `limit` (1 to 100, default 20), `after` |
+| `POST {base}/long-runs/{id}/cancel` | `cancelLongRun` | the run's view after the request |
+| `GET {base}/long-runs/{id}/result` | (bytes, not a typed operation) | the run's result object; only when the module was given the object stores |
+
+A view looks like this while the run is going:
+
+```json
+{"id":"run_0HZXEQ5Y8JY5Z","kind":"orders-export","state":"RUNNING",
+ "createdAt":"…","startedAt":"…","updatedAt":"…","cancelRequested":false,"steps":3,
+ "progress":{"done":3,"total":7},"topic":"orders:long-run:usr_ann:run_0HZXEQ5Y8JY5Z"}
+```
+
+A finished run adds `finishedAt` and `result`, or `error` with a `code` and a `message`. A run
+waiting to try a failed step again adds `stepFailures` and `nextAttemptAt`. The parameters and the
+checkpoint are never in a view.
+
+**Who may read a run.** Every read is for the caller's client: another client's run does not exist.
+Within the client, a run is read by the principal that started it, or by a holder of the permission
+you name with `longrun.ReadAll`. Anyone else gets `404`, the same answer as for a run that does not
+exist, so the routes do not reveal which ids are in use. The list shows the caller's own runs;
+`all=true` shows every run of the client to a holder of that permission, and is `403` otherwise.
+
+**Who may cancel.** The starter, or a holder of the permission named with `longrun.CancelAll`. A
+caller who may read the run but not cancel it gets `403`.
+
+**What a cancel does.** It marks the record and nothing else. The worker sees the mark at the start
+of its next step and makes the run `CANCELLED`; a step that is in progress finishes first. A run that
+is still `QUEUED` is cancelled when its first job arrives. A dispatch job cannot be taken back, so
+the jobs of a cancelled run are still delivered: they find the run ended and do nothing. Cancelling
+twice, or cancelling a run that has ended, changes nothing and answers the run as it is.
+
+In your own server code (a step, a scheduled job, a server-rendered page) use `runs.View`,
+`runs.List` and `runs.Cancel`, which apply the same rules for the `Context` you pass, or `runs.Read`,
+which applies the client and nothing else and returns the stored record.
+
+## The time limit
+
+Every run has a deadline: the time it was created plus the kind's `TimeLimit` (1 hour by default, 24
+hours at most). A run not finished by then becomes `FAILED` with the code `TIMED_OUT`. Two things
+enforce it. The worker checks the deadline before each step. And the deadline timer written when the
+run started is delivered at the deadline and ends a run that nothing is delivering any more, for
+example because the platform gave up on one of its jobs. No process in your service watches a clock
+for this.
+
+## Showing progress
+
+A step that continues reports a `longrun.Progress`: a count done, a total (0 when you do not know
+it), and optionally a small detail object of your own. The record always holds the latest, and the
+read route is the source of truth.
+
+For a page that updates by itself, give the module the [push](/framework/web/push/) module with
+`longrun.WithPushes`. The worker then writes a push in the step's transaction:
+
+- on the topic `{application}:long-run:{principal}:{run id}`, which the run's view names in `topic`;
+- of type `long-run.changed`, with only `id`, `kind`, `state`, `done`, `total` and `steps`;
+- on every change of state, and for progress at most once per `longrun.progress-interval` (1 second
+  by default).
+
+A push is a hint to read the run again, never a replacement for reading it: pushes can be missed, and
+they carry counts only. Who may subscribe is the push module's rule, which you declare with the two
+patterns the module gives you:
+
+<LangTabs>
+  <TabItem label="Go">
+    ```go
+    pushDecl.Topic(longrun.OwnTopicPattern("orders"))
+    pushDecl.Topic(longrun.AnyTopicPattern("orders"), push.Requires(readAll.String()))
+    ```
+  </TabItem>
+  <TabItem label="Java">
+    Not built yet.
+  </TabItem>
+</LangTabs>
+
+The first lets every signed-in principal follow the runs it started and nobody else's. The second
+lets a holder of your read-all permission follow any run of the client. Declare only the first if
+you have no such permission.
+
+## Results, small and large
+
+A small result is the kind's result type: JSON on the record, at most `longrun.max-result-bytes`
+(64 KiB by default), returned in the view.
+
+A file does not belong on the record. Write it to an [object store](/framework/core/object-stores/)
+in the last step and end the run with a reference to it:
+
+<LangTabs>
+  <TabItem label="Go">
+    ```go
+    content := []byte("order,total\n1,10.00\n2,12.50\n")
+    key := longrun.ObjectKey(s.Run, "orders.csv")
+    if err := store.PutObject(ctx, key, objectstore.Object{Content: content, ContentType: "text/csv"}); err != nil {
+    	return longrun.Outcome[ReportCheckpoint, ReportResult]{}, err
+    }
+    return s.DoneWithObject(ReportResult{Lines: 2}, longrun.Object{
+    	Store: "reports", Key: key, ContentType: "text/csv", FileName: "orders.csv", Bytes: int64(len(content)),
+    }), nil
+    ```
+  </TabItem>
+  <TabItem label="Java">
+    Not built yet.
+  </TabItem>
+</LangTabs>
+
+`longrun.ObjectKey` gives `long-runs/{run id}/{file name}`. The key comes from the run's id, so a
+step that is attempted twice writes the same object twice, which is harmless. The view then carries
+`resultObject` with the content type, the file name, the size and an `href`, and never the store or
+the key. With `longrun.WithObjectStores`, `GET {base}/long-runs/{id}/result` answers the file under
+the same read rule as the run, as a download.
+
+By default that route reads the whole object into the service's memory and writes it out, so it
+suits results up to the store's size limit for whole values. For anything larger, build the module
+with `longrun.WithSignedResults()` beside `WithObjectStores`: the route then checks the read rule,
+checks that the object is still there, and answers `303` with a [signed read
+URL](/framework/core/object-stores/) made for that request, good for one minute
+(`longrun.ResultLinkExpiry`). The bytes go from the store to the caller. A step that produces a
+large file writes it with `objectstore.Write` instead of `Put`.
+
+The view's `href` stays the path of the result route in both cases. A signed URL is a credential,
+so it is never put in the view, in a push or in a log line: link to the route and let it redirect.
+A memory or folder store signs only when the application mounts the signed routes and sets
+`object-stores.signed-urls.public-base-url`; without that the route serves the bytes as before.
+
+## Choosing the limits and the settings
+
+The limits of a kind are code, because an application has several kinds with different needs:
+
+| Option | Default | Range | Pick it by |
+|---|---|---|---|
+| `longrun.MaxActive(n)` | 2 | 1 to 1,000 | How many of these one client may have going at once. Each one holds a share of the dispatch pool and of your database |
+| `longrun.TimeLimit(d)` | 1 hour | 1 minute to 24 hours | A generous multiple of the longest honest run. Too short fails good work; too long leaves a stuck run visible for hours |
+| `longrun.StepAttempts(n)` | 5 | 1 to 20 | How flaky the things a step depends on are. With the default backoff, five attempts span about 75 seconds |
+
+The service's settings are configuration:
+
+| Key | Default | Range | Meaning |
+|---|---|---|---|
+| `longrun.delivery-budget` | `10s` | `0s` to `10m` | How long a delivery goes on taking steps before it hands over. Keep budget plus one step under the dispatch timeout. `0s` hands over after every step, which is slow and only useful in tests |
+| `longrun.retry-backoff` | `5s` | `0s` to `5m` | The wait before a failed step is tried again; doubled per failure in a row, at most 5 minutes |
+| `longrun.progress-interval` | `1s` | `0s` to `1m` | The shortest time between two progress pushes of one run |
+| `longrun.max-checkpoint-bytes` | `65536` | 1,024 to 1,048,576 | The largest checkpoint, and the largest parameters, in bytes of JSON |
+| `longrun.max-result-bytes` | `65536` | 1,024 to 1,048,576 | The largest result stored on the record |
+| `longrun.dispatch-pool-id` | none | a platform id | The dispatch pool the runs' jobs use |
+
+Set `longrun.dispatch-pool-id` once runs are a real share of your traffic. Long work in the default
+pool competes with your event subscriptions for the pool's concurrency; a pool of its own gives it a
+separate limit.
+
+A checkpoint is a cursor, not a buffer. If yours approaches the size limit, you are storing the work
+in it; store the work in a table or an object store and keep its position in the checkpoint.
+
+## Traces, logs and metrics
+
+The module makes no span of its own: a delivery's span is the receiver's, and each statement's span
+hangs beneath it (see [tracing and logging](/framework/core/tracing-and-logging/)). It adds the
+attributes `fw.longrun.id`, `fw.longrun.kind` and `fw.longrun.state` to the delivery's span, and one
+`step` event per step. It logs one `INFO` line when a run ends (`long run finished`, with the run,
+kind, state, steps and how long it took) and one `WARN` line for each failed attempt. Parameters,
+checkpoints and results are never logged, traced or pushed.
+
+The metrics are `fw_longrun_started_total{kind}`, `fw_longrun_finished_total{kind,state}`,
+`fw_longrun_steps_total{kind,outcome}` and `fw_longrun_step_duration_seconds{kind}`. Watch the step
+duration against your delivery budget, and `finished_total` by state for runs that fail or time out.
+
+## Common mistakes
+
+- **Doing the whole job in one step.** The delivery times out, the step's transaction is rolled back,
+  the attempt is counted as failed, and after `StepAttempts` attempts the run is `FAILED`. Split the
+  work so that a step takes a second or two.
+- **Writing outside the step's transaction.** A statement run on the pool, or in a transaction you
+  opened, commits even when the step does not, and runs again when the step is repeated. Use `s.Tx`.
+- **Calling another service in a step as if it happened once.** It can happen again. Send an
+  idempotency key derived from the run's id and the step number (`s.Run`, `s.Number`), or make the
+  call something that is safe to repeat.
+- **Keeping state in memory between steps.** The next step may run in another replica. Everything a
+  step needs comes from the parameters, the checkpoint and the database.
+- **Putting a credential, or a customer's data you would not log, in the parameters or the
+  checkpoint.** They are stored as written for as long as the table's retention says.
+- **Putting customer data in an error's text.** A step's error is logged. Keep identifiers of people
+  out of it, and use `s.Fail` with a message meant for the reader when the reader should know.
+- **Changing a kind's types without thought.** Runs that are queued or running when you deploy still
+  hold the old JSON. Add fields; do not rename or repurpose them. A run whose stored value no longer
+  decodes fails with `PARAMS_INVALID` or `CHECKPOINT_INVALID`.
+- **Reusing a kind's name for different work.** The name is stored on every run.
+- **Forgetting the partition registration.** The module refuses to start and says which line to add.
+- **Starting a run outside a use case.** `longrun.Start` writes nothing; only the step, in a plan
+  that commits, does. This is deliberate: the run must commit with the change that asked for it.
+- **Polling the read route in a tight loop.** Subscribe to the run's topic and read when a push
+  arrives; fall back to reading every few seconds, not every 100 milliseconds.
+- **Treating a push as the truth.** It carries counts only and can be missed. Read the run.
+- **Expecting a cancel to stop a step.** It stops the run before its next step. A step that takes a
+  minute makes a cancel take a minute, which is one more reason to keep steps short.
+- **Registering something else on the `long-runs` endpoint,** or handling a run's jobs on the default
+  dispatch endpoint. The endpoint is the module's; `ServeLongRuns` registers its one handler.
+
+## Testing
+
+`longrun/longruntest` stands in for the platform in a test: it reads the runs' dispatch jobs from
+the outbox and delivers them to the module in process. A job that is scheduled for later (a retry
+after its backoff, the deadline timer) is delivered once the application's clock has reached its
+time, so a test moves the clock instead of waiting.
+
+<LangTabs>
+  <TabItem label="Go">
+    ```go
+    r.platform = longruntest.New(runs, db, r.clock)
+    ```
+
+    ```go
+    // deliverAll delivers every due job until none is left and returns how many deliveries it took.
+    func (r *rig) deliverAll() int {
+    	r.t.Helper()
+    	n, err := r.platform.Run(r.t.Context())
+    	if err != nil {
+    		r.t.Fatalf("deliver: %v", err)
+    	}
+    	return n
+    }
+    ```
+
+    A test of a step that fails and is tried again then reads like the behaviour:
+
+    ```go
+    r.clock.Advance(5 * time.Second)
+    r.deliverAll() // the second attempt panics: twice the wait
+    run = r.read(acmeAnn, id)
+    if run.StepFailures != 2 || !run.NextAttemptAt.Equal(t0.Add(15*time.Second)) || run.Steps != 1 {
+    	t.Fatalf("after the second failure: %+v", run)
+    }
+    ```
+  </TabItem>
+  <TabItem label="Java">
+    Not built yet.
+  </TabItem>
+</LangTabs>
+
+`Platform.Jobs` lists the jobs not yet acknowledged and `Platform.Deliver` delivers one, for a test
+that needs to control the order: deliver a job twice to see that a duplicate does nothing, or cancel
+between two deliveries. The module's own tests (`go/longrun/longrun_test.go`) cover a delivery that
+dies in the middle of a step, and `go/flowcatalyst/longruns_test.go` delivers signed jobs to the real
+endpoint across a restart of the application.
+
+`longruntest` is for tests only. Outside a test nothing in your service reads the outbox for runs;
+to run them locally, run the platform's development binary beside the service.
+
+## Not built
+
+- **Java.** The module exists in Go only.
+- **A progress component in the UI kit.** Render the view yourself and subscribe to the topic it
+  names.
+- **Clean-up of result objects.** When the partition manager drops old runs, their objects stay in
+  the store. Use a lifecycle rule of your store on the `long-runs/` prefix.
+- **Running without the platform,** scheduling a run for later, pausing and resuming a run, and
+  restarting a failed run. A scheduled job can start a run; a failed run is started again as a new one.
+- **Passing the trace through the platform.** Each delivery starts a new trace until the platform
+  passes the trace context on.
+
+The specification is `docs/contracts/long-running-operations.md` in the framework repository.

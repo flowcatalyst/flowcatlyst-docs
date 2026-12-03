@@ -2,30 +2,78 @@
 title: "Context"
 description: "Who is acting, for which client, as part of which request: the Context value, its ids, the client code rule, permissions and working for one client after another."
 sources:
-  - "fw:docs/guide/context.md"
-  - "fw:docs/guide/go/core.md"
+  - "fw:framework-auth/src/main/java/io/flowcatalyst/framework/auth/Principal.java"
+  - "fw:framework-flowcatalyst/src/main/java/io/flowcatalyst/framework/flowcatalyst/DispatchDelivery.java"
   - "fw:docs/contracts/core.md"
-  - "fw:framework-core/src/main/java/io/flowcatalyst/framework/core/Context.java"
-  - "fw:framework-core/src/main/java/io/flowcatalyst/framework/core/PerClient.java"
+  - "fw:framework-core/src/main/java/io/flowcatalyst/framework/context/Context.java"
+  - "fw:framework-core/src/main/java/io/flowcatalyst/framework/context/PerClient.java"
   - "fw:go/fw/context.go"
   - "fw:go/fw/ids.go"
   - "fw:go/fw/perclient.go"
+  - "fw:go/fw/logging.go"
+  - "fw:go/fw/concurrent_example_test.go"
+  - "fw:docs/framework-plumbing.md"
 ---
 
 import { TabItem } from '@astrojs/starlight/components';
 import LangTabs from '../../../../components/LangTabs.astro';
 
-`Context` is a value that says **who is acting, for which client, as part of which request**. You
-pass it explicitly to use cases, lock keys and handlers. The framework never stores it in a static,
-a thread-local or a `context.Context`, so there is no ambient context to forget about.
+Every piece of work in a service on the framework is done for a **client** (a tenant), usually by
+someone, and as part of something larger: an HTTP request, a delivered dispatch job, a scheduled run.
+That information has to reach many places. The use case needs the client to scope its reads and
+writes, the permission check needs the principal's permissions, the audit row and the event need to
+say who did it, and logs need a correlation id that ties one request's lines together.
+
+Many frameworks keep this in ambient state: a thread-local, a request scope, a value hidden in Go's
+`context.Context`. That works until it does not. Work handed to another thread or a background job
+silently loses the tenant; a test leaks one request's tenant into the next; nothing in a function's
+signature says that it acts for a client at all. The framework does the opposite. `Context` is a plain
+value that says **who is acting, for which client, as part of which request**, and you pass it
+explicitly to use cases, lock keys and handlers. The framework never stores it in a static, a
+thread-local or a `context.Context`, so there is no ambient context to forget about.
+
+The client is always present. There is no single-tenant mode: a service built for one customer still
+has one client, and every aggregate and query is scoped by it.
+
+This page describes the fields of a `Context`, the id types, which "client id" goes where (the most
+common source of bugs), how to build one, how permissions match, and how to do work for one client
+after another.
+
+## When you build a Context, and when you are given one
+
+Most code never builds a `Context`; it receives one:
+
+- **An HTTP handler** gets it from the request's context resolver (normally the
+  [auth module](/framework/web/sessions-and-login/)), with the principal, client and permissions filled
+  in from the session or the bearer token.
+- **A dispatch or scheduled-job handler** gets it from the [receiver](/framework/flowcatalyst/receivers/),
+  with the delivery's client and the application's service account as a `SERVICE` principal.
+
+You build one yourself in a test, in a command, for an inbound webhook your application verified
+itself ([A service's context](#a-services-context)), and when a job works through several clients
+([Work for one client after another](#work-for-one-client-after-another)).
+
+Some things look like they belong on the `Context` and do not:
+
+| You want to | Use instead | Why |
+|---|---|---|
+| Decide whether a principal may change a particular stored record | The use case's loaded-authorisation step ([Write path](/framework/core/write-path/)) | The `Context` knows who is acting, not what the record says; the rule needs both |
+| Carry a per-client business value (an SLA, a prefix) | [Per-client settings](/framework/core/client-settings/), read for `context.client()` | The `Context` says who and for whom, not how that client is configured |
+| Allow an action because of the principal's tier | Permissions, checked with `hasPermission` | The tier is for gates about who the principal is (an operators-only section); it grants nothing |
+| Make the `Context` available deep in a call stack without passing it | Pass it | Hidden state is exactly what the explicit value avoids. In Go, log fields are the one exception: see [The Context in log lines](#the-context-in-log-lines) |
+
+## Fields
 
 <LangTabs>
 <TabItem label="Go">
 
 `fw.Context` is a struct with accessors, passed as a parameter beside `context.Context`. Its fields
 are read through `Client()`, `Correlation()`, `Principal()`, `PrincipalKind()`, `Application()`,
-`Causation()`, `Execution()`, `Actor()`, `SubjectName()` and `Permissions()`; the optional ones return
-`(value, ok)`.
+`Causation()`, `Execution()`, `Actor()`, `SubjectName()`, `Tier()` and `Permissions()`; the optional
+ones return `(value, ok)`. `IsPlatformOperator()` is true when the tier is `fw.TierAnchor`.
+`Actor()` is the operator acting as the principal (the token's `act` claim). `ClientID`,
+`PrincipalID`, and `ApplicationCode` implement `encoding.TextMarshaler`/`TextUnmarshaler` and
+`driver.Valuer`/`sql.Scanner` (refusing zero values), so they bind cleanly in JSON and SQL.
 
 </TabItem>
 <TabItem label="Java">
@@ -41,8 +89,12 @@ public record Context(
     @Nullable String executionId,
     Set<String> permissions,
     @Nullable Actor actor,
-    @Nullable String subjectName) { ... }
+    @Nullable String subjectName,
+    @Nullable String tier) { ... }
 ```
+
+Prefer `Context.of` and the `with...` methods below rather than calling the multi-argument record
+constructors directly. `isPlatformOperator()` is true when the tier is `Context.TIER_ANCHOR`.
 
 </TabItem>
 </LangTabs>
@@ -59,6 +111,7 @@ public record Context(
 | permissions | no (empty) | what the principal may do, in the platform's form (`ingestor:ingestion:manage`) |
 | actor | no | who is signed in **as** the principal: the operator behind an impersonated field request |
 | subject name | no; only with a principal | the principal's display name: a field worker's, or a user's when the token carries one. For showing and recording; it identifies nobody and grants nothing |
+| tier | no; only with a principal | the principal's tier as its token said it (`ANCHOR`, `PARTNER` or `CLIENT`); a field worker has none. Only `ANCHOR`, spelt exactly so, makes the principal a platform operator. For gates about who the principal is; it grants nothing |
 
 ## The id types
 
@@ -84,7 +137,8 @@ not. The platform has two names for a client: the generated id (`clt_0HZ...`) an
 framework uses the **code** everywhere:
 
 - the dispatch receiver puts the code from `X-FlowCatalyst-Client: {id}:{code}` into the handler's
-  context;
+  context. The delivery keeps both halves: in Java `DispatchDelivery.client()` is an `Optional` of a
+  `Client` with `id()` (the platform id) and `code()` (the client id);
 - the [outbox](/framework/core/write-path/) writes the value as the payload's `clientCode` (and in the
   row's `client_id` column), which is how the platform learns whose event it is. When the context's
   client is the platform's (`_platform`), the payloads carry no `clientCode`: `_platform` names no
@@ -95,21 +149,27 @@ where it may go:
 
 | What | Looks like | Where the framework uses it |
 |---|---|---|
-| The client's **code** (identifier) | `acme`: `[a-z0-9][a-z0-9-]*`, never contains `_` | the `Context`'s client; the outbox's `clientCode` and `client_id` column; client-scoped lock keys; the part after `:` in the `clients` token entry and in `X-FlowCatalyst-Client` |
-| The client's **platform id** | `clt_0HZ...` (at most 17 characters) | the part before `:` in `clients` and in `X-FlowCatalyst-Client`; the session's home client; the dispatch-jobs batch's `clientId` (set from an explicit platform client id, never derived from the `Context`) |
-| An **OAuth client id** (credentials) | whatever the platform issued for the application | the platform client authenticates the application's service account with it; it names an application, not a tenant |
+| The client's **code** (identifier) | `acme`: `[a-z0-9][a-z0-9-]*`, never contains `_` | the `Context`'s client; the outbox's `clientCode` and `client_id` column; client-scoped lock keys (`LockKey.client(...)`, `locks.ClientKey(...)`); the clients a `ClientSelector` returns; `DispatchDelivery.client().code()`; the part after `:` in the `clients` token entry and in `X-FlowCatalyst-Client` |
+| The client's **platform id** | `clt_0HZ...` (at most 17 characters) | `DispatchDelivery.client().id()`; the part before `:` in `clients` and in `X-FlowCatalyst-Client`; the session's home client; the dispatch-jobs batch's `clientId` (set from an explicit platform client id, `platformClientId`, never derived from the `Context`). A principal's or access token's `mayActFor` accepts either this or the code |
+| An **OAuth client id** (credentials) | whatever the platform issued for the application | the platform client (`PlatformClient`, Go `flowcatalyst`) authenticates the application's service account with it in a client-credentials grant; it names an application, not a tenant |
 
 Rules of thumb. A field of your own API or table that says which tenant a record belongs to should be
 named for what it holds (`clientCode`, or `clientId` only if it is the `clt_` id) and should be the
-same kind as the `Context`'s client, so a filter and a `Context` compare equal. If a page has to show
+same kind as the `Context`'s client, so a filter and a `Context` compare equal. The wire name is
+yours; the framework does not read it. If a page has to show
 or accept the other kind, translate at the edge: the principal's `clients` entry pairs the two
 (`clt_1:acme`).
 
 So when you build a `Context` yourself, for example in a request resolver, put the client **code** in
 the client id. Putting a `clt_...` id there writes events the platform cannot attribute to the client
-you meant. Nothing in the type can tell the two apart, because both are valid strings.
+you meant. Nothing in the type can tell the two apart, because both are valid strings: the client id
+is validated only for its shape, `[A-Za-z0-9._-]{1,100}`.
 
 ## Building one
+
+A `Context` is immutable. You start from the client and add the rest with copy methods, each of which
+returns a new value. Set the principal first: a new principal clears everything that described the
+previous one.
 
 <LangTabs>
 <TabItem label="Go">
@@ -122,7 +182,9 @@ cx := fw.ContextFor(fw.MustClientID("acme")).
 `fw.ContextFor(client)` generates a correlation id; `fw.NewContext(client, correlation)` takes one.
 The `With...` methods return a copy: `WithPrincipal`, `WithPrincipalOfKind`, `WithApplication`,
 `WithCorrelation`, `WithCausation`, `WithExecution`, `WithPermissions`, `WithActor`,
-`WithSubjectName`. As in Java, a new principal drops the kind, actor and subject name.
+`WithSubjectName`, `WithTier`. As in Java, a new principal drops the kind, actor, subject name and
+tier, so set those after the principal; `ForClient` keeps them. `WithPrincipal` panics on the zero
+principal id, `WithTier` on a blank tier.
 
 </TabItem>
 <TabItem label="Java">
@@ -132,11 +194,12 @@ Context context = Context.of(new ClientId("acme")).withPrincipal(new PrincipalId
 ```
 
 `Context.of(client)` generates a correlation id and leaves the rest empty. The `with...` methods return
-a copy: `withPrincipal`, `withApplication`, `withCorrelationId`, `withCausationId`, `withExecutionId`,
-`withPermissions`, `withActor`, `withSubjectName`. `findPrincipal()`, `findPrincipalKind()`,
-`findApplication()`, `findActor()` and `findSubjectName()` return `Optional`s.
-`withPrincipal` clears the kind, the actor and the subject name, which described the previous
-principal.
+a copy: `withPrincipal` (also `withPrincipal(id, kind)`), `withApplication`, `withCorrelationId`,
+`withCausationId`, `withExecutionId`, `withPermissions`, `withActor`, `withSubjectName`, `withTier`.
+`findPrincipal()`, `findPrincipalKind()`, `findApplication()`, `findActor()`, `findSubjectName()` and
+`findTier()` return `Optional`s. `withPrincipal` clears the kind (unless given), the actor, the
+subject name and the tier, which described the previous principal. A kind, subject name or tier
+without a principal is refused with `IllegalArgumentException`.
 
 </TabItem>
 </LangTabs>
@@ -155,6 +218,7 @@ so in its authorisation step.
 cx := fw.ServiceContextFor(fw.MustClientID("acme"), fw.MustPrincipalID("svc_uber"))
 ```
 
+The principal has kind `PrincipalService`, the correlation id is new and there are no permissions.
 The use case authorises with `usecase.RequireService(cx)`.
 
 </TabItem>
@@ -174,15 +238,18 @@ A use case that only a service may run says so with `Authorize.SERVICE`.
 
 The client `_platform` is the client of work that acts for the platform rather than one tenant: a
 scheduled job's context, a platform-scoped dispatch job's, a request whose principal names no client.
-No real client code contains `_`. A dispatch job planned in this context names no client. In Java the
-constant is `ClientId.PLATFORM` (also `Receivers.PLATFORM_CLIENT`); in Go `fw.PlatformClient`.
+It is also the client of a receiver run whose delivery named no client and of every scheduled-job
+firing. No real client code contains `_`. A dispatch job planned in this context names no client. In
+Java the constant is `ClientId.PLATFORM` (also `Receivers.PLATFORM_CLIENT` and
+`ClientSelector.PLATFORM`, the same value); in Go `fw.PlatformClient` (also `auth.PlatformClient` and
+`flowcatalyst.PlatformClientID`, the same value).
 
 ### The principal kind
 
 A kind is never present without a principal. `FIELD_WORKER` is set only by the request resolver from a
 field access token, so a `switch` over the kind must name it (no `default` that treats it as `USER`).
 The framework sets the kind wherever it knows it: the auth module's resolver from the session or the
-bearer token's `type`, and the [receivers](/framework/flowcatalyst/receivers/) always `SERVICE`, the
+bearer token's `type` (`SERVICE`, else `USER`), and the [receivers](/framework/flowcatalyst/receivers/) always `SERVICE`, the
 application's own service account. Check it in `authorize` when an operation is for people only or for
 the service only. It is not written to the outbox.
 
@@ -253,9 +320,9 @@ app.provide(
 
 A scheduled job's context is the platform's (`_platform`) and a background loop has none, but the work
 goes through use cases, which are scoped to one client. `forClient` copies a context for another client
-and keeps the principal, its kind, the application, the correlation, causation and execution ids and
-the permissions. A fan-out helper runs a task for each client with that client's context; one client's
-failure is recorded for that client and the others still run, and it stops starting clients when the
+and keeps the principal, its kind, the application, the correlation, causation and execution ids, the
+permissions, and the actor, subject name and tier. A fan-out helper runs a task for each client with
+that client's context; one client's failure is recorded for that client and the others still run, and it stops starting clients when the
 thread is interrupted (Java) or the context is done (Go).
 
 <LangTabs>
@@ -268,10 +335,13 @@ res := fw.EachClient(ctx, log, base, clients, func(ctx context.Context, cx fw.Co
 })
 ```
 
-`cx.ForClient(client)` panics on the zero client or the zero `Context`. `fw.EachClient` returns a
-`[]fw.ClientResult[R]` (client, value, error) in the order the clients ran. A task that returns an
-error or panics (`*fw.PanicError`) is logged to `log` (nothing when `log` is nil) and recorded as failed
-for that client; clients not started are absent.
+From `usecase/runner_test.go`. `cx.ForClient(client)` panics on the zero client or the zero
+`Context`. `fw.EachClient` runs each client once, in order, and returns a `[]fw.ClientResult[R]`
+(client, value, error) in the order the clients ran. A task that returns an error or panics
+(`*fw.PanicError`) is logged to `log` (nothing when `log` is nil) and recorded as failed for that
+client; clients not started are absent. The differences from Java: a slice instead of an ordered map,
+the `ctx` being done instead of thread interruption, and a panic recorded as a failure (Java records
+only exceptions).
 
 </TabItem>
 <TabItem label="Java">
@@ -284,7 +354,7 @@ Map<ClientId, PerClient.Outcome<int[]>> outcomes = PerClient.each(ctx, clients, 
 ```
 
 `context.forClient(clientId)` is the copy; `PerClient.each(base, clients, task)` returns an ordered map
-of outcomes.
+of outcomes, each `PerClient.Outcome.Done(value)` or `Failed(cause)`. A client listed twice runs once.
 
 </TabItem>
 </LangTabs>
@@ -292,14 +362,115 @@ of outcomes.
 `forClient` does not check that the principal may act for the client; the use case's `authorize` does,
 as for any caller. The platform does not fire a job once per client: the application does the fan-out,
 so where the clients come from is yours (never from the platform's client ids; build a client id from
-the code).
+the code). The usual source is one deliberate query that is not scoped to a client and returns client
+codes only, after which every read and write is scoped to the client in hand.
+
+The helper runs the clients one after another. It does no locking, retrying or parallelism: run it
+behind the [lock gate](/framework/core/background-and-metrics/#one-replica-at-a-time-the-lock-gate) or
+a lock so that two replicas do not sweep at once, and expect one client's work to take as long as it
+takes before the next one starts.
+
+## Several things at once (Go)
+
+The fan-out helper runs one client after another on purpose. Sometimes you want the opposite: several
+independent pieces of work at the same time, such as pricing twenty order lines or calling three
+services to build one page. In Go, write an `errgroup` out where you need it. The framework has **no
+helper** for this, by design: the lines a helper would hide are the decisions a reader needs to see.
+From `go/fw/concurrent_example_test.go`:
+
+```go
+func priceAll(ctx context.Context, skus []string) ([]int, error) {
+	prices := make([]int, len(skus)) // a slot per piece of work, so no lock is needed
+
+	g, ctx := errgroup.WithContext(ctx) // the first error cancels ctx for the rest
+	g.SetLimit(4)                       // always a limit: every piece may hold a connection
+	for i, sku := range skus {
+		g.Go(func() (err error) {
+			// A panic in a goroutine you start ends the whole process, not only this request,
+			// unless it is recovered here.
+			defer func() {
+				if p := recover(); p != nil {
+					err = fmt.Errorf("pricing %q panicked: %v", sku, p)
+				}
+			}()
+			prices[i], err = priceOf(ctx, sku)
+			return err
+		})
+	}
+	if err := g.Wait(); err != nil {
+		return nil, err
+	}
+	return prices, nil
+}
+```
+
+Four rules, each a line in the example:
+
+- **Set a limit.** Outside a transaction every piece takes its own database connection. Ten pieces hold
+  ten, and a few such requests at once empty the pool.
+- **Recover in each goroutine.** The framework recovers a panic in a handler, a use case, a job and a
+  loop, but only on their own goroutine. A panic on a goroutine you started ends the process, and
+  `errgroup` does not catch it.
+- **Give each piece its own slot.** Each goroutine writes only its own element of the result, so there
+  is nothing to lock.
+- **Never share a transaction.** A transaction is one connection and cannot be used by two goroutines.
+  Do not fan out inside a use case's `Execute` on its transaction: read what you need first, then
+  decide.
+
+This form is all or nothing: the first error cancels the rest. When every item should report its own
+outcome while the others carry on, that is what `fw.EachClient` does for clients; for other items,
+collect an error per slot instead of returning it.
+
+## The Context in log lines
+
+Log lines about one request or one job should carry the same client and correlation id, so you can
+find every line a request produced. This section describes the Go helpers for that.
+
+In Go, `cx.LogAttrs()` returns the `Context`'s fields as `slog` attributes: `client`,
+`correlation_id`, and the principal, its kind, the actor, the application, causation and execution ids
+when present. `fw.WithLogContext(ctx, cx)` places the `Context`'s fields on a `context.Context`, so that
+a line logged with it (`log.InfoContext(ctx, ...)`) carries them without the call site adding them.
+Nothing of the `Context` but these log fields is ever read back from `ctx`: no rule, permission or
+client is decided from it, and the `Context` itself stays an explicit argument.
+
+The subject name and the tier are never added to log attributes; the subject name is a person's name.
 
 ## What uses it
 
-- **Use cases** take a `Context` on every run. The client scopes every read and write; the principal
+- **Use cases** take a `Context` on every run (`useCases.run(useCase, context, command)` in Java). The client scopes every read and write; the principal
   and ids go into event metadata and the audit row. See [Write path](/framework/core/write-path/).
 - **Locks** can be client-scoped. See [Locks](/framework/core/locks/).
 - **Outbox rows** use the client id value as the payload's `clientCode`, except in the `_platform` context, where
   the payload has no `clientCode`.
+
+## Common mistakes
+
+- **A platform id where the client code belongs.** Putting `clt_0HZ...` into a `Context`'s client
+  compiles and runs, but the outbox then writes events the platform cannot attribute to the client
+  you meant. Build the client from the client's code; see [What goes in a client
+  id](#what-goes-in-a-client-id).
+- **A `default` branch over the principal kind.** `FIELD_WORKER` is a real kind, a person with no
+  platform authority who belongs to one client. A `switch` that sends it to a `default` treating it
+  as `USER` gives a field worker a user's treatment. Name every kind; the Go linter's exhaustive check
+  flags a missing case.
+- **Setting the kind, subject name or tier before the principal.** `withPrincipal` clears them, so
+  set the principal first. In Java, giving any of them without a principal is
+  `IllegalArgumentException`.
+- **Checking permissions by string equality.** A held permission can be a wildcard
+  (`billing:*:view`), so `permissions().contains("billing:invoice:view")` misses it. Use
+  `hasPermission`, which applies the platform's matching rule.
+- **Treating the tier as a permission.** `isPlatformOperator()` says who the principal is. Whether
+  it may do something is a permission check.
+- **Assuming `forClient` checks anything.** It copies the context for another client and nothing
+  more; the use case's `authorize` is what decides.
+- **Expecting the kind, subject name or tier in events.** None of them is written to the outbox. If
+  an event needs one, put it in the event's own payload.
+
+## Testing
+
+Build the `Context` a test needs directly, as in [Building one](#building-one), with the client code,
+principal and permissions the scenario calls for. For HTTP tests, a context resolver that returns one
+fixed context ([In an HTTP request](#in-an-http-request)) stands in for the auth module.
+[Testing](/framework/testing/testing/) covers running use cases and handlers with it.
 
 Specification: [Core](/framework/specs/core/).

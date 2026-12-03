@@ -2,35 +2,100 @@
 title: "Per-client settings"
 description: "Values that differ per client and change at run time: settings defined in code with a default and a rule, stored as one row per client, read directly and written by an ordinary use case."
 sources:
-  - "fw:docs/guide/client-settings.md"
-  - "fw:docs/guide/go/client-settings.md"
   - "fw:docs/contracts/client-settings.md"
   - "fw:framework-client-settings/src/main/java/io/flowcatalyst/framework/settings"
   - "fw:go/clientsettings"
+  - "fw:examples/tickets-trial/src/main/java/io/flowcatalyst/framework/examples/ticketstrial/TicketSettings.java"
+  - "fw:docs/contracts/write-path.md"
+  - "fw:framework-client-settings/src/test/java/io/flowcatalyst/framework/settings/ClientSettingsTest.java"
+  - "fw:go/clientsettings/clientsettings_test.go"
 ---
 
 import { TabItem } from '@astrojs/starlight/components';
 import LangTabs from '../../../../components/LangTabs.astro';
 
-A value that differs per client, that someone changes while the application runs and that the
-application reads when it works for that client: a ticket service's SLA minutes, an invoice prefix, a
-retention period. The framework keeps these in one table, `fw_client_settings`, and lets you **define
-each setting in code**; reading and writing are the [write path](/framework/core/write-path/) you
-already use.
+Most services serve many clients, and clients want things done their way: a ticket service's SLA
+minutes, an invoice number prefix, a retention period. These values differ per client, someone with
+the right permission changes them while the application runs, and the application reads them when it
+works for that client. Without help, every application builds the same machinery for them: a table, a
+repository, SQL, an aggregate, a use case, an event, an endpoint and a page, all for a handful of
+numbers.
+
+The framework supplies the part that is the same everywhere. It keeps the values in one table,
+`fw_client_settings`, and lets you **define each setting in code**, with its type, its default and a
+rule for what is acceptable. Reading is one call; writing is an ordinary use case on the [write
+path](/framework/core/write-path/) you already use, so a change is validated, authorised, versioned,
+audited and announced as an event like any other.
 
 This is not configuration. Configuration holds the settings of a service or a connection and varies per
 deployment ([Configuration](/framework/core/config/)); a per-client setting varies per client within
 one deployment and lives in the database. The normative rules are in the [client settings
 specification](/framework/specs/client-settings/).
 
+## When to use a per-client setting, and when not
+
+Use one for a small business value that a client (or an operator on its behalf) may change, that has a
+sensible default for clients who never set it, and that your code reads when it works for that client.
+
+| You want to | Use instead | Why |
+|---|---|---|
+| Vary a value per deployment (a URL, a pool size, a timeout) | [Configuration](/framework/core/config/) | It is the same for every client and read at start-up |
+| Keep a client's credential (a password, an API key) | [Per-client secrets](/framework/core/secrets/), with the secret's reference stored as a setting | Settings are stored as plain JSON; secrets stay in a store built for them |
+| Switch a capability on or off, roll it out gradually or keep a kill switch | [Feature flags](/framework/core/feature-flags/) | Flags are for toggles and small closed variants and are evaluated in memory; settings are business values read from the database |
+| Manage per-client values through the platform rather than the application | [Platform config](/framework/flowcatalyst/platform-config/) | That configuration lives on the platform and is edited there |
+| Filter, sort or join on the value across clients ("every client with a 30-day retention") | A real column on your own table | Settings are a JSON object per client, made for reading one client's values, not for queries across clients |
+| Keep a list that grows with use (a client's sites, its users) | Your own aggregate and table | All of a client's settings are one row with one version, loaded and saved whole; every change to such a list would conflict with any other change to that client's settings |
+
+## How it works
+
+All of a client's settings are **one row** in `fw_client_settings`, holding a JSON object from setting
+key to value, and that row is **one aggregate** with one version. A client with no row, or with no
+value for a key, gets the setting's default. Definitions live in code; only values live in the
+database, so adding a setting needs no migration.
+
+Reading goes straight to the database every time and returns the client's value or the default. A
+write is a use case of yours: it loads the row (or an empty one at version 0 for a client that never
+set anything), changes one or more values, which runs each setting's rule, and saves the row in the
+same transaction as the event and the audit row.
+
+```mermaid
+sequenceDiagram
+  participant U as Your use case
+  participant R as Settings repository
+  participant DB as fw_client_settings
+  U->>R: forClient(client)
+  R->>DB: read the client's row
+  DB-->>R: row at version 7 (or none: empty, version 0)
+  U->>U: with(SLA, value) runs the rule
+  U->>R: plan: save settings, event, audit row
+  R->>DB: update where version = 7 (or insert)
+  DB-->>U: committed, or STALE_AGGREGATE if someone saved first
+```
+
+The diagram shows one write: the row is read with its version, the change is checked by the setting's
+rule, and the save only succeeds if nobody else saved the row in between. If someone did, the use case
+fails with `STALE_AGGREGATE` and nothing is written.
+
+What can go wrong, and what happens:
+
+- **A value breaks the setting's rule.** `with` refuses it. Check it first in the use case's validate
+  step so the caller gets a `VALIDATION` error with the rule's message.
+- **Two writes for one client at once.** The second gets `STALE_AGGREGATE`, or `UNIQUE_VIOLATION` if
+  both were the client's first write. See [One row per client](#one-row-per-client).
+- **A stored value no longer fits the type** (after an incompatible change to the type). Reading it is
+  an error naming the key and the client. It is never replaced by the default silently, because a
+  silent default would hide a defect and could quietly change how that client is served.
+
 The table, the migration and the JSON are shared by Java and Go: module id `client-settings`, table
-`fw_client_settings` (`client_id`, `version`, `settings` JSONB), one row per client. A Go service can
-take over a Java service's database.
+`fw_client_settings` (`client_id`, `version`, `settings` JSONB), one row per client. The stored JSON is
+an object from key to value, `{"tickets.sla": {...}}`. The migration file is one shared file, checked
+byte for byte in both languages, and the history row Go writes equals Java's. A Go service can take
+over a Java service's database.
 
 ## Define a setting
 
-A setting is a constant: a key, the type of its value (anything the language's JSON library reads and
-writes), the default a client gets until it sets one, and an optional rule. The key matches
+You define each setting once, as a constant next to the code that uses it. A setting is a constant: a
+key, the type of its value (anything the language's JSON library reads and writes), the default a client gets until it sets one, and an optional rule. The key matches
 `[a-z][a-z0-9._-]{0,99}` and is yours to namespace (`tickets.sla`). The rule returns a message that is
 safe to show a person, or nothing when the value is fine; the default must satisfy it. Two definitions
 with the same key would share a value, so keep each key in one place.
@@ -67,7 +132,8 @@ The rule returns `Optional<String>`.
 
 ## Wire it
 
-List the module after the database module. It adds the migration and provides the repository and store.
+The module creates the table through a migration, so it must be wired before the first read. List the
+module after the database module. It adds the migration and provides the repository and store.
 
 <LangTabs>
 <TabItem label="Go">
@@ -98,6 +164,9 @@ Add the `framework-client-settings` artifact (it is in the BOM), then:
 
 ## Read
 
+Read a setting where you need its value, for the client you are working for. You get the client's own
+value or the default; you never need to check which.
+
 <LangTabs>
 <TabItem label="Go">
 
@@ -125,14 +194,27 @@ key and the client.
 
 A read goes to the database on every call: there is **no cache**, so cache a hot read yourself. A
 client with no row, or no value for the key, gets the default. A decoding failure is never replaced by
-the default silently. Extra fields in a stored JSON object are ignored, so a value type can gain
-fields.
+the default silently. A value type can change shape without breaking reads: extra fields in a stored
+JSON object are ignored, so it can lose fields, and a field the stored JSON does not have reads as zero
+(or null), so it can gain them. That zero is **not** the default's value for that field, so a value
+type that gains a field needs a plan for the clients that already have a stored value.
+
+### Reading once, or every time
+
+Decide when a value should be read. Reading it at the moment of use means a change applies
+immediately, to work already in progress as well. If that is wrong for your domain, read it once and
+record the result on your own record. The tickets example does this: it reads the client's SLA when a
+ticket is opened and fixes the ticket's deadline then, so a later change to the SLA applies to tickets
+opened afterwards and never moves the deadline of an open one.
 
 ## Write: an ordinary use case
 
 The framework supplies the aggregate and its repository, not a use case or an endpoint: who may change
 which setting, what event it raises and what the form looks like are yours. The repository returns the
 client's row, or an empty aggregate at version 0 that the plan inserts.
+
+The steps are always the same: load the client's settings, derive the changed settings with `with` or
+`without`, and return a plan that saves them together with your event.
 
 <LangTabs>
 <TabItem label="Go">
@@ -173,13 +255,21 @@ From `TicketUseCases`:
 
 The settings, the event and the audit row commit in one transaction; a failed run writes nothing.
 
-**One row per client.** All of a client's settings are one aggregate with one version. Two people
-changing two settings of the same client at the same moment conflict and the loser gets
-`STALE_AGGREGATE` (give the use case a retry policy if that matters); in exchange a use case can change
-several settings atomically. Two first writes for a client at once: the second is `UNIQUE_VIOLATION`
-and the caller tries again.
+### One row per client
+
+All of a client's settings are one aggregate with one version. Two people changing two settings of
+the same client at the same moment conflict and the loser gets `STALE_AGGREGATE` (give the use case a
+retry policy if that matters); in exchange a use case can change several settings atomically, and a
+client's settings never end up half changed. Two first writes for a client at once: the second is
+`UNIQUE_VIOLATION`, which the conflict policy does not retry, and the caller tries again.
+
+The alternative, a row per client and key, would avoid that conflict but lose the atomic change of
+several settings and cost a read per key.
 
 ## Language differences
+
+Java and Go read and write the same rows, so a Go service can take over a Java service's database. The
+differences are at the edges, in how unusual stored JSON is read:
 
 - Integers: Go reads a JSON number with a zero fraction (`12.0`) as an integer, as Jackson does, for
   `int`, `int32` and `int64`; a real fraction is an error (Jackson truncates it) and a JSON string
@@ -187,8 +277,43 @@ and the caller tries again.
   and missing ones are zero, as in Java.
 - A stored JSON `null` is the default in Go's `Read` and `Get`; Java's `ClientSettings.get` returns
   `null` for it.
-- The text Go sends to PostgreSQL has sorted keys; the conformance vector compares `jsonb`, which does
-  not keep key order or number spelling.
+- The text Go sends to PostgreSQL has sorted keys, and Java's key order is unspecified. This makes no
+  difference to what is stored: the column is `jsonb`, which keeps neither key order nor number
+  spelling, and the shared test cases compare the stored `jsonb`.
+
+## Common mistakes
+
+- **Calling `with` without validating first.** `with` throws (`IllegalArgumentException` in Java, an
+  error in Go) when the rule refuses. In Java the runner turns an exception from `execute` into an
+  `INTERNAL` error whose message is not the rule's, so the person sees a failure, not the reason. Run `setting.check(value)` (Go `Setting.Check`) in the use case's validate step, so a person gets a
+  `VALIDATION` error with the rule's message.
+- **Defining one key in two places.** Both definitions read and write the same stored value. If their
+  types differ, one of them fails to decode it. Keep each key in one place.
+- **Changing a setting's type incompatibly.** Every client with a stored value then fails to read it,
+  with an error rather than the default. Keep the JSON shape compatible, or move the stored values
+  forward yourself before the new code reads them.
+- **Adding a field and expecting the default to fill it.** Existing stored values read the new field
+  as zero or null. Treat zero as "not set" in the type, or update the stored values.
+- **Reading on a hot path.** There is no cache, so every read is a query. Read once per unit of work
+  (a request, a job) or cache it yourself.
+- **Relying on a stored JSON `null` (Java).** `ClientSettingsStore.get` gives the default for it, but
+  `ClientSettings.get` on a loaded aggregate returns `null`. Go returns the default in both.
+- **Putting a secret in a setting.** Settings are stored as plain JSON. Store a secret's reference
+  instead ([Per-client secrets](/framework/core/secrets/)).
+- **Expecting the framework to provide the endpoint or page.** It provides the aggregate, the
+  repository and the store; who may change a setting, the event and the form are yours.
+
+## Testing
+
+Test your settings and the use case that writes them against a real PostgreSQL, through the use case
+runner, as for any aggregate ([Testing](/framework/testing/testing/)). The framework's own tests show
+what is worth covering: Java's `ClientSettingsTest` (14 tests on PostgreSQL) checks defaults, typed
+read-back, client isolation, the rule, `without`, an undecodable value, a value type that changes shape,
+the key rules, the version check, two first writes, the refusal of another client's settings, one
+transaction and rollback, and that a find is scoped to the client. Removing the `client_id` filter or
+the version check makes tests fail. Go's `clientsettings_test.go` covers the same ground and checks the
+stored rows against the shared test cases that Java's rows are checked against. The tickets example's
+use-case, API and browser tests exercise the same through its SLA page.
 
 ## What it does not do
 
@@ -196,5 +321,6 @@ No cache, no framework endpoint, admin page or per-setting permission (the appli
 no change history beyond the audit rows of your use cases, no list of every setting (declare the list
 where a page needs one), no encrypted values (use [per-client secrets](/framework/core/secrets/)), and
 not the platform's per-client configuration (see [Platform
-config](/framework/flowcatalyst/platform-config/)). The specification marks "one row per client, no
-cache, an undecodable value is an error" as provisional rulings.
+config](/framework/flowcatalyst/platform-config/)). One row per client, no cache, and an undecodable
+value being an error are deliberate choices recorded in the specification, not gaps waiting to be
+filled.

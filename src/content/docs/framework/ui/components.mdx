@@ -1,0 +1,285 @@
+---
+title: "Component catalogue"
+description: "Every UI component of the framework in one list: what the server-rendered kit (templ, JTE and Datastar) provides, which components are web components, and the matching part of the Nuxt UI package."
+sources:
+  - "fw:ui-kit/components/README.md"
+  - "fw:ui-kit/components/code-editor.md"
+  - "fw:ui-kit/components/diagram.md"
+  - "fw:ui-kit/fixtures/README.md"
+  - "fw:go/ui/kit/conformance_test.go"
+  - "fw:docs/contracts/server-rendered-ui.md"
+  - "fw:docs/ui/nuxt-native.md"
+  - "fw:ui/packages/ui/src/index.ts"
+---
+
+Before you write a control of your own, check whether the framework already has it. A kit component
+arrives escaped, accessible, translated into the kit's languages, working without JavaScript where its
+spec allows, and tested in both Go and Java against the same fixtures. A hand-written one starts with none
+of that, and two applications that each write their own dialog end up with two dialogs that fail
+differently.
+
+The framework's components exist in up to three forms. This page lists every component once and says
+which forms it has, how each one works (and so what happens when the script does not load), and which of
+two similar components to choose.
+
+| Form | What it is | Where it is described |
+|---|---|---|
+| **Server-rendered** | A templ component in Go (`go/ui/kit`) and a JTE template in Java (`framework-ui`). Both render the same HTML from the same [UI kit](/framework/ui/ui-kit/) spec, and both pass the same fixtures. Behaviour is the browser's own, or Datastar attributes | [Server-rendered pages](/framework/ui/server-rendered/) |
+| **Web component** | A custom element with a script of its own, used inside a server-rendered page for the few things HTML and Datastar cannot do | [Web components](#web-components) below |
+| **Nuxt UI package** | A Vue part of `@flowcatalyst/ui` (named `Fw...`), or a Nuxt UI component used directly (named `U...`) | [The Nuxt UI package](/framework/ui/ui-package/) |
+
+## How to read the tables
+
+The **Behaviour** column says what makes a server-rendered component work. It is the mechanism its
+spec names:
+
+| Behaviour | Meaning |
+|---|---|
+| Native | Plain HTML and CSS: a link, a form, `<details>`, `<dialog>`, `popover`. Works without JavaScript |
+| Datastar | Datastar attributes and signals in the page: open and close, a selected tab, a filter, a dirty form |
+| Server patch | A Datastar request that the server answers with a patch of the same template |
+| Web component | A custom element; the component still renders a native fallback |
+
+The behaviour tells you what a component needs and how it degrades. A **Native** component works with
+no script at all. A **Datastar** behaviour needs the Datastar script the page already loads, but no server
+round trip; without the script the component falls back to its plain HTML (every option of a search
+select is a visible link, for example). A **Server patch** needs a route of yours that answers the
+Datastar request with a patch: the kit renders the markup, but the endpoint, its permission check and its
+validation are your handler's job. The kit's rule is to prefer the native mechanism, and use Datastar only
+for state the browser does not hold (a selected tab, a collapsed sidebar, the record in a drawer, a dirty
+form).
+
+In the **Nuxt UI package** column, a dash means the package has no named part for it. A Vue
+application then composes it from Nuxt UI, or does without.
+
+**Server-rendered symbol naming:** In Go (`go/ui/kit`), each component is a PascalCase templ
+function with a matching `<Name>Props` struct (for example `@kit.FormDialog(kit.FormDialogProps{...})`).
+In Java (`framework-ui`), each component is a camelCase static method on `Kit` taking a PascalCase
+record in `Props` (for example `Kit.formDialog(new Props.FormDialog(...), body)`).
+
+## Form controls
+
+| Component | Server-rendered | Behaviour | Nuxt UI package |
+|---|---|---|---|
+| Input | Yes | Native | `UInput` |
+| Textarea | Yes | Native | `UTextarea` |
+| Select | Yes | Native | `USelect` |
+| Checkbox | Yes | Native | `UCheckbox` |
+| Switch | Yes | Native | `USwitch` |
+| Radio group | Yes | Native | `URadioGroup` |
+| Label, field, field group, form field | Yes | Native | `UFormField` |
+| Search input | Yes | Native | `UInput` |
+| Filter select | Yes | Native | `USelect` |
+| Password input | Yes | Datastar | - |
+| Secret reference input | Yes | Native | - |
+| Date range (two native date inputs) | Yes | Native, Datastar | `UInputDate` with `range` |
+| Autocomplete | Yes | Native, server patch | `UInputMenu` |
+| Search select (one choice with search) | Yes | Native, Datastar, server patch | `USelectMenu` |
+| Multi-select (checklist with search) | Yes | Native, Datastar, server patch | `USelectMenu` with `multiple` |
+| Pick list (two panes) | Yes | Datastar | `FwPickList` |
+| Toggle and toggle group | Yes | Native | `FwToggleGroup` |
+| Form section | Yes | Native | `FwFormSection` |
+| Form dialog (create or edit in a modal) | Yes | Datastar, server patch, native post | `FwFormDialog` |
+| Dirty form (Save enabled on change) | Yes | Datastar | `useDirtyForm` |
+| Form page (a form that is not a modal) | No | | `FwFormPage` |
+
+## Buttons and menus
+
+| Component | Server-rendered | Behaviour | Nuxt UI package |
+|---|---|---|---|
+| Button, icon button | Yes | Native | `UButton` |
+| Legacy button | Yes | Native | - |
+| Dropdown menu | Yes | Native | `UDropdownMenu` |
+| Row actions | Yes | Native, Datastar | `FwRowActions` |
+
+## Feedback
+
+| Component | Server-rendered | Behaviour | Nuxt UI package |
+|---|---|---|---|
+| Alert | Yes | Native | `UAlert` |
+| Badge | Yes | Native | `UBadge`, `FwStatusBadge` |
+| Tag | Yes | Native | `UBadge` |
+| Flash banner, flash message, flash stack | Yes | Native, Datastar, server patch | `useFlash` with `FwAnnouncer` |
+| Spinner | Yes | Native | The `loading` prop of a component |
+| Skeleton | Yes | Native | `USkeleton` |
+| Progress | Yes | Native | `UProgress` |
+| Empty state | Yes | Native | `UEmpty` |
+
+## Dialogs and overlays
+
+| Component | Server-rendered | Behaviour | Nuxt UI package |
+|---|---|---|---|
+| Dialog | Yes | Datastar opens a native `<dialog>` | `UModal` |
+| Alert dialog | Yes | Datastar opens a native `<dialog>` | `FwAlertDialog` |
+| Confirm dialog | Yes | Datastar opens a native `<dialog>` | `useConfirm` |
+| Permission-denied dialog | Yes | Native, server patch | - |
+| Sheet | Yes | Datastar opens a native `<dialog>` | `USlideover` |
+| Drawer (record drawer) | Yes | Datastar | `FwRecordDrawer` |
+| Tooltip | Yes | Native (CSS only) | `UTooltip` |
+| Hover card | Yes | Native (CSS only) | - |
+
+## Tables and lists
+
+| Component | Server-rendered | Behaviour | Nuxt UI package |
+|---|---|---|---|
+| Table, row, head cell, cell | Yes | Native | `UTable` |
+| Sortable header, empty row | Yes | Native | `UTable` |
+| Data table (the list page) | Yes | Datastar | `FwListPage` |
+| Table toolbar | Yes | Native, server patch | `FwTableToolbar` |
+| Pagination (numbered pages) | Yes | Native | `UPagination` |
+| Paginator | Yes | Native | `FwPaginator` |
+| Cursor pager | Yes | Native | `FwCursorPager` |
+| Tabs | Yes | Datastar, or native links | `UTabs` |
+| Tab list (ARIA tabs kept in the URL) | Yes | Datastar, native links | `UTabs` |
+| Detail field | Yes | Native | `FwDetailList`, `FwDetailField` |
+
+## Content and display
+
+| Component | Server-rendered | Behaviour | Nuxt UI package |
+|---|---|---|---|
+| Code block | Yes | Native, Datastar (copy) | `FwCodeBlock` |
+| JSON block | Yes | Native | `FwJsonBlock` |
+| Code chips | Yes | Native | `FwCodeChips` |
+| Code editor | Yes | Web component | - |
+| Diagram | Yes | Web component | - |
+| Markdown (sanitised) | Yes | Native (rendered on the server) | - |
+| Local time | Yes | Datastar | `FwLocalTime` |
+| Local number, local money, local quantity | Yes | Datastar | - |
+| Accordion | Yes | Native | `UAccordion` |
+| Avatar | Yes | Native | `UAvatar` |
+| Breadcrumb | Yes | Native | `UBreadcrumb` |
+| Card | Yes | Native | `UCard` |
+| Kbd | Yes | Native | `UKbd` |
+| Separator | Yes | Native | `USeparator` |
+
+## Layout and pages
+
+| Component | Server-rendered | Behaviour | Nuxt UI package |
+|---|---|---|---|
+| App shell, sidebar, user menu | Yes | Datastar | `FwAppShell` |
+| Page header | Yes | Native | `UPageHeader` |
+| Theme picker (system, light, dark), in the user menu | Yes | Datastar | `FwColorModeButton` |
+| Standalone page, signed-out, sign-in failed and unavailable pages | No | | `FwStandalonePage`, `FwSignedOutPage`, `FwSignInFailedPage`, `FwUnavailablePage` |
+| Admin shell and the standard admin pages | No | | `FwAdminShell`, `standardAdminPages` |
+
+The kit also holds a spec for a second sidebar (`sidebar`). It has no fixture, so neither
+implementation is required to render it; use the app shell.
+
+## Choosing between similar components
+
+Several components look alike in the tables above. The kit's specs say what each one is for; this is the
+short version for the server-rendered kit.
+
+**Choosing one value or several:**
+
+- **Select**: a native `<select>` for a short list. Where the browser supports it (Chromium), it gets a
+  styled picker.
+- **Filter select**: a select in a list's filter row that submits its GET form on change, so the URL holds
+  the list's state. Its empty option clears the filter.
+- **Search select**: one value from a list long enough to need a search box. In link mode choosing
+  navigates; in form mode the options are radios that post their value. See [the search select on the forms
+  page](/framework/ui/forms/#search-select-in-a-server-rendered-form).
+- **Autocomplete**: one value from a set too large to render as a select. The user types, and the
+  server sends the suggestions that match. What the form posts is the input's value, so the server resolves
+  and validates it on submit.
+- **Multi-select**: any number of values. The checkboxes share one `name`, so a GET form puts every chosen
+  value in the URL (`?app=orders&app=billing`).
+- **Pick list**: the two-pane picker for assigning many items (roles, application access), normally inside a
+  dialog. Save stays disabled until the selection changes.
+
+**Panels over the page:**
+
+- **Dialog**: a modal panel in the middle of the page.
+- **Alert dialog**: a dialog that asks for a decision, with no light dismiss (a click outside does not close
+  it). **Confirm dialog** is the confirm-then-POST form of it.
+- **Form dialog**: the pattern for every create and edit form; see [forms](/framework/ui/forms/#server-rendered-forms).
+- **Sheet**: a modal panel that slides in from an edge.
+- **Drawer**: a **non-modal** panel over a list. The list stays scrollable and clickable underneath, and
+  clicking another row switches the record. Use it for a record's details next to its list; use a sheet
+  when the panel must block the page.
+
+**Paging:**
+
+- **Pagination**: page links only (previous, numbered pages, next), with no rows-per-page choice.
+- **Paginator**: first, previous, numbered, next and last links, a rows-per-page select and a "Showing x to y
+  of n" report. It needs the total count.
+- **Cursor pager**: "Newest" and "Older" for lists paged by a key (keyset pagination) rather than by page
+  number. Each page has its own URL, and the browser's Back button is "newer".
+
+**Tabs:** **Tab list** is the accessible tab pattern, with arrow-key navigation and the active tab kept in the
+URL (`?tab=attempts`) so a reload or a shared link opens the same tab. Use it in drawers and detail pages.
+**Tabs** stays for plain, link-style switching.
+
+**Feedback:** the **flash stack** is the one region per page for feedback after an action ("Pool saved",
+"Could not save"); handlers append to it with a patch, and it also shows a generic message when a request
+fails in a way the handler could not answer, so a failed click is never silent. The **flash banner** is for a
+one-shot message rendered with a full page after a post/redirect/get.
+
+## Web components
+
+Two components are custom elements. Each one wraps a native fallback that the server renders, so
+the page is usable before the script loads and when it does not load at all.
+
+| Element | What it does | Fallback | Script |
+|---|---|---|---|
+| `<fc-code-editor>` | An editor for JSON, YAML or plain text with line numbers, bracket matching, folding and highlighting (CodeMirror 6). It is one form field: it posts under its `name` and binds to a Datastar signal like any input | A `<textarea>` | `fc-code-editor.js` |
+| `<fc-diagram>` | Draws a Mermaid diagram from its source text, in Mermaid's strict security level. The server sends only the source | The source text in a `<details>` | `fc-diagram.js`, which loads the Mermaid bundle |
+
+The rules for them:
+
+- A component never writes a `<script>` element. The **page** names the script it needs by asset
+  name, and the layout writes it as a module script in the head. See
+  [Server-rendered pages](/framework/ui/server-rendered/#pages-one-template-a-full-page-or-a-patch).
+- The scripts are files the framework serves from the application's own origin. Nothing is loaded
+  from another site.
+- Neither element uses a shadow root. The kit's stylesheet styles them, and the page policy
+  (`style-src 'self'`) does not allow a component to add a `<style>` element.
+- You use them through the kit components **Code editor** and **Diagram**, in Go and in Java. You
+  do not write the element by hand.
+
+The Nuxt UI package has no part for either.
+
+## Not in the server-rendered kit
+
+The kit has no component for these today. In a server-rendered page use the browser's own control
+where one exists (`<input type="date">`, `<input type="time">`, `<input type="number">`,
+`<input type="file">`), inside the kit's field components.
+
+| Missing from the kit | Nuxt UI package |
+|---|---|
+| Date picker and calendar | `UInputDate`, `UCalendar` |
+| Time input | `UInputTime` |
+| Number input with steppers | `UInputNumber` |
+| Tag input | `UInputTags` |
+| File upload | `UFileUpload` (not verified under the strict content policy) |
+| Stepper | `UStepper` |
+| Tree | `UTree` |
+| Context menu | `UContextMenu` |
+| Command palette | `UCommandPalette` |
+| Timeline | `UTimeline` |
+| Charts | - |
+
+The missing pages are listed under [Layout and pages](#layout-and-pages): a server-rendered
+application writes its own sign-out and failure pages and its own admin pages.
+
+When you build a missing control yourself inside a server-rendered page, follow the kit's rules: prefer the
+browser's own control, keep user data out of Datastar expressions, and give it a signal name of its own.
+
+## Common mistakes
+
+- **Two components with one signal name.** Datastar signals are global to the page; two search selects, two
+  dirty forms or two tab sets with the same `signal` share their state. Give every stateful instance its own
+  name.
+- **Writing `<fc-code-editor>` or `<fc-diagram>` by hand, or a `<script>` for it.** Use the kit components and
+  name the script on the page; the component never emits one.
+- **A sheet where a drawer belongs.** A sheet is modal and blocks the list; the drawer leaves it usable.
+- **A flash banner for feedback after a Datastar action.** The banner is rendered with a full page; after an
+  action, append to the flash stack.
+- **Plain tabs where keyboard and screen-reader users need real tabs.** Use the tab list.
+- **Using the spec-only `sidebar`.** It has no fixture and no guaranteed renderer; use the app shell.
+
+## See also
+
+- [UI overview](/framework/ui/overview/): choosing between the two UIs.
+- [UI kit and brand theming](/framework/ui/ui-kit/): the specs, the fixtures and the tokens.
+- [Server-rendered UI](/framework/specs/server-rendered-ui/): the normative text.

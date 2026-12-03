@@ -6,16 +6,22 @@ sources:
   - "fw:ui-kit/components/README.md"
   - "fw:ui-kit/components/app-shell.md"
   - "fw:ui-kit/components/_conventions.md"
-  - "fw:docs/guide/go/ui-templ.md"
-  - "fw:docs/guide/ui-jte.md"
   - "fw:docs/ui/nuxt-native.md"
   - "fw:ui/packages/ui/src/theme/theme.css"
   - "fw:ui/packages/ui/src/theme/index.ts"
   - "fw:ui/packages/ui/src/vite.ts"
+  - "fw:ui-kit/fixtures/README.md"
+  - "fw:docs/contracts/server-rendered-ui.md"
 ---
 
 import { TabItem } from '@astrojs/starlight/components';
 import LangTabs from '../../../../components/LangTabs.astro';
+
+The framework renders server-side screens from two languages, Go and Java, and a page should look and behave
+the same whichever language renders it: the orders demos in both languages share their pages, URLs, element
+ids and signals, so one browser check runs against both. That only works if the components are written down
+once, independently of either language, and both implementations are checked against the same text. The UI
+kit is that text.
 
 The **UI kit** (`ui-kit/` in the framework repository) is a language-neutral set of components in plain
 **HTML, Tailwind CSS and Datastar**: no Node at run time, no JavaScript files, behaviour carried by
@@ -25,7 +31,12 @@ fixture identically.
 
 For the Nuxt UI package the kit is a **checklist of behaviours** rather than a markup contract: the specs'
 purpose, variants, states, behaviour and accessibility sections and the colour tokens apply, the golden HTML
-does not.
+(the exact expected markup in the fixtures) does not.
+
+You read the kit when you write a server-rendered page and want to know exactly what a component renders and
+how it behaves, when you need a component the kit does not have and want to build it the kit's way, or when
+you build a Vue screen and want to know which behaviours FlowCatalyst users expect. This page also covers
+brand theming for both UIs.
 
 ## What is in the kit
 
@@ -49,6 +60,18 @@ Each spec states its purpose, exact HTML, parts and options, accessibility and b
 
 ## Conventions
 
+The kit's conventions decide where each behaviour lives. Every spec marks each behaviour with one of three
+mechanisms:
+
+| Mark | Mechanism | Needs |
+|---|---|---|
+| (a) | The browser: `<details>`, `<dialog>`, `popover`, native inputs and forms, links, CSS `:hover`, `:focus-within`, `:has()` | Nothing; works without Datastar |
+| (b) | Datastar attributes only, in the browser: signals, `data-show`, `data-bind`, `data-on` and the like | The Datastar script; no server round trip |
+| (c) | A Datastar action (`@get`, `@post`, ...) that the server answers with patches | A server endpoint per action |
+
+Prefer (a), use (b) only for state the browser does not hold, and use (c) for anything that needs data the page
+does not have. The full rules:
+
 1. **Prefer the browser.** `<details>`, `<dialog>`, `popover`, native inputs, links, forms and CSS `:has()`.
 2. **Datastar only where state is needed**: selected tab, sidebar collapse, drawer record, client filter and
    sort, dirty form, pick list, dialog open and close. Server round trips are `@get`, `@post` and
@@ -59,6 +82,12 @@ Each spec states its purpose, exact HTML, parts and options, accessibility and b
    fallback (a `<textarea>`, the source text) that works without the script.
 5. **Accessibility is part of the spec**: roles, labels, focus order and keyboard operation.
 6. **Signals are page-global**: give every stateful instance its own signal name.
+
+Two further rules in the conventions bite often. **Datastar attribute values are code**: user text never goes
+into an expression, only into plain attributes read with `el.dataset`. And **Tailwind only emits classes it
+finds** in the files it scans: a template directory of your own is added with an `@source` line, and classes
+from a spec are concatenated, not merged, so overriding a base class needs the higher-specificity `[&]:` form
+(for example `[&]:max-w-[450px]`).
 
 ## Brand and theming
 
@@ -107,8 +136,10 @@ page re-colours the shell by setting them on `:root` in its own stylesheet:
 | `--fc-topbar-background` | `linear-gradient(90deg, #102a43 0%, #0a1929 100%)` (below 768px) |
 | `--fc-sidebar-accent` | `#47a3f3` (the bolt, the current item, focus outlines) |
 
-The values are CSS. If they come from configuration, validate them as a colour or gradient before writing
-them into a `<style>`; never write free text there.
+The values are CSS custom properties served in your application's stylesheet (inline `<style>`
+elements are blocked by the server-rendered CSP `style-src 'self'`). If values come from
+configuration, validate them strictly as a colour or gradient before serving them in a stylesheet;
+never write free text into CSS.
 
 Light and dark mode come from the `fc_theme` and `fc_scheme` cookies, rendered by the server (see [server-rendered
 pages](/framework/ui/server-rendered/#theme-icons-and-the-stylesheet)). An application with its own
@@ -140,13 +171,32 @@ name and a navigation list filtered by permission).
 
 ## Fixtures and conformance
 
+A **fixture** is one test case for a component: the props as JSON and the HTML the component must render for
+them (the golden HTML). The golden HTML is written by hand from the spec, never generated from a renderer, so a
+renderer cannot pass by agreeing with itself.
+
 Each fixture directory holds props JSON and the expected HTML. Both implementations decode the props
 strictly (an unknown property fails the case), fill only slots the component has, and compare with the golden
 HTML after a normaliser. They check both directions: a fixture without a renderer fails, and a renderer
 without a fixture fails. A new component therefore arrives as a spec, fixtures, and a renderer in each
-language in the same change.
+language in the same change, with the spec and the fixtures written first.
 
 The normaliser sorts each element's attributes, collapses whitespace in attribute values and in text, and keeps class token order. A `style` value is compared without a trailing `;` (`height: 32px` equals `height: 32px;`), because a template engine may end every style value with one.
+
+## Common mistakes
+
+- **A Tailwind class that does nothing.** The class appears only in your templates, which the stylesheet build
+  does not scan. Add an `@source` line for your template directory to your stylesheet's input file.
+- **A class that does not override the kit's.** Spec classes are concatenated, not merged; use the `[&]:` form.
+- **Writing configuration text into a `<style>`.** Validate a brand colour or gradient as a colour before writing
+  it; never write free text there.
+- **One signal name for two components.** Signals are global to the page.
+- **Expecting the Nuxt UI package to render the kit's markup.** It follows the specs' behaviours, with Nuxt UI's
+  own markup and a colour palette one shade darker.
+- **Changing a component's markup in an application and expecting the fixtures to cover it.** A copy of the kit
+  (Go only) is yours to maintain; the fixtures describe the module's kit. See [pages with your own
+  kit](/framework/ui/server-rendered/#go-pages-with-your-own-kit).
+- **Inlining an SVG logo.** Give it as `logoSvg` and the kit writes it as an image, so nothing in it can run.
 
 ## Third-party notices
 

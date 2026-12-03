@@ -1,12 +1,16 @@
 ---
 title: "Background work and metrics"
-description: "Named loops with fixed-delay schedules, health, lock-gated single-replica runs, and metrics: counters, gauges and timers, naming and cardinality rules, built-in metrics and the Prometheus endpoint."
+description: "When to use a background loop and when not; fixed-delay schedules, failure, shutdown, health and lock-gated runs; choosing, naming and bounding metrics; built-in metrics and the Prometheus endpoint."
 sources:
-  - "fw:docs/guide/background-and-metrics.md"
-  - "fw:docs/guide/go/core.md"
   - "fw:docs/contracts/background-and-metrics.md"
+  - "fw:go/background/api.go"
+  - "fw:go/locks/declare.go"
   - "fw:framework-core/src/main/java/io/flowcatalyst/framework/metrics"
   - "fw:go/background"
+  - "fw:go/background/jitter_test.go"
+  - "fw:go/errlog/errlog.go"
+  - "fw:framework-core/src/main/java/io/flowcatalyst/framework/core/LoopOptions.java"
+  - "fw:framework-core/src/test/java/io/flowcatalyst/framework/core/LoopJitterTest.java"
   - "fw:go/metrics"
   - "fw:go/httpfw/declare.go"
   - "fw:framework-http-jetty/src/main/java/io/flowcatalyst/framework/http/jetty/JettyHttpModule.java"
@@ -15,26 +19,57 @@ sources:
 import { TabItem } from '@astrojs/starlight/components';
 import LangTabs from '../../../../components/LangTabs.astro';
 
-Two things every service needs, owned by the framework: **loops** that run work again and again (a
-sweeper, a retry pass, a cache refresh) and **metrics** (counters, gauges, timers, a Prometheus
-endpoint). Both are part of the core and always available. The normative rules are in the [background
-and metrics specification](/framework/specs/background-and-metrics/).
+Most services have some work that nobody asks for: a sweeper that closes abandoned carts, a pass that
+retries failed exports, a cache that must be refreshed every minute. Written by hand, each of these is
+a goroutine or a thread with a `sleep` in it, and each gets the hard parts wrong in its own way: it
+starts before the database is ready, it keeps running while the service shuts down, it dies on a panic
+and nobody notices, and with three replicas it runs three times. Every service also needs to tell its
+operators how it is doing (requests per route, how long use cases take, how often a loop fails) without
+each team inventing its own names and blowing up its monitoring with a label per user.
+
+The framework owns both: **loops** that run work again and again, with health checks, metrics, an
+orderly start and stop and an optional lock so that one replica does each run; and **metrics**
+(counters, gauges, timers and a Prometheus endpoint) with naming rules and a hard bound on the number
+of series. Both are part of the core and always available. This page explains when a loop is the right
+tool, how loops behave when runs fail or the service stops, how to choose and name a metric, and how to
+expose them. The normative rules are in the [background and metrics
+specification](/framework/specs/background-and-metrics/).
+
+## When to use a loop, and when not to
+
+Use a loop for work that should run **repeatedly at a steady pace** for as long as the service runs, and
+that does not belong to any one request: a sweep over expired records, a retry pass, a cache refresh, a
+partition check, flushing a buffer every few seconds. Add the [lock gate](#one-replica-at-a-time-the-lock-gate)
+when only one replica should do each run.
+
+Some work looks like a loop but has a better home:
+
+| You want to | Use instead | Why |
+|---|---|---|
+| Run something at a calendar time ("every night at 02:00", "on the first of the month") | A platform [scheduled job](/framework/flowcatalyst/receivers/#scheduled-jobs) | A loop has a fixed delay between runs, not a clock time, and restarts move it; the platform fires each slot of a cron once, to one replica |
+| Do something a fixed time after a change ("remind in three days") | A [durable timer](/framework/core/events-and-outbox/#durable-timers): a dispatch job with `ScheduledFor` (Go) | It is written with the change, survives restarts and fires once; a loop polling a due-date table adds load and needs a lock |
+| React to a change in another service or another part of your own | A [dispatch job](/framework/core/events-and-outbox/#dispatch-jobs) or an event subscription handled by a [receiver](/framework/flowcatalyst/receivers/) | The work runs when there is something to do, with retries per job, instead of polling for it |
+| Write out what requests buffered, once, when the service stops | A shutdown action (Go `b.OnShutdown`, Java a module's `shutdown` hook) | Loops stop first, before the server has drained, so a last loop run would miss the final requests; shutdown actions run after the drain |
+| Keep browsers up to date | [Push](/framework/web/push/) | Pushes are sent when the data changes, not on a timer |
+| Delete old rows from a large, append-only table | The [partition manager](/framework/core/partitions/) | Dropping a partition is cheap; a `DELETE` sweep over a large table is not |
 
 ## Loops
 
 A loop is a named task the framework runs on a schedule, with health, metrics, graceful shutdown and an
-optional lock so that only one replica does each run.
+optional lock so that only one replica does each run. You register it once, at start-up; the framework
+decides when it runs.
 
 <LangTabs>
 <TabItem label="Go">
 
-Register a loop on the `Boot` with `b.Loop(name, background.Options, func)`:
+Register a loop on the `Boot` with `b.Loop(name, background.Options, func)`. It returns nothing: an
+invalid name, a duplicate or an option out of range is a start-up problem, so the application refuses
+to start and says which loop is wrong.
 
 ```go
-b.Loop("sweeper", background.Options{Interval: 50 * time.Millisecond, Gate: gate},
-	func(ctx context.Context, _ background.Tick) error {
-		<-ctx.Done()
-		return nil
+b.Loop("stale-cleanup", background.Options{Interval: 5 * time.Minute, Gate: gate},
+	func(ctx context.Context, tick background.Tick) error {
+		return cleaner.SweepExpired(ctx, tick.Fence())
 	})
 ```
 
@@ -46,6 +81,7 @@ gate admitted the run). A long task checks the context and returns. The options 
 |---|---|
 | `Interval` | the wait after a run ends before the next starts: 10 ms to 24 h |
 | `InitialDelay` | the wait before the first run (default none) |
+| `Jitter` | spreads each wait between runs: `Interval` lengthened or shortened by a random amount up to `Jitter` (default zero; must be less than `Interval`; the initial delay is not spread) |
 | `Gate` | decides before each run whether it may run (nil: always) |
 | `Critical` | makes the `background:<name>` health check critical |
 | `DownAfter` | consecutive failed runs that make the check down: 1 to 1000, zero means 3 |
@@ -54,26 +90,35 @@ gate admitted the run). A long task checks the context and returns. The options 
 </TabItem>
 <TabItem label="Java">
 
-Register a loop in `boot` (or later) through `app.get(Background.class)`:
+Register a loop in `boot` (or later) through `app.get(Background.class)`. An invalid or duplicate name
+is an `IllegalArgumentException`, and registering after the application began closing is an
+`IllegalStateException`:
 
 ```java
 app.get(Background.class)
     .loop(
-        "flaky",
-        LoopOptions.every(FAST).downAfterFailures(3),
-        tick -> {
-          if (fail.get()) {
-            throw new IllegalStateException("secret detail: password=hunter2");
-          }
-        });
+        "stale-cleanup",
+        LoopOptions.every(Duration.ofMinutes(5)).downAfterFailures(3),
+        tick -> cleaner.sweepExpired(tick.fencingToken()));
 ```
 
 The task gets a `LoopTick`: `loop()`, `run()` (1, 2, ...), `fencingToken()` (present when a lock gate
 admitted the run) and `stopping()`, which turns true when shutdown begins; a long run should check it
 and return.
 
+`LoopOptions` is a record built from `LoopOptions.every(interval)` and copied by its methods:
+`.initialDelay(d)`, `.jitter(d)`, `.gatedBy(gate)`, `.downAfterFailures(n)`, `.stuckAfter(d)` and
+`.critical()`. `jitter` is a record component after `initialDelay`; the constructor without it still
+exists and means no jitter.
+
 </TabItem>
 </LangTabs>
+
+### How a loop runs, fails and stops
+
+The rules below are what let you predict a loop's behaviour. In short: a loop starts only once the
+whole application is up, never overlaps itself, survives an ordinary failure, and is the first thing to
+stop at shutdown.
 
 - **Names** match `[a-z][a-z0-9-]*` (at most 100 characters) and are unique.
 - **When it runs.** Loops registered during start-up begin only after **every** module has started, so
@@ -87,6 +132,109 @@ and return.
   failed run and a **panic** is recovered, logged, and ends the loop with its health check down.
 - **Shutdown.** Loops stop **first**, before any module's shutdown hook. A waiting loop ends at once; a
   running task gets `app.shutdown.drain`, then it is interrupted (Java) or left behind with a warning.
+  Stopping first means a loop never runs against a database pool or a client that has already been
+  closed.
+- **No last run at shutdown.** A loop does not run once more when the service stops: loops stop before
+  the server drains, so a last run would miss what the requests still in flight do. Work that must
+  happen once at the end (writing out what requests buffered) is a shutdown action (Go `b.OnShutdown`,
+  which runs after the server drained; Java a module's `shutdown` hook).
+- **Spreading replicas.** Replicas started together run their loops in step, which can put a burst
+  of load on a shared database every interval. Jitter (Go `Jitter`, Java `.jitter(d)`) lengthens or
+  shortens each wait by a random amount up to its value, so the runs drift apart. See [Spreading runs
+  with jitter](#spreading-runs-with-jitter).
+
+#### Spreading runs with jitter
+
+Jitter is zero by default, which means every wait is exactly the interval. It must be zero or more and
+less than the interval; anything else is refused when the loop is registered (Go: a start-up problem;
+Java: `IllegalArgumentException` with the message `loop jitter must be zero or more and less than the
+interval`). The initial delay is never spread, so a loop with an initial delay still waits exactly that
+long before its first run.
+
+<LangTabs>
+<TabItem label="Go">
+
+A loop that runs every 40 to 80 seconds, one second after start (the options from
+`go/background/jitter_test.go`):
+
+```go
+b.Loop("spread", background.Options{
+	Interval:     time.Minute,
+	Jitter:       20 * time.Second,
+	InitialDelay: time.Second,
+}, task)
+```
+
+</TabItem>
+<TabItem label="Java">
+
+A loop that waits 20 to 100 ms between runs and exactly 150 ms before the first (from `LoopJitterTest`):
+
+```java
+app.get(Background.class)
+    .loop(
+        "spread",
+        LoopOptions.every(Duration.ofMillis(60))
+            .jitter(Duration.ofMillis(40))
+            .initialDelay(Duration.ofMillis(150)),
+        tick -> starts.add(System.nanoTime()));
+```
+
+</TabItem>
+</LangTabs>
+
+Use jitter on loops that every replica runs against a shared resource (a database, a partner's API),
+so the replicas' runs do not arrive together every interval.
+
+#### What a failed run logs
+
+A failed run is one ERROR line that names the loop and the run and carries the fields of the error:
+`error` (the error's full text) and `error_type` (the type that failed, found beneath any wrapper that
+only adds context, so a wrapped import error is reported as the import error's type). A failed turn of
+`PerClient.each` / `EachClient` is logged the same way (see
+[Context](/framework/core/context/)). Search your logs by `error_type` to group failures by cause
+rather than by message text. In Go each run is also the root span of a trace of its own, `loop {name}`, and its
+lines carry that trace's id; the error fields, the log settings and the spans are described on
+[Tracing and logging](/framework/core/tracing-and-logging/).
+
+<LangTabs>
+<TabItem label="Go">
+
+The message is `loop run failed` with the attributes `loop`, `run`, `error`, `error_type` and any
+fields the error itself adds (`errlog.Attrs`). From the jitter test, a task that returns
+`fmt.Errorf("nightly import: %w", &importError{file: "rates.csv"})` logs:
+
+```text
+msg="loop run failed" loop=importer run=1 error="nightly import: import of rates.csv failed" error_type=*background_test.importError
+```
+
+A run cancelled because the application is stopping is logged at DEBUG, not as a failure line.
+
+</TabItem>
+<TabItem label="Java">
+
+The message keeps its text, `loop <name> run <n> failed`; the exception is the line's throwable, so its
+stack trace follows. From `LoopJitterTest`, a task that throws
+`new RuntimeException("nightly import", new ImportException("rates.csv"))` logs (as slf4j-simple
+prints it):
+
+```text
+[loop-importer] ERROR io.flowcatalyst.framework.core.Background - error=nightly import: import of rates.csv failed error_type=io.flowcatalyst.framework.core.LoopJitterTest$ImportException loop importer run 1 failed
+```
+
+and a turn of `PerClient.each` that throws the same logs `work for client <client> failed` with the
+same two fields.
+
+</TabItem>
+</LangTabs>
+
+#### Choosing the interval
+
+The interval is the pause *after* a run, so a run that takes 20 seconds on a 30-second interval starts
+again every 50 seconds or so. Pick it from how stale the result may become, not from how long the work
+takes. A run should be small enough to finish well inside the drain at shutdown; work through a large
+backlog in batches over several runs rather than in one long run, and check the stop signal (Go: the
+context; Java: `tick.stopping()`) between batches.
 
 ### Health
 
@@ -98,12 +246,20 @@ never its message, because health is served without authentication.
 The check is **informational** by default (reported, never makes the application not ready); mark the
 loop critical (`.critical()` in Java, `Critical: true` in Go) to make it decide readiness.
 `app.health.critical` and `app.health.informational` override either way (see [health
-checks](/framework/core/modules-and-lifecycle/)).
+checks](/framework/core/modules-and-lifecycle/#health-checks)).
+
+Keep most loops informational. A critical check that goes down takes the replica out of rotation, which
+helps only when restarting or replacing the replica would fix the problem. A sweeper that fails because
+the database is briefly unreachable is better reported than allowed to make every replica not ready at
+once. Mark a loop critical when the service is genuinely broken without it. A run skipped by the lock
+gate does not count as a failure; a run that lost its lock does.
 
 ### One replica at a time: the lock gate
 
-With several replicas, each runs every loop. To have only one do each run, gate the loop with a lock
-(see [Locks](/framework/core/locks/)).
+With several replicas, each runs every loop. That is right for work that is local to the replica
+(refreshing its own cache) and wrong for work on shared data (a sweep over a table, a call to a
+partner), which would then run once per replica and race itself. To have only one replica do each run,
+gate the loop with a lock (see [Locks](/framework/core/locks/)).
 
 <LangTabs>
 <TabItem label="Go">
@@ -113,7 +269,8 @@ gate, err := locks.ServiceGate(all, "sweeper", 5*time.Second)
 ```
 
 `locks.ServiceGate(all, name, lease)` gates on the default lock store with the service key `name`;
-`locks.NewGate(lock, key, lease)` takes any lock and key. A gate implements `background.Gate` and
+`locks.NewGate(lock, key, lease)` takes any lock and key. The lease is 100 ms to 24 h, and
+`ServiceGate` fails when no lock instance is configured. A gate implements `background.Gate` and
 decides each run: `Ran`, `Skipped` or `Lost`.
 
 </TabItem>
@@ -130,7 +287,8 @@ bg.loop(
     });
 ```
 
-`LockGate.of(store, key, lease)` takes any store and key. A gate is a `LoopGate`: `enter(loop, work)`
+`LockGate.of(store, key, lease)` takes any store and key. `LockGate.service` throws
+`IllegalStateException` when no lock instance is configured. A gate is a `LoopGate`: `enter(loop, work)`
 returns `Ran`, `Skipped(reason)` or `Lost`.
 
 </TabItem>
@@ -143,12 +301,41 @@ counts as `lost` (a failure for health): it ran without exclusion. Pass the fenc
 the run writes so a write from a run that lost its lock can be refused. A lock store that is down is a
 failed run.
 
+Be precise about what the gate promises: **no two replicas run the loop at the same time**. It does not
+share one schedule between them. A replica that asks while another holds the lock skips; one that asks
+after the other has finished (and released the lock) runs. With short runs and several replicas, the
+work can therefore run more often than the interval suggests, so write it to be cheap and harmless when
+there is nothing to do (a sweep that finds no rows). Do not read `skipped` as a problem: on a gated loop
+with several replicas it is the normal case. Choose the lease as on the [locks page](/framework/core/locks/#taking-a-lock): it is
+how long the lock outlives a replica that crashed mid-run, not a limit on how long the run may take.
+
 A loop that works per client does the fan-out inside its tick: see [Context](/framework/core/context/).
 
 ## Metrics
 
-An instrument is a **family** with fixed label names; you ask for the series for a set of label values
-and record on it, and may keep the series for hot paths. A family without labels records directly.
+Metrics are numbers a monitoring system scrapes and graphs over time: how many requests, how long they
+took, how many runs failed. The framework records the common ones for you ([built-in
+metrics](#built-in-metrics)), so before adding your own, check whether they already answer the
+question. Add a metric for something your operators will watch or alert on: orders placed per channel,
+how long an export takes, how deep a queue is. A metric is not a log: it says *how many* and *how long*,
+never *which one*. To find out which order failed, log it.
+
+The application has one registry, which the framework creates and passes to you; there is no global
+registry. An instrument is a **family** with fixed label names (the dimensions you will want to break
+it down by); you ask for the series for a set of label values and record on it, and may keep the series
+for hot paths. A family without labels records directly.
+
+### Choosing an instrument
+
+- A **counter** only goes up: things that happened (`app_orders_total`, `app_exports_failed_total`).
+  Monitoring derives rates from it.
+- A **gauge** is a value that goes up and down: a current level (`app_queue_depth`). When the value is
+  cheap to read, a **callback gauge** reads it when the metrics are exported, so it is never stale and
+  you never forget to update it.
+- A **timer** records durations as a histogram: how long something took (`app_export_seconds`). Give it
+  buckets around the durations you care about; the default buckets run from 5 ms to 10 s (`0.005, 0.01,
+  0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10` seconds), and you may give up to 50 bounds, positive and
+  strictly increasing.
 
 <LangTabs>
 <TabItem label="Go">
@@ -166,7 +353,8 @@ err = reg.GaugeFunc("app_pool_size", "Pool size.", func() float64 { return float
 ```
 
 The instruments are `Counter` (`Inc`, `Add`), `Gauge` (`Set`, `Add`), `GaugeFunc` (read when exported)
-and `Timer` (`Record`); each family has `With(values...)` for a series. Go has no `removeSeries`
+and `Timer` (`Record`); each family has `With(values...)` for a series. `metrics.WritePrometheus(w,
+snapshot)` writes the text format, the same bytes as the Java writer. Go has no `removeSeries`
 equivalent.
 
 </TabItem>
@@ -200,7 +388,7 @@ Checked when the instrument is created (an error from the constructor, in Java a
 
 - names `[a-z][a-z0-9_]*`, at most 200 characters; counters end in **`_total`**, timers in
   **`_seconds`** (they record seconds), gauges in neither. Prefix with your component (`orders_`);
-  `fw_` is the framework's.
+  `fw_` is the framework's and applications must not use it.
 - help text 1 to 500 characters; at most 10 label names, `[a-z][a-z0-9_]*`, not `le`, `quantile` or
   starting with `__`;
 - creating an instrument again with the same definition returns the same family; a different help,
@@ -214,6 +402,14 @@ At run time recording **never throws** for a label *value*: `null` becomes empty
 `fw_metrics_dropped_series_total{metric="..."}`, and logged once. So never use ids, request paths, user
 input or exception messages as label values.
 
+The reason for the bound: every distinct combination of label values is a separate series, which the
+service holds in memory and the monitoring system stores for as long as it keeps data. A label such as
+an order id creates a new series for every order, so memory and storage grow with traffic until
+something falls over. The bound turns that slow failure into a visible one: the dropped-series counter
+goes up and the new combinations are simply not recorded. Good labels have a small, fixed set of
+values: a channel, an outcome, a route pattern, a loop name. Per-client labels are acceptable only when
+the number of clients is small and known; a client that leaves can be removed (Java `removeSeries`).
+
 ### Drivers
 
 | `app.metrics.driver` | Behaviour |
@@ -221,14 +417,18 @@ input or exception messages as label values.
 | `memory` (default) | in-process; a snapshot and the Prometheus endpoint read it |
 | `noop` | records nothing; names are still checked |
 
+Keep `memory` unless nothing will ever read the metrics. `noop` still checks names and labels, so a
+wrong name fails in tests with either driver, but the endpoint then serves nothing, and start-up warns
+when the endpoint is enabled with it.
+
 ### Built-in metrics
 
 | Name | Type | Labels |
 |---|---|---|
 | `fw_http_server_requests_total` | counter | `method`, `route`, `status` |
 | `fw_http_server_request_duration_seconds` | timer | `method`, `route` |
-| `fw_usecase_runs_total` | counter | `usecase`, `outcome` (`committed` or the failure kind: `validation`, `authorization`, `not_found`, `conflict`, `business_rule`, `internal`) |
-| `fw_usecase_duration_seconds` | timer | `usecase` (all attempts) |
+| `fw_usecase_runs_total` | counter | `usecase`, `outcome` (`committed`, `no_change` (not released yet) or the failure kind: `validation`, `authorization`, `not_found`, `conflict`, `business_rule`, `internal`) |
+| `fw_usecase_duration_seconds` | timer | `usecase` (all attempts, retries and their waits included) |
 | `fw_background_runs_total` | counter | `loop`, `outcome` (`success`, `failure`, `skipped`, `lost`) |
 | `fw_background_run_duration_seconds` | timer | `loop` (skipped runs are not timed) |
 | `fw_metrics_dropped_series_total` | counter | `metric` |
@@ -236,10 +436,20 @@ input or exception messages as label values.
 `route` is the matched route **pattern** (`/orders/{id}`), or `<unmatched>`, so a scan of random paths
 cannot create series.
 
+A few useful readings of these: a rising `fw_usecase_runs_total{outcome="conflict"}` on one use case
+means concurrent writers on the same aggregates, or unique violations, which are counted as conflicts
+too (for the first, consider a `retry` [conflict policy](/framework/core/write-path/#conflict-policy)); `outcome="internal"` is always worth an alert;
+`fw_background_runs_total{outcome="lost"}` means a gated loop ran without exclusion; and any increase of
+`fw_metrics_dropped_series_total` means a label with too many values.
+
+Go also times every database statement and reports on its own tracing (`fw_db_*` and
+`fw_tracing_*`); those metrics are listed on [Tracing and logging](/framework/core/tracing-and-logging/#metrics).
+
 ### The Prometheus endpoint
 
 Off by default; metrics reveal routes and volumes, so exposing them is your decision. The HTTP module
-mounts it:
+mounts it. Turn it on where a Prometheus server (or a compatible agent) scrapes the service, and set a
+bearer token unless the path is reachable only from inside your network:
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -254,11 +464,12 @@ http:
     path: /internal/metrics
 ```
 
-With a token set, scrapes need `Authorization: Bearer <token>` (compared in constant time); otherwise
-`401`. Start-up warns when the endpoint is enabled without a token, or with the `noop` driver. The body
+With a token set, scrapes need `Authorization: Bearer <token>` (compared in constant time; Go compares
+SHA-256 digests of the two); otherwise `401`. Start-up warns when the endpoint is enabled without a token, or with the `noop` driver. The body
 is the Prometheus text format 0.0.4; timers appear as histograms (`_bucket`, `_sum`, `_count`). Java
-and Go write the same text byte for byte (numbers in Java's `Double.toString` form), checked by a
-conformance vector.
+and Go write exactly the same text (numbers in Java's `Double.toString` form), and a shared conformance
+test checks it, so dashboards and alerts keep working when a service moves from one language to the
+other.
 
 ```
 fw_http_server_requests_total{method="GET",route="/ping",status="200"} 1
@@ -287,3 +498,32 @@ loop runs on real time).
 
 </TabItem>
 </LangTabs>
+
+## Common mistakes
+
+- **A plain goroutine or thread with a sleep instead of a loop.** It has no health check, no metrics,
+  starts before the application is ready and does not stop in order at shutdown. Register a loop.
+- **Ignoring the stop signal in a long run.** At shutdown a running task gets `app.shutdown.drain` to
+  return; after that Java interrupts it and Go leaves it behind with a warning. Check the context (Go)
+  or `tick.stopping()` (Java) between batches.
+- **Expecting a final run at shutdown.** There is none. Put "write out what is left" in a shutdown
+  action, which runs after the server has drained.
+- **Panicking in a Go loop.** A returned error is a failed run and the loop carries on, but a panic is
+  recovered, logged and **ends the loop**, with its health check down for good. Return errors; do not
+  panic. (In Java an `Error`, such as running out of memory, ends the loop the same way.)
+- **Shared work without the lock gate.** Every replica runs every loop. A sweep over a shared table or a
+  call to a partner needs the [lock gate](#one-replica-at-a-time-the-lock-gate), and the run should pass
+  the fencing token to what it writes.
+- **Reading the lock gate as "once per interval across replicas".** It stops runs overlapping; it does
+  not divide the schedule. For work at a calendar time, use a platform scheduled job.
+- **Polling a due-date table for deadlines.** Use a [durable
+  timer](/framework/core/events-and-outbox/#durable-timers) (Go) instead.
+- **Marking every loop critical.** A transient database problem then makes every replica not ready at
+  once. Keep loops informational unless the service cannot work without them.
+- **Ids, paths or user input as label values.** The family fills up at `app.metrics.max-series` and new
+  combinations are silently dropped (counted in `fw_metrics_dropped_series_total`).
+- **Wrong suffixes.** A counter that does not end in `_total`, a timer that does not end in `_seconds`
+  or a gauge that ends in either is refused when it is created; so is a name starting with anything but
+  a lower-case letter.
+- **Exposing the endpoint without a token.** Start-up warns; anyone who can reach the path can read
+  your routes and volumes.

@@ -1,20 +1,30 @@
 ---
 title: "UI overview"
-description: "The two UI options of the framework: the shared Nuxt UI package as the primary choice, and optional server-rendered pages with templ or JTE plus Datastar."
+description: "The two UI options of the framework: server-rendered pages with templ or JTE plus Datastar, which are the default, and the shared Nuxt UI package as the second option."
 sources:
   - "fw:ui/README.md"
   - "fw:ui-kit/README.md"
   - "fw:docs/ui/nuxt-native.md"
-  - "fw:docs/guide/ui-jte.md"
-  - "fw:docs/guide/go/ui-templ.md"
-  - "fw:docs/guide/static-assets-and-spa.md"
   - "fw:docs/contracts/server-rendered-ui.md"
+  - "fw:docs/contracts/static-assets-and-spa.md"
+  - "fw:docs/implementation-plan.md"
+  - "fw:go/ui/fwui/live.go"
+  - "fw:framework-ui/src/main/java/io/flowcatalyst/framework/ui/PushLive.java"
+  - "fw:CLAUDE.md"
 ---
 
-The framework gives an application two ways to build its screens. They are independent: pick one per
-application, and nothing else in the framework depends on the choice.
+Most services on the framework need screens: a list of orders with filters, a form to create one, a
+detail page with a drawer, a few confirmation dialogs, a page an operator watches while work comes in.
+Without a shared approach, every team picks its own front-end stack and writes its own escaping and
+content policy, its own way of showing a validation error next to a field, its own session-expired
+handling and its own polling loop for "live" data, and every application ends up looking and failing
+differently.
 
-| | **Nuxt UI package** (primary) | **Server-rendered pages** (optional) |
+The framework gives an application two supported ways to build its screens, both held to one set of
+component specifications. This page explains what each is, who it suits, how to choose, and what to do
+when neither fits. The pages it links to cover each option in depth.
+
+| | **Nuxt UI package** (second option) | **Server-rendered pages** (default) |
 |---|---|---|
 | What you write | Vue 3 single-file components | Go templ components or Java JTE templates |
 | Build | Node 24, pnpm, Vite | None beyond the language's own build (templ generates Go; JTE compiles during the Maven build) |
@@ -25,10 +35,19 @@ application, and nothing else in the framework depends on the choice.
 | Shared admin pages | Yes ([admin](/framework/web/admin/)) | No |
 | Page | [The UI package](/framework/ui/ui-package/) | [Server-rendered pages](/framework/ui/server-rendered/) |
 
+**Server-rendered pages are the framework's default UI.** New UI work lands there first, in Go and
+then in Java, and new pages are specified for the server-rendered kit first. The Nuxt UI package
+stays supported as the second option, together with the shared admin pages built on it. The
+[component catalogue](/framework/ui/components/) lists every component and the forms it has:
+server-rendered, web component, and Vue.
+
 Both options are fed by the same sources of truth: the [UI kit](/framework/ui/ui-kit/) specs are a
 behaviour checklist for both, and the same message catalogs drive [languages](/framework/ui/i18n/).
 
 ## Which to choose
+
+Most of the decision comes down to four questions: who the pages are for, how much happens in the
+browser between two server round trips, what the team already knows, and what the build can carry.
 
 Choose the **Nuxt UI package** when the application needs any of:
 
@@ -45,7 +64,49 @@ and live patches on top.
 Server-rendered pages are available in both languages: the Go module `go/ui` (templ) and the Java module
 `framework-ui` (JTE). They render the same kit markup, so a page behaves the same in either.
 
+The same choice, question by question:
+
+| Question | Points to server-rendered pages | Points to the Nuxt UI package |
+|---|---|---|
+| Who uses the pages? | Staff and operators working through lists, forms and records | Users who need a richer client: long-lived client-side state, many controls on one screen |
+| How interactive between round trips? | Open a drawer, filter a list, submit a form: each step can be a server patch | Work that must happen in the browser without asking the server, or components the kit lacks (charts, date pickers, rich tables) |
+| What does the team know? | Go or Java, HTML and a little Datastar; no front-end build to learn | Vue 3, TypeScript and Vite |
+| What must the build carry? | Only the language's build: templ output is committed Go, JTE compiles in Maven, and the kit's stylesheet is committed | Node 24 and pnpm in CI, and the generated client kept in step with the OpenAPI document |
+| Whose content does a page show? | The application's own data, and Markdown, which the kit sanitises on the server | Markup or rich text written by users, where the stricter script policy matters |
+| Do you want the standard admin pages? | Not available here; you write your own | Included ([admin](/framework/web/admin/)) |
+
+Neither option adds a separate front-end deployment. The SPA is the router's fallback inside the
+application's own server (see [static assets and the SPA](/framework/web/static-assets-and-spa/)), and
+server-rendered pages are ordinary routes, so both are served from the application's own process and
+origin.
+
+### When neither fits: your own kit or your own front end
+
+There are two ways to step outside the two options, with different costs.
+
+- **Your own look on the server-rendered plumbing (Go only).** When you only want different colours,
+  fonts or spacing, link one more stylesheet after the kit's. When you want different component markup,
+  a different shell or different flash messages, keep your own copy of the kit and render through it;
+  the document, the page policy, the flash cookie and the patches stay the module's. You then merge the
+  module's kit fixes by hand, and the shared fixtures no longer describe your copy. The Java module has
+  no such options. See [pages with your own kit](/framework/ui/server-rendered/#go-pages-with-your-own-kit).
+- **A different single-page application.** The framework serves one built Vite application (an
+  `index.html` and its hashed files) as the router's fallback, under the strict policy by default. It does
+  not have to be built on the Nuxt UI package, but then you give up the `Fw*` parts, the standard admin
+  pages and the Vite plugin that makes Nuxt UI pass the strict policy. A build that cannot run under the
+  strict policy has to opt out to the weaker baseline policy in code (see [security
+  headers](/framework/web/static-assets-and-spa/#security-headers)).
+
+The framework specifies no components for either of these. The [component
+catalogue](/framework/ui/components/) and the [kit specs](/framework/ui/ui-kit/) are still a useful
+checklist of the behaviours FlowCatalyst screens are expected to have.
+
 ## How the pieces fit
+
+The diagram shows the two routes side by side. On the Nuxt route a Vue application in the browser calls
+the server through a client generated from the server's OpenAPI document. On the server-rendered route
+templates are rendered on the server and Datastar applies the patches the server sends back. Both end at
+the same application server.
 
 ```mermaid
 flowchart LR
@@ -53,11 +114,12 @@ flowchart LR
     V[Vue app<br/>@flowcatalyst/ui] --> C[Generated client<br/>@flowcatalyst/api-runtime]
   end
   subgraph ssr [Server-rendered route]
-    T[templ / JTE pages<br/>kit components] --> D[Datastar patches]
+    T[Browser<br/>HTML + Datastar] --> H[Page handlers<br/>templ / JTE + kit]
   end
-  C --> S[Application server<br/>typed operations]
-  D --> S
-  S --> O[OpenAPI document]
+  C --> API[Typed operations<br/>JSON API]
+  API --> Domain[Application server<br/>use cases & queries]
+  H --> Domain
+  API --> O[OpenAPI document]
   O -.generates.-> C
 ```
 
@@ -69,10 +131,44 @@ flowchart LR
 - The server serves a built Nuxt application, and the assets for server-rendered pages, through
   [static assets and the SPA](/framework/web/static-assets-and-spa/).
 
+## Keeping a screen current: push, not polling
+
+A board of open orders or a queue an operator watches has to change when the data changes. The tempting
+way is a fixed-interval refresh in the page: reload the list every few seconds. That costs a query per
+open page per interval whether anything changed or not, and the page is still up to one interval behind.
+
+The framework's way is [push](/framework/web/push/): the code that changes the data publishes a push, and
+only the pages watching that topic refresh.
+
+- **Nuxt UI package:** `useLiveList` and `useLiveRecord` keep a list or a record current from a push
+  stream. See [reading pushes in a Vue app](/framework/web/push/#reading-pushes-in-a-vue-app).
+- **Server-rendered pages:** a bridge watches push topics on the server and sends Datastar patches down
+  one open stream, re-rendering only the fragment you name (Go `fwui.Live`, Java `PushLive.stream`). It
+  is not in a released version yet. See [live updates from
+  push](/framework/ui/server-rendered/#live-updates-from-push).
+
+Write a fixed-interval refresh only where no push exists for the data. The server-rendered bridge falls
+back to a periodic refresh by itself (every 15 seconds by default) when push is not available, so you do
+not need to write that fallback.
+
 ## Branding
 
 Both options can carry an application's own brand (name, logo, colours). The mechanism differs and is
 covered on the [UI kit](/framework/ui/ui-kit/#brand-and-theming) page.
+
+## Common mistakes
+
+- **Choosing server-rendered pages for user-written markup.** The page policy allows `'unsafe-eval'`
+  because Datastar needs it, so a page that shows other people's markup has a weaker second line of
+  defence. Render user text as text and user Markdown through the kit's sanitising Markdown component, and
+  choose the Nuxt UI package if users write rich content.
+- **Expecting the standard admin pages on a server-rendered application.** They are Vue pages in
+  `@flowcatalyst/ui` only.
+- **Polling for live data.** Use push, as above.
+- **Expecting Java to take your own copy of the kit.** Only the Go module renders through another kit;
+  `framework-ui` renders with its own templates.
+- **Writing a component the kit already has.** Check the [component catalogue](/framework/ui/components/)
+  first; a kit component is already escaped, accessible, translated and tested in both languages.
 
 ## Specifications
 

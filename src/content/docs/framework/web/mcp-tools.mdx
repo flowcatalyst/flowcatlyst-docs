@@ -1,0 +1,408 @@
+---
+title: "MCP tools for agents"
+description: "Serve some of an application's typed operations to an AI agent as Model Context Protocol tools: when to do it, how a tool call runs the operation's own route, naming and marking tools, signing an agent in through the platform, permissions as scopes, the required rate limit, settings, the committed tool list, common mistakes and testing. Go only so far."
+sources:
+  - "fw:docs/contracts/mcp.md"
+  - "fw:go/mcp"
+  - "fw:go/mcp/mcp_test.go"
+  - "fw:go/mcp/interop/interop_test.go"
+  - "fw:go/httpfw/call.go"
+  - "fw:go/examples/orders-demo/orders/api.go"
+  - "fw:go/examples/orders-demo/ordersweb/app.go"
+  - "fw:go/examples/orders-demo/ordersweb/web_test.go"
+  - "fw:go/examples/orders-demo/web/mcp-tools.json"
+---
+
+import { TabItem } from '@astrojs/starlight/components';
+import LangTabs from '../../../../components/LangTabs.astro';
+
+A support team wants an AI assistant that can look up a customer's orders and cancel one when asked.
+The order service already has an HTTP API for exactly that. Without anything else, someone has to
+write the assistant a client for that API, describe every endpoint to the model by hand, and keep the
+description true as the API changes. Worse, the shortcut people reach for is a second, "internal" way
+into the data for the assistant, which skips the permission checks and the audit record the API has.
+
+The **Model Context Protocol** (MCP) is the standard way for an agent (a model that can call tools) to
+ask a server which tools it has and to call them. The framework's MCP module serves **some of your
+typed operations as MCP tools**. You name the operations an agent may use; the framework describes
+them to the agent from the schemas you already have, and a tool call runs the operation itself, with
+its permission check, its validation, its use case and its audit record.
+
+This page explains when to offer tools, how a call runs, how to name and mark a tool, how an agent
+signs in, and what goes wrong.
+
+:::note[Go only]
+The MCP module is built in Go (`go/mcp`) and is not yet in a release. **Java does not have it yet.**
+:::
+
+## When to offer tools, and when not to
+
+Offer a tool when an agent should be able to do, for a signed-in principal, something your HTTP API
+already lets that principal do: read a record, list records, place or change one.
+
+| You want to | Use instead | Why |
+|---|---|---|
+| Let an agent read the platform's own data (event types, subscriptions, roles) | The [platform's MCP server](/platform/mcp/) | That data is the platform's. This module serves your application's domain |
+| Give an agent something no HTTP operation does | Write the [typed operation](/framework/web/typed-operations-and-openapi/) first, then name it as a tool | A tool is always an operation. There is no second kind of handler to keep correct |
+| Expose the whole API to agents | Name the tools one by one | Nothing becomes a tool because it exists. Each tool is a decision, with a description written for a model |
+| Call another service's tools from your application | Not provided | The module is a server only; it has no MCP client |
+| Stream progress, or offer files and prompts | Not provided | Only tools are served, and every answer is one JSON object |
+| Let an agent act with more rights than any person or integration has | Do not | An agent's reach is its roles, as for any principal |
+
+## How a tool call runs
+
+A tool is a [typed operation](/framework/web/typed-operations-and-openapi/) plus a name and a
+description. When an agent calls it, the module turns the arguments into the HTTP request the operation
+expects and runs the operation's **own route** inside the process: the route's middleware, the
+permission check, parameter and body validation, your handler, and whatever the handler does (a use
+case, its events, its audit row). The answer becomes the tool's result.
+
+```mermaid
+sequenceDiagram
+  participant Agent
+  participant MCP as POST /mcp
+  participant Route as The operation's route
+  participant UC as Use case
+  Agent->>MCP: tools/call cancel_order, with a bearer token
+  MCP->>MCP: token to Context, endpoint permission, limit, tool permission
+  MCP->>Route: the operation's request, in process
+  Route->>Route: route middleware, permission, validation
+  Route->>UC: the handler
+  UC-->>Route: result
+  Route-->>MCP: status and JSON
+  MCP-->>Agent: tool result
+```
+
+The diagram shows one call: the endpoint resolves the caller and checks its permissions, then hands the
+request to the same route an HTTP caller would reach, and wraps what comes back.
+
+What this gives you, and what to expect:
+
+- **One path to the data.** The operation's handler cannot tell an HTTP call from a tool call. The
+  [`Context`](/framework/core/context/) is the caller's (client, principal, permissions), the
+  correlation id is the MCP request's, and the trace continues.
+- **One validator.** The module does not validate arguments against the schema it publishes. It builds
+  the request and the route validates it as always, so a tool and its HTTP operation can never disagree
+  about what is valid.
+- **One description.** A tool's input and output schemas are copied from the application's OpenAPI
+  document. Change a field of a request type and the tool's schema changes with it.
+- **No state.** The endpoint keeps nothing between requests: no session, no stream. Any replica answers
+  any request.
+
+Global middleware (which already ran for the MCP request), CORS and a second access-log line are not
+repeated for the inner call.
+
+### What the agent sends and gets
+
+A tool takes one JSON object: each path parameter of the operation by its name, each query parameter by
+its name, and the request body under **`body`** when the operation has one. From the orders example:
+
+```json
+{"name": "cancel_order", "arguments": {"orderId": "ord_0HZ...", "body": {"reason": "duplicate"}}}
+```
+
+The result is the operation's response JSON as text. When the response is a JSON object, the tool also
+declares its schema (`outputSchema`) and the result carries the same JSON as `structuredContent`. An
+operation that answers `204` gives `Done. The operation returned no content.`
+
+Failures are split the way MCP asks, so that a model can correct itself:
+
+- **The operation refused** (a validation error, a business rule, not found, a conflict, its own rate
+  limit, an internal error): the result has `isError: true` and its text is the framework's error
+  envelope exactly as the HTTP call returns it, for example
+  `{"error":"VALIDATION","message":"request is invalid","details":{"name":"NOT_BLANK: must not be blank"}}`.
+  When the answer carried `Retry-After`, a second text block says `Retry after N seconds.` An internal
+  error says nothing of its cause, as on HTTP.
+- **The call itself was wrong** (an unknown tool, malformed JSON, an unknown method): a JSON-RPC error.
+- **The caller lacks a permission**: an HTTP `403` (see [Permissions are the scopes](#permissions-are-the-scopes)).
+
+A result larger than `mcp.max-result-bytes` is not returned. The agent gets an error with the code
+`RESULT_TOO_LARGE` that tells it to ask for less (a filter, a smaller page). For a writing tool the
+write has already happened, and the message says so.
+
+## Naming the tools
+
+Declare the module next to the HTTP module, then name the tools. Both happen at declaration time, like
+operations, so that the tool list can be printed without configuration or a database.
+
+<LangTabs>
+  <TabItem label="Go">
+    `mcp.Declare` adds the `mcp.*` settings and the `mcp-tools` command. It takes the HTTP module's
+    declaration because the schemas come from its OpenAPI document.
+
+    ```go
+    d.auth = auth.Declare(app, d.web)
+    d.agents = mcp.Declare(app, d.web)
+    orders.DeclareTools(d.agents)
+    ```
+
+    Each tool is `mcp.ToolFor(operation, name, description)`. The example's orders tools:
+
+    ```go
+    func DeclareTools(agents *mcp.Declared) {
+    	agents.Instructions("orders-demo holds a client's orders. An order has a customer, lines and a status, OPEN or CANCELLED; " +
+    		"only an open order can change. Amounts are in cents.")
+    	agents.Tools(
+    		mcp.ToolFor(ListOrdersOp, "list_orders",
+    			"List the client's orders as summaries, in the order they were placed, optionally only those with one status. "+
+    				"When the answer has a nextCursor, pass it as after to read the next page."),
+    		mcp.ToolFor(GetOrderOp, "get_order", "Read one order with its lines and its total, by the order's id."),
+    		mcp.ToolFor(PlaceOrderOp, "place_order",
+    			"Place a new, empty order for a customer. Returns the order; add its lines with add_order_line.").Writes(),
+    		mcp.ToolFor(AddOrderLineOp, "add_order_line",
+    			"Add a line to an open order: a SKU, a quantity and a unit price in cents. Returns the order with its new total.").Writes(),
+    		mcp.ToolFor(CancelOrderOp, "cancel_order",
+    			"Cancel an open order, with a reason. A cancelled order cannot be opened again.").Destructive(),
+    	)
+    }
+    ```
+
+    `Instructions` is the text an agent is given about the server as a whole. `Version` sets the version
+    the server reports (default `0`).
+  </TabItem>
+  <TabItem label="Java">
+    Not built yet.
+  </TabItem>
+</LangTabs>
+
+The rules, each checked at start-up and reported together with every other start-up problem:
+
+- **The name** is `[a-z][a-z0-9_]{0,63}` and unique. It is chosen for an agent, so it is not derived
+  from the operation's id.
+- **The description** is required and at most 1,024 characters. Write it for a model: what the tool
+  does, when to use it, what comes back, what a typical error means. The tool's title is the operation's
+  summary.
+- **A tool is read-only unless you say otherwise.** A tool over a `GET` operation is read-only. A tool
+  over any other method must be marked `.Writes()`, and a tool over `DELETE`, or one whose effect another
+  tool cannot undo, `.Destructive()`. A writing tool that changes nothing more when called again with the
+  same arguments may add `.Idempotent()`. An unmarked writing tool, or a `GET` tool marked as writing,
+  stops start-up. The marks become the hints an MCP client shows its user (`readOnlyHint`,
+  `destructiveHint`, `idempotentHint`); they are hints for a user interface, and the permission check is
+  what protects the data.
+- **The operation must name a permission.** An operation open to any signed-in caller cannot be a tool.
+- **An operators-only operation cannot be a tool.**
+- **The operation must be declared** with the HTTP module, and each operation is a tool at most once.
+- At most 128 tools.
+
+## Serving the endpoint
+
+In the build function, build the module's routes with a rate limit and give them to the server with
+your other route tables.
+
+<LangTabs>
+  <TabItem label="Go">
+    ```go
+    agentBudget, err := ratelimit.NewMemory("mcp", ratelimit.MustPolicy(120, time.Minute, 30))
+    if err != nil {
+    	return nil, err
+    }
+    agentLimit, err := ratelimit.Middleware(agentBudget, ratelimit.Principal())
+    if err != nil {
+    	return nil, err
+    }
+    agentRoutes, err := d.agents.Build(b, mcp.Options{Limit: agentLimit})
+    if err != nil {
+    	return nil, err
+    }
+    tables := []*httpfw.Routes{mod.Routes(), rt, agentRoutes}
+    ```
+
+    `Build` refuses to build without `Limit`. It checks the tools whether or not the endpoint is
+    enabled, so a bad tool fails start-up in every environment.
+  </TabItem>
+  <TabItem label="Java">
+    Not built yet.
+  </TabItem>
+</LangTabs>
+
+**The limit is required** because an agent in a loop calls far faster than a person. Every MCP request
+counts once, whatever its method. Key it by principal, so that one agent cannot spend another's budget,
+and use the Redis limiter when the service runs as more than one replica (see
+[Rate limiting](/framework/web/rate-limiting/)). A request over the limit is `429` with `Retry-After`.
+A limit on an operation's own route applies to the tool call as well.
+
+The endpoint is **off until you turn it on**. With `mcp.enabled` false its routes do not exist.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `mcp.enabled` | `false` | Serve the endpoint |
+| `mcp.path` | `/mcp` | Where it is served: literal path segments |
+| `mcp.public-url` | `auth.public-base-url` followed by `mcp.path`, when the auth module is declared | The endpoint's public URL, as agents reach it. Required when enabled and there is no default. `https`, or `http` when `APP_ENV` is `local` or `test` |
+| `mcp.authorization-server` | `auth.issuer`, when the auth module is declared | The platform's base URL, where an agent gets its token. Required when enabled and there is no default |
+| `mcp.allowed-origins` | none | Origins (`scheme://host[:port]`) a browser-based MCP client may call from |
+| `mcp.max-result-bytes` | `262144` | The largest tool result returned; 1,024 to 4,194,304 |
+
+A request that carries an `Origin` header is refused with `403` unless its origin is listed. Agents
+that are not browsers send no `Origin`, so most services leave the list empty; this stops a web page
+from using a visitor's network position to reach the endpoint.
+
+## Signing an agent in
+
+The endpoint accepts **only a bearer token**: `Authorization: Bearer <token>`, issued by the
+FlowCatalyst platform. A request without one is `401`, whatever else it carries. A browser session
+cookie or a field worker's token never opens this endpoint.
+
+The token is checked by the application's resolver exactly as on any other route (see
+[Sessions and login](/framework/web/sessions-and-login/)). There are two ways for an agent to hold one,
+and both are existing platform features:
+
+- **An agent of its own.** Create a service account on the platform, give it roles, and let the agent
+  take a token with the client-credentials grant. Its calls are recorded under the service account, so
+  the audit trail says "the support agent did this". This is the default choice for an agent that works
+  on its own.
+- **An agent acting for a person.** The person signs in at the platform through an OAuth client an
+  operator registered for the agent application, and the agent calls with that person's token. Calls
+  are recorded under the person. Choose this for an assistant in a person's own chat window, where the
+  person's own rights should bound what it can do.
+
+An MCP client finds out where to sign in by itself. Every `401` carries a `WWW-Authenticate` header
+that points to the endpoint's **protected resource metadata**, which the module serves without
+authentication at `/.well-known/oauth-protected-resource/mcp` (and at
+`/.well-known/oauth-protected-resource`). For an application named `things`:
+
+```json
+{"resource":"https://things.example.com/mcp","authorization_servers":["https://platform.example.com"],"scopes_supported":["things:admin:mcp:call","things:thing:read","things:thing:manage"],"bearer_methods_supported":["header"],"resource_name":"things"}
+```
+
+### Permissions are the scopes
+
+The platform puts a principal's permissions in its token, and the same strings are what MCP calls
+scopes. Two permissions decide every call:
+
+- **The endpoint's own permission, `{application}:admin:mcp:call`.** A caller without it gets `403` on
+  every method. Grant it in the roles meant for agents, beside the tools' permissions. An operator can
+  then see, and remove, agent access in one place.
+- **Each tool's permission is its operation's.** `tools/list` shows a caller only the tools it holds
+  the permission for, and calling a tool without the permission is `403`.
+
+Every such `403` names the missing permission
+(`WWW-Authenticate: Bearer error="insufficient_scope", scope="orders:order:manage", ...`), so a client
+that can ask its user for more access knows what to ask for.
+
+In the orders example, an agent whose role grants `orders:order:read` and
+`orders-demo:admin:mcp:call` is listed `list_orders` and `get_order` and nothing else, and its call to
+`cancel_order` is refused.
+
+:::caution
+The platform's tokens name the platform as their audience for every application, so a token is not yet
+tied to one application's endpoint. Until the platform can issue a token for one resource, the rule
+"accept only tokens meant for this server" is met by the endpoint's permission: it names your
+application and only a role of your application grants it. Do not grant
+`{application}:admin:mcp:call` through a wildcard role you hand out for other reasons.
+:::
+
+## Keeping the tool list reviewed
+
+What an agent can do should change only when someone decided it should. The `mcp-tools` command prints
+every tool with its schemas, as an agent holding every permission would be listed them, with no
+configuration and no database:
+
+```sh
+go run ./examples/orders-demo mcp-tools --out examples/orders-demo/web/mcp-tools.json
+```
+
+Commit the file and compare it in a test, as you do the OpenAPI document. The example's test:
+
+```go
+func TestTheCommittedToolListIsCurrent(t *testing.T) {
+	t.Parallel()
+	var out bytes.Buffer
+	app := NewApp(fw.WithEnvironment(map[string]string{}), fw.WithConfigDir(t.TempDir()), fw.WithOutput(&out, io.Discard))
+	if code := app.Launch(t.Context(), []string{"mcp-tools"}, BuildWeb(Declare(app, nil), Deps{})); code != 0 {
+		t.Fatalf("mcp-tools: exit %d", code)
+	}
+	if !bytes.Equal(out.Bytes(), web.MCPTools()) {
+		t.Fatal("web/mcp-tools.json is stale: run `go run ./examples/orders-demo mcp-tools --out examples/orders-demo/web/mcp-tools.json` from go/")
+	}
+}
+```
+
+A pull request that adds a tool, or changes a field an agent sends, then shows up as a change to that
+file.
+
+## Which MCP clients work
+
+The endpoint speaks MCP's Streamable HTTP transport with JSON answers, and serves four revisions of the
+protocol on the one path: **2026-07-28**, which has no handshake and no sessions, and **2025-11-25**,
+**2025-06-18** and **2025-03-26**, which open with `initialize`. A client does not have to be
+configured for either: the module tells the two apart on each request. It is checked against the
+official MCP Go SDK's client in all four.
+
+It serves tools only. Resources, prompts, sampling, elicitation, tasks, subscriptions and server-sent
+streams are not served, and the stdio transport is not offered: the endpoint is a network service for
+agents that sign in.
+
+## Traces, logs and metrics
+
+An MCP request is traced like any other request (see
+[Tracing and logging](/framework/core/tracing-and-logging/)). Its span carries `fw.mcp.method` and, for
+a call, `fw.mcp.tool`. The operation's run is a span beneath it named `call {METHOD} {pattern}`, and
+the use case and its statements hang beneath that.
+
+Each tool call writes one `INFO` line, `tool call`, with `tool`, `operation`, `status`, `took_ms` and
+`error_code` when it failed. Arguments and results are never logged.
+
+| Metric | Labels |
+|---|---|
+| `fw_mcp_requests_total` | `method`, `outcome` (`ok`, `error`, `refused`) |
+| `fw_mcp_tool_calls_total` | `tool`, `outcome` (`ok`, `error`) |
+| `fw_mcp_tool_call_duration_seconds` | `tool` |
+
+## Common mistakes
+
+- **Writing descriptions for people.** The description is the only thing a model has to choose a tool
+  by. Say when to use it and what an error means ("a `STALE_AGGREGATE` error means the order changed;
+  read it again"). A description that repeats the name gets the tool misused.
+- **Putting stored data in a description or in the instructions.** Both are written in code. If a
+  record's text could reach them, anyone who can edit that record could instruct every agent. What a
+  tool *returns* is data, in the fields of the response, as in your HTTP API.
+- **Marking a tool read-only that writes.** The framework stops a non-`GET` tool that is not marked,
+  but it cannot see a `GET` handler that changes something. Keep `GET` operations free of effects.
+- **Expecting a retry to be safe.** An agent may call a tool twice. There is no idempotency key for
+  tool calls: an operation that must be safe to repeat takes a reference of the caller's in its
+  request, as it would for any client that retries, and its use case returns no change the second time
+  (see [the write path](/framework/core/write-path/)).
+- **Calling an operation from a handler through the same mechanism.** The in-process call
+  (`httpfw.CallOperation`) exists for adapters like this one. A handler that needs another operation's
+  behaviour calls the use case.
+- **Returning very large lists.** A result over `mcp.max-result-bytes` is refused after the operation
+  ran. Give list operations a page size and a filter, and say in the description how to read on.
+- **Giving the agent an administrator's role.** The agent then holds every tool. Make a role for it
+  that grants the endpoint's permission and exactly the operations it needs.
+- **Expecting the audit record to say "through MCP".** It records the principal. With an agent of its
+  own that is the service account; for an agent acting for a person, the log line and the trace say
+  that the call came through MCP.
+
+## Testing
+
+Test a tool through the endpoint, with a real token from the framework's test identity provider. The
+example signs an agent in with two permissions, lists the tools and calls one:
+
+```go
+agent := "Bearer " + s.provider.AccessToken(map[string]any{
+	"sub": "prn_agent", "tier": "CLIENT", "clients": []any{"clt_demo:demo"},
+	"scope": "orders:order:read orders-demo:admin:mcp:call",
+})
+rpc := func(body string) answer {
+	return s.call(t, "POST", "/mcp", body, "Authorization", agent, "Content-Type", "application/json")
+}
+list := rpc(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+```
+
+The operations behind the tools are tested as HTTP operations; a tool needs no second set of tests for
+its behaviour. What is worth testing per application is the reach: which tools a role is listed, and
+that a tool outside the role is refused. See [Testing](/framework/testing/testing/).
+
+## Not built
+
+- **Java.** The module exists in Go only.
+- **A token for one application's endpoint.** The platform has no resource indicator (RFC 8707) yet;
+  see the caution above.
+- **Self-registration of agent applications.** An OAuth client for an agent acting for a person is
+  registered by an operator on the platform; the platform does not yet accept Client ID Metadata
+  Documents or dynamic client registration.
+- **The channel on the audit record**, operators-only operations as tools, tools that are not typed
+  operations, more than one endpoint per application, an MCP client.
+
+Specification: the MCP contract, `docs/contracts/mcp.md` in the framework repository (not yet mirrored
+on this site).

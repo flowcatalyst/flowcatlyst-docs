@@ -11,7 +11,6 @@ sources:
   - "go:docs/published/80-ingestion.md"
   - "go:internal/server/run.go"
   - "go:internal/platform/dispatchjob/processing/processing.go"
-  - "fw:docs/guide/index.md"
 ---
 
 FlowCatalyst is an event-driven integration platform for teams that run several business

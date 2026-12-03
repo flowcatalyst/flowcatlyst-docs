@@ -2,8 +2,6 @@
 title: "Money and units"
 description: "Exact decimals, money in a currency with allocation and exchange rates, quantities in units of measure with exact conversion, packaging, prices per unit and chargeable weight, and their wire and database forms."
 sources:
-  - "fw:docs/guide/measure.md"
-  - "fw:docs/guide/go/measure.md"
   - "fw:docs/contracts/measure.md"
   - "fw:docs/money-and-units-plan.md"
   - "fw:framework-measure/src/main/java/io/flowcatalyst/framework/measure"
@@ -11,15 +9,26 @@ sources:
   - "fw:go/money"
   - "fw:go/units"
   - "fw:conformance/measure"
+  - "fw:go/internal/conformance/measure_test.go"
 ---
 
 import { TabItem } from '@astrojs/starlight/components';
 import LangTabs from '../../../../components/LangTabs.astro';
 
-Exact values for logistics and supply chain: money in a currency, quantities in units of measure with
-the standard conversions, packaging levels, prices per unit and chargeable weight. Java and Go give the
-same result to the last digit; the vectors in `conformance/measure/`, written by Java and compared by
-Go, are the proof ([Conformance](/framework/conformance/)). The rules are in the [measure
+A freight charge is a rate times a weight: 0.40 per kilogram for 7831.2 kg. Done with floating-point
+numbers, as most languages do by default, sums and products carry tiny binary errors (`0.1 + 0.2` is
+`0.30000000000000004`, and `2.675` rounded to two places is `2.67`), so an invoice can be off by a
+cent depending on the order of the steps. Divide 100.00 between three invoice lines and round each
+share, and the lines add up to 99.99. Mix a rate in rand with a total in dollars, or kilograms with
+pounds, and the code computes a number that means nothing. These mistakes are easy to make, hard to
+see in review, and they surface as disputed invoices.
+
+This part of the framework gives you exact values for logistics and supply chain: money in a currency,
+quantities in units of measure with the standard conversions, packaging levels, prices per unit and
+chargeable weight. Java and Go give the same result to the last digit: the framework's cross-language
+tests compute thousands of cases in Java and check that Go gets the identical answer (the files in
+`conformance/measure/`, see [Conformance](/framework/conformance/)), so a charge computed by a Java
+service and by a Go service agrees. The rules are in the [measure
 specification](/framework/specs/measure/).
 
 **Nothing rounds unless you ask, nothing divides without a scale, and nothing goes through a
@@ -29,6 +38,24 @@ It is deliberately small. It is not a general money or units framework, and it h
 provider, tax engine or rating engine; those are application concerns that sit on top of these types.
 Display formatting (locale-aware "R 3 132,48") belongs to the UI layer ([Internationalisation](/framework/ui/i18n/)):
 these types only produce plain decimal text.
+
+## When to use these types, and when not
+
+Use them for any amount of money and any physical quantity that a calculation, a comparison or an
+invoice depends on: prices, charges, rates, weights, volumes, distances, pallet and carton counts.
+Use them as soon as an amount comes in (from a request, a file or a partner's message) and keep them
+until it goes out, so that no step in between can turn it into a float.
+
+| You want to | Use instead | Why |
+|---|---|---|
+| Show an amount to a person ("R 3 132,48") | The UI layer's formatting ([Internationalisation](/framework/ui/i18n/)) | These types produce plain decimal text only, the same in every locale |
+| Get today's exchange rate | Your own source: a bank feed, a contract rate, a daily table | There is no rate provider; `ExchangeRate` only applies a rate you supply |
+| Calculate tax or rate a shipment against a tariff | Your own code, built on these types | Tax and rating rules are the application's; these types make its arithmetic exact |
+| Convert between scientific units outside the built-in table | Not provided | The table has 42 units for trade and logistics. An application can add spellings for them, not new units |
+
+Integer minor units (a price in cents as a whole number) are enough for a simple order total, and the
+framework's order examples use them. They cannot hold a rate such as 0.40 per kilogram or an amount
+that has not been rounded yet, which is why `Money` holds a decimal.
 
 ## Where it lives
 
@@ -64,6 +91,8 @@ rules. Go has no built-in decimal and a general library was rejected (its divisi
 package-global precision and its string form drops trailing zeros), so this is a small type on
 `math/big`.
 
+From `decimal/example_test.go` (`1e3`, `+1` and `1,000` are all `DECIMAL_INVALID`):
+
 ```go
 d := decimal.MustParse("3132.40")
 fmt.Println(d, d.Scale())                   // 3132.40 2
@@ -80,7 +109,8 @@ quotient terminates and gives it the smallest scale. `Cmp` and `Equal` are numer
 `2.00`.
 
 A Decimal marshals as text (JSON writes a string and refuses a number), implements `sql.Scanner` and
-`driver.Valuer` (read NUMERIC as text) and `openapi.SchemaProvider`. The zero value is 0.
+`driver.Valuer` (read NUMERIC as text) and `openapi.SchemaProvider` (`{"type": "string", "format":
+"decimal"}`). The zero value is 0.
 
 </TabItem>
 <TabItem label="Java">
@@ -127,16 +157,17 @@ fmt.Println(total.Round(decimal.HalfEven))  // 3132.48 ZAR
 ```
 
 `Round(mode)` rounds to the currency's minor units. `Plus`, `Minus`, `Cmp` and `money.Sum` return an
-error for two currencies. `money.CurrencyOf("ZAR")` and `MinorUnits()` read the table.
+error for two currencies. `money.CurrencyOf("ZAR")` and `MinorUnits()` read the built-in ISO 4217
+currency table shared by Go and Java. Because `Decimal` is uncomparable, writing `==` on `Decimal`,
+`Money`, or `Quantity` fails at compile time — always use `Equal` or `Cmp`.
 
 </TabItem>
 <TabItem label="Java">
 
 ```java
 Money rate = Money.parse("0.40", "ZAR");
-Money total = rate.times(d("7831.2"));
-assertThat(total.amount()).hasToString("3132.480");
-assertThat(total.round(RoundingMode.HALF_EVEN).amount()).hasToString("3132.48");
+Money total = rate.times(new BigDecimal("7831.2"));       // 3132.480 ZAR
+Money rounded = total.round(RoundingMode.HALF_EVEN);      // 3132.48 ZAR
 ```
 
 `round(mode)` rounds to the currency's minor units, `round(scale, mode)` to any scale. `plus`, `minus`,
@@ -162,15 +193,16 @@ is allocated as its absolute value, every part negated).
 ```go
 ratios := []decimal.Decimal{decimal.MustParse("1"), decimal.MustParse("1"), decimal.MustParse("1")}
 parts, err := money.MustParse("100.00", "ZAR").Allocate(ratios, decimal.HalfEven)
-fmt.Println(parts, err)                     // [33.34 ZAR 33.33 ZAR 33.33 ZAR] <nil>
+// parts: [33.34 ZAR, 33.33 ZAR, 33.33 ZAR]
 ```
 
 </TabItem>
 <TabItem label="Java">
 
 ```java
-List<Money> parts = Money.parse("100.00", "ZAR").allocate(List.of(d("1"), d("1"), d("1")), RoundingMode.HALF_EVEN);
-assertThat(parts).extracting(m -> m.amount().toPlainString()).containsExactly("33.34", "33.33", "33.33");
+List<BigDecimal> ratios = List.of(BigDecimal.ONE, BigDecimal.ONE, BigDecimal.ONE);
+List<Money> parts = Money.parse("100.00", "ZAR").allocate(ratios, RoundingMode.HALF_EVEN);
+// parts: [33.34 ZAR, 33.33 ZAR, 33.33 ZAR]
 ```
 
 </TabItem>
@@ -185,14 +217,20 @@ and stores the rate it used next to the converted amount.
 <LangTabs>
 <TabItem label="Go">
 
-`money.NewExchangeRate(from, to, rate, asOf)` and `Convert(m, mode)`.
+```go
+usd, _ := money.CurrencyOf("USD")
+zar, _ := money.CurrencyOf("ZAR")
+fx, err := money.NewExchangeRate(usd, zar, decimal.MustParse("18.3456"), asOf)
+converted, err := fx.Convert(money.MustParse("100.00", "USD"), decimal.HalfEven) // 1834.56 ZAR
+```
 
 </TabItem>
 <TabItem label="Java">
 
 ```java
-ExchangeRate rate = new ExchangeRate(Currency.of("USD"), Currency.of("ZAR"), d("18.3456"), Instant.parse("2026-11-03T00:00:00Z"));
-assertThat(rate.convert(Money.parse("100.00", "USD"), RoundingMode.HALF_EVEN)).isEqualTo(Money.parse("1834.56", "ZAR"));
+ExchangeRate rate = new ExchangeRate(
+    Currency.of("USD"), Currency.of("ZAR"), new BigDecimal("18.3456"), asOf);
+Money converted = rate.convert(Money.parse("100.00", "USD"), RoundingMode.HALF_EVEN); // 1834.56 ZAR
 ```
 
 </TabItem>
@@ -240,6 +278,9 @@ got, err := q.To(units.TNE, 6, decimal.HalfEven)   // 7.831200 TNE
 _, err = q.ToExact(units.LBR)                       // VALIDATION CONVERSION_INEXACT: the exact result does not terminate
 ```
 
+`Plus`, `Minus`, `Times` and `Cmp` return an error rather than panic (another dimension, a temperature);
+`Equal` is true only for the same unit and an equal value.
+
 </TabItem>
 <TabItem label="Java">
 
@@ -278,6 +319,8 @@ p, _ = p.Level(units.XPX, 40)
 parts, err := p.Breakdown(units.MustParseQuantity("1000", "C62"))
 fmt.Println(parts, err)                     // [1 XPX 1 XCT 16 C62] <nil>
 ```
+
+`Convert(q, to, scale, mode)` and `ConvertExact(q, to)` work between any two levels.
 
 </TabItem>
 <TabItem label="Java">
@@ -348,6 +391,18 @@ assertThat(light).isEqualTo(q("167", Unit.KGM));
 </TabItem>
 </LangTabs>
 
+## Rounding once, at the end
+
+Because nothing rounds on its own, you decide where rounding happens. The usual rule is to keep full
+precision through the calculation and round once, where the amount becomes a fact: the charge on an
+invoice line, the amount to pay. The types are built for that: `UnitPrice.times` converts, multiplies
+and rounds in one step, `Quantity.to` computes exactly and rounds once, and `allocate` rounds the total
+first and then shares out the minor units so the parts always add up to it.
+
+The framework does not choose a rounding mode for you; every call that rounds names one. Use the mode your
+contract, tariff or tax rules specify. If nothing specifies one, pick one for the application and use it
+everywhere, so that the same input always gives the same invoice.
+
 ## On the wire, in OpenAPI and in the database
 
 Typed operations write and read the types as JSON ([Typed operations and
@@ -370,3 +425,36 @@ In the database a value is two columns by convention: `<field>_amount NUMERIC` a
 `<field>_currency CHAR(3)`, `<field>_value NUMERIC` and `<field>_unit VARCHAR(8)`. Composing the pair
 is the caller's code. In Go `Currency` and `Unit` also implement `sql.Scanner` and `driver.Valuer` for
 text columns.
+
+## Testing and the cross-language checks
+
+The values are plain values, so a unit test builds them directly (Go `MustParse`, `MustParseQuantity`;
+Java `Money.parse` and the constructors). The shared vectors in `conformance/measure/` (decimals,
+rounding, money, conversions, packaging, pricing and errors) are written by Java and compared by Go's
+`go/internal/conformance` (`TestMeasure...Vector`); a value that round-trips through PostgreSQL is
+checked there too (`TestMeasureValuesRoundTripThroughPostgres`).
+
+## Common mistakes
+
+- **Comparing with `==` in Go.** A `Decimal` holds a pointer to its digits, so `==` on a `Decimal` or a
+  `Money` compares pointers, not values. Use `Equal` (or `Cmp`).
+- **Comparing `BigDecimal` with `equals` in Java.** `BigDecimal.equals` also compares the scale, so `2.0`
+  and `2.00` are not equal; use `compareTo`. `Money` itself compares numerically.
+- **Expecting quantities in different units to be equal.** `1000 GRM` and `1 KGM` compare equal with
+  `compareTo` (`Cmp` in Go) but are not `equals`.
+- **Rounding every intermediate step.** Each rounding can move the result by a minor unit. Keep full
+  precision and round once.
+- **Splitting an amount by computing and rounding each share.** The shares then need not add up to the
+  total. Use `allocate`.
+- **Using `toExact` where the result does not terminate.** Kilograms to pounds fails with
+  `CONVERSION_INEXACT`. Use `to(unit, scale, mode)` and choose the scale.
+- **Converting a pallet to kilograms directly.** Packaging units have no fixed size (`NO_CONVERSION`);
+  convert through the product's `Packaging`.
+- **Adding temperatures.** Temperatures convert but cannot be added, subtracted or multiplied
+  (`TEMPERATURE_NOT_ADDITIVE`).
+- **Sending amounts as JSON numbers.** A request with `"amount": 3132.48` is refused with a 400; send
+  `"amount": "3132.48"`.
+- **Storing amounts in a floating-point column.** Use `NUMERIC`. In Go, `Decimal.Scan` accepts text and
+  integers and refuses a float.
+- **Converting currencies without keeping the rate.** Store the rate you used, and its date, next to the
+  converted amount, so the conversion can be explained later.

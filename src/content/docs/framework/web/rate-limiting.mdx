@@ -1,30 +1,86 @@
 ---
 title: "Rate limiting"
-description: "Limiting HTTP routes with a GCRA token bucket: memory and Redis limiters, the middleware, 429 and RateLimit headers, store failure modes, per-request policies and choosing the key."
+description: "Limiting HTTP routes with a GCRA token bucket: when to use it, memory and Redis limiters, the middleware, 429 and RateLimit headers, what happens when Redis is down, per-request policies, choosing the key, and concurrency limits."
 sources:
-  - "fw:docs/guide/rate-limiting.md"
-  - "fw:docs/guide/go/rate-limiting.md"
   - "fw:docs/contracts/rate-limiting.md"
+  - "fw:docs/contracts/resilience.md"
   - "fw:go/ratelimit"
   - "fw:go/ratelimit/redisrl"
+  - "fw:go/concurrency"
+  - "fw:framework-http/src/main/java/io/flowcatalyst/framework/http/ratelimit"
+  - "fw:framework-http/src/main/java/io/flowcatalyst/framework/http/concurrency"
+  - "fw:framework-ratelimit-redis"
 ---
 
 import { TabItem } from '@astrojs/starlight/components';
 import LangTabs from '../../../../components/LangTabs.astro';
 
-Rate limiting is a middleware that answers `429 Too Many Requests` with `Retry-After` when a caller goes over its
-budget. Limiters are built in code and passed to the middleware: there is no configuration section, no registry
-and no module for rate limits. There are two limiters, one per process (memory) and one shared by every replica
-(Redis). A limiter has a default policy, and the middleware can decide each request with a policy of its own, for
-limits that differ per caller and change while the application runs. The normative text, with its abuse cases, is
-the [rate-limiting specification](/framework/specs/rate-limiting/).
+Any endpoint that the outside world can reach will sooner or later be called far more often than it
+should be. Someone tries thousands of passwords against `/login`. A customer's integration has a bug and
+calls the same endpoint in a tight loop. One busy caller sends so many requests that every other caller
+waits. A rate limit gives each caller a **budget** (so many requests per period, with a little room for
+bursts) and answers `429 Too Many Requests` once the budget is spent, before the request reaches your
+handler.
 
-The algorithm is **GCRA**: a token bucket of size `burst`, refilled at `limit / period`, stored as one number per
-caller. The algorithm, numbers, headers and Redis keys and script are identical in Java and Go, so a Java replica
-and a Go replica sharing one Redis server share one budget. (The Go script is a byte-for-byte copy of the Java one,
-and a test compares them.)
+In the framework, rate limiting is a middleware that answers `429 Too Many Requests` with `Retry-After`
+when a caller goes over its budget. Limiters are built in code and passed to the middleware: there is no
+configuration section, no registry and no module for rate limits (in Go, a leftover `rate-limits`
+section in a configuration file fails start-up and names where the limits moved). There are two limiters, one per process
+(memory) and one shared by every replica (Redis). A limiter has a default policy, and the middleware can
+decide each request with a policy of its own, for limits that differ per caller and change while the
+application runs. The normative text, with its abuse cases, is the [rate-limiting
+specification](/framework/specs/rate-limiting/).
+
+This page explains when a rate limit is the right tool, how the limit is decided, what happens when
+the limiter's store fails, and how to choose the key that says whose budget a request uses. It ends with
+**concurrency limits**, the related tool for protecting a service from overload.
+
+## When to use a rate limit, and when not to
+
+Use a rate limit when the question is "how often may this caller do this?":
+
+- Slowing down guessing on sign-in, password reset or any endpoint that checks a secret. The auth module
+  already limits its own sign-in endpoints; see [sessions and login](/framework/web/sessions-and-login/#rate-limits).
+- Keeping one client or one API key from using more than its share of an endpoint.
+- Protecting an expensive endpoint (an export, a search) from being called in a loop.
+- Enforcing a per-caller limit that an operator sets and changes at run time (see [A policy per
+  request](#a-policy-per-request)).
+
+It is not the right tool for these:
+
+| You want to | Use instead | Why |
+|---|---|---|
+| Keep the service from being swamped by more work than it can run at once | A [concurrency limit](#concurrency-limits) | A rate limit counts requests over time, not requests running now; a few slow requests can still use every thread and database connection |
+| Make sure only one replica does a piece of work | A [lock](/framework/core/locks/) | A lock admits one holder at a time; a rate limit admits a number per period |
+| Stop calling a service of yours that is failing | The HTTP client's [circuit breaker](/framework/web/http-client/#circuit-breaker) | A circuit breaker protects the service you call; a rate limit protects your own routes from callers |
+| Make a repeated submission run once | The [`Idempotency-Key`](/framework/web/http/#idempotency-key) middleware | A rate limit would still let the second copy through if the budget allows it |
+| Count usage for billing or a monthly quota | Nothing in the framework yet | A rate limit forgets usage once the bucket refills. Metering and quotas are planned for the platform and are not built |
+
+## How the limit is decided
+
+The algorithm is **GCRA** (the generic cell rate algorithm). It behaves like a token bucket: the bucket
+holds up to `burst` tokens, refills at `limit / period`, and each request takes one token (or `cost`
+tokens). An empty bucket means `429`.
+
+For example, a policy of 100 requests per minute with a burst of 20 refills one token every 600 ms
+(`period / limit`). A caller who has been quiet can send 20 requests at once; after that, one request
+every 600 ms is allowed, and a request that comes sooner is told in `Retry-After` how long to wait.
+
+GCRA was chosen because it stores **one number per caller**: the time at which the caller's bucket would
+be full again (the "theoretical arrival time"). There are no counters per time window and nothing to
+reset at the end of a period. One number is cheap to keep in memory, a single Redis command can read and
+update it atomically, and a Redis key can simply expire when the bucket is full again, so idle callers
+cost nothing.
+
+The algorithm, numbers, headers and Redis keys and script are identical in Java and Go, so a Java replica
+and a Go replica sharing one Redis server share one budget. You can move a service from one language to
+the other one replica at a time without callers getting a second budget. (A test checks that the Go
+script is an exact copy of the Java one.)
 
 ## Building limiters
+
+A limiter is a value your code builds and holds, with a name, a default policy and a store. Build it once,
+at start-up, and pass it to the middleware of each route it guards.
 
 <LangTabs>
 <TabItem label="Go">
@@ -34,7 +90,9 @@ api, err := ratelimit.NewMemory("api", ratelimit.MustPolicy(100, time.Minute, 20
 login, err := redisrl.FromClient(ctx, "login", redis, ratelimit.MustPolicy(5, time.Minute, 5))
 ```
 
-- `NewMemory` takes options `MaxKeys` (default 100 000, 1 to 10 000 000), `MemoryClock` and `MemoryLogger`.
+- `NewMemory` takes options `MaxKeys` (default 100 000, 1 to 10 000 000), `MemoryClock` (for tests) and
+  `MemoryLogger` (for the overflow warning). When it is full it purges keys whose bucket is full again at most
+  once a second.
 - `redisrl.New` and `redisrl.FromClient` load the Lua script, so the server must be reachable (otherwise an error
   wrapping `ratelimit.ErrStore`). Build the limiter in the build function after the Redis connections.
   `redisrl.Prefix` changes the key prefix (default `fw:rl:`).
@@ -53,7 +111,8 @@ RateLimiter login = RedisRateLimiter.create("login", app.get(RedisConnections.cl
 - `MemoryRateLimiter.create(name, policy)`, or `create(name, policy, maxKeys)` (default 100 000), or with a clock
   for tests.
 - `RedisRateLimiter.create(name, connection, policy)`, or with a key prefix as a fourth argument (default
-  `fw:rl:`), in artifact `framework-ratelimit-redis`. The connection comes from the Redis module. Building it
+  `fw:rl:`), in artifact `framework-ratelimit-redis`. The connection comes from the Redis module (`RedisModule`;
+  the connection settings stay configuration, under `redis.instances`). Building it
   loads the script, so build it in `boot` or a provider, when Redis is connected.
 
 </TabItem>
@@ -72,6 +131,23 @@ RateLimiter login = RedisRateLimiter.create("login", app.get(RedisConnections.cl
   reset other callers' limits.
 - **The Redis limiter** keeps one budget for all replicas, decides atomically in a Lua script on the Redis
   server's clock, and lets idle keys expire by themselves.
+
+### Choosing memory or Redis
+
+Pick by how exact the limit has to be.
+
+The **memory** limiter needs nothing and adds no network call, but each replica keeps its own count. A
+limit of 5 a minute on a service with three replicas really lets a caller make up to 15, depending on how
+the load balancer spreads the requests. That is fine for a service that runs as one process, for tests,
+and for rough protection where "about this many" is good enough (keeping a looping integration from
+flooding an export, for example).
+
+The **Redis** limiter keeps one budget for the whole service, so the number you write is the number a
+caller gets. Use it where the exact number matters: sign-in, password reset, anything that guards a secret,
+and per-customer limits you have promised. It costs one Redis round trip per request on a limited route, Redis must be
+reachable when the limiter is built, and a Redis outage needs a decision (next section). The keys live on
+the Redis server's clock, so the replicas' clocks are never compared. If the Redis server loses its data
+(a restart without persistence), the affected buckets simply start full again.
 
 ### Numbers from your own settings
 
@@ -113,6 +189,10 @@ public void register(AppBuilder app) {
 
 ## Using the middleware
 
+The middleware puts a limiter in front of a route. It takes the limiter and a **key resolver**, the
+function that says whose budget a request uses (see [Choosing the key](#choosing-the-key)). Pass the
+metrics registry and, in Go, a logger, or limited requests and store failures are not recorded.
+
 <LangTabs>
 <TabItem label="Go">
 
@@ -123,7 +203,8 @@ routes.Handle("POST /login", handler, httpfw.With(limit))
 ```
 
 `Middleware` returns an `httpfw.Middleware`. Options: `WithHeaders(false)`, `WithCost(n)` (1 to the burst),
-`WithOnStoreFailure(ratelimit.Deny)`, `WithMetrics`, `WithLogger`, `WithPolicy`.
+`WithOnStoreFailure(ratelimit.Deny)`, `WithMetrics`, `WithLogger`, `WithPolicy`. Without `WithMetrics` nothing is
+recorded, and without `WithLogger` the failure warnings are discarded.
 
 </TabItem>
 <TabItem label="Java">
@@ -135,7 +216,8 @@ routes.get("/x", handler, RouteOptions.none().with(RateLimit.by(l, KeyResolvers.
 ```
 
 In an application the limiter is the one you built and the metrics come from `app.get(Metrics.class)`. Options:
-`.headers(false)`, `.cost(n)`, `.onStoreFailure(OnStoreFailure.DENY)`, `.metrics(...)`, `.policy(...)`.
+`.headers(false)`, `.cost(n)`, `.onStoreFailure(OnStoreFailure.DENY)`, `.metrics(...)`, `.policy(...)`. Without
+`.metrics(...)` the counters go to a registry that records nothing.
 
 </TabItem>
 </LangTabs>
@@ -144,8 +226,10 @@ In an application the limiter is the one you built and the metrics come from `ap
   seconds, rounded up (at least 1). The handler is not called.
 - **Headers** on every answer, allowed or limited (turn off with the headers option): `RateLimit-Limit` (the burst
   of the policy the request was decided with), `RateLimit-Remaining`, and `RateLimit-Reset` (seconds until the
-  bucket is full).
-- **Cost.** One request can count as `n`, at most the default policy's burst.
+  bucket is full). These are the names of the IETF draft, so well-behaved clients can slow down before they are
+  refused.
+- **Cost.** One request can count as `n`, at most the default policy's burst. Use it when one route does the work
+  of several (a bulk endpoint) and should spend more of the same budget.
 - **When the store fails** (Redis down): by default the request goes through (`ALLOW`), logged and counted in
   `fw_http_rate_limit_store_failures_total`. `DENY` answers `503` instead; use it for login and password reset.
   Logging happens at most once a minute.
@@ -156,6 +240,28 @@ In an application the limiter is the one you built and the metrics come from `ap
 work. As global middleware it runs before routing and context resolution, so only address and header keys make
 sense there. See [HTTP](/framework/web/http/#middleware). For a typed operation, add it with the operation's route
 options; see [typed operations](/framework/web/typed-operations-and-openapi/).
+
+### What happens when Redis is down
+
+A Redis limiter can fail in two places, and they behave differently:
+
+- **At start-up.** Building the limiter loads its script into Redis. If Redis cannot be reached, building fails
+  (Go: an error wrapping `ratelimit.ErrStore` from the build function; Java: a `RateLimitStoreException` from
+  `boot` or the provider), and the application does not start. A misconfigured Redis connection is therefore
+  found at deploy time, not by the first caller.
+- **While running.** If a decision cannot be made because Redis does not answer, the middleware follows its
+  store-failure setting. The default, `ALLOW`, **fails open**: the request goes to the handler unlimited, the
+  failure is counted in `fw_http_rate_limit_store_failures_total{limiter}`, and a warning is logged at most once a
+  minute per limiter. `DENY` **fails closed**: the request is answered `503 UNAVAILABLE` ("rate limiting is
+  unavailable") and the handler is not called.
+
+`ALLOW` is the default because a rate limit is usually protection, not a business rule: a Redis outage should not
+become an outage of every route that has a limiter. For a limiter whose whole purpose is security (sign-in,
+password reset, a one-time code), an unlimited window during an outage is exactly what an attacker wants, so set
+`DENY` there and accept that those routes are unavailable while Redis is. Either way, alert on the store-failure
+counter; it is the only sign that limits are not being applied.
+
+The memory limiter has no store to lose, so this section does not apply to it.
 
 ## A policy per request
 
@@ -200,9 +306,12 @@ limiter that does not override it is refused when the middleware is built.
 - **No limit is said out loud.** Return `RateLimitPolicy.UNLIMITED` (Java) or `ratelimit.Unlimited` (Go) for a
   caller that has none. The request goes straight to the handler. The bucket is not read or written (so a later real
   policy for that key starts full) and the answer carries no `RateLimit-*` headers. Only that constant counts: a
-  policy with the same numbers is an ordinary policy, and a resolver that throws is still a policy failure.
+  policy with the same numbers is an ordinary policy, and a resolver that throws is still a policy failure. In Java
+  `isUnlimited()` is an identity check, and `acquire` called directly on a limiter does not know the constant: only
+  the middleware treats it as no limit.
 - **A resolver that fails** (throws, returns the zero policy, or returns a burst below the cost) is a policy
-  failure. It is counted in `fw_http_rate_limit_policy_failures_total{limiter}`, logged at most once a minute, then
+  failure. It is counted in `fw_http_rate_limit_policy_failures_total{limiter}`, logged at `WARN` at most once a
+  minute, then
   handled like a store failure: with `ALLOW` the request is decided with the limiter's default policy, so it is still
   limited; with `DENY` it gets `503`. Choose the default policy with that in mind: it is the limit while your lookup
   fails.
@@ -215,6 +324,14 @@ limiter that does not override it is refused when the middleware is built.
   give them separate limiters.
 
 ## Choosing the key
+
+The key decides **whose** budget a request spends. Too coarse, and innocent callers share a bucket with an abusive
+one; too fine, or forgeable, and an abusive caller gets a fresh bucket whenever it likes. Ask who you are trying to
+limit:
+
+- An anonymous caller (sign-in, a public form): the client address, or the forwarded address behind a proxy.
+- A caller with an API key you issued, before any context is resolved: the header that carries the key.
+- A signed-in client or user: the client or the principal from the route's context.
 
 | Resolver (Java / Go) | Key |
 |---|---|
@@ -229,16 +346,108 @@ limit, so a caller cannot escape the limit by leaving the key out. Keys longer t
 Use `forwardedFor(n)` only when you know `n`: trusting one proxy too many lets a caller choose its own key. Behind no
 proxy, use the client address.
 
+IPv6 addresses are grouped by their /64 prefix because one host commonly holds a whole /64; keying by the full
+address would let a caller rotate through addresses and get a new bucket each time.
+
+## Concurrency limits
+
+A rate limit counts requests over time. It does not stop the service from being overwhelmed by requests that
+are all within their budgets but arrive together, or that each take a long time: they can still use up every
+thread and every database connection. A **concurrency limit** caps how many requests run at once. Requests over
+the cap wait in a short first-in, first-out queue, and those that find the queue full, or wait too long, are
+refused at once with `503 OVERLOADED` and `Retry-After: 1`, so the service answers the requests it has room for
+instead of slowing down for everyone. The rules are in the framework repository's resilience contract
+(`docs/contracts/resilience.md`, section 2), which is not published on this site yet.
+
+A concurrency limiter is built in code, like a rate limiter, and one limiter may guard many routes.
+
+<LangTabs>
+<TabItem label="Go">
+
+Package `concurrency`:
+
+```go
+limiter, err := concurrency.New("api", concurrency.Policy{MaxConcurrent: 1, MaxQueued: concurrency.NoQueue})
+limit, err := concurrency.Middleware(limiter)
+rt.Use(limit)
+```
+
+`Policy` has `MaxConcurrent` (1 to 100 000, required), `MaxQueued` (`0` means the default, `MaxConcurrent`;
+`concurrency.NoQueue` for no queue; up to 100 000) and `MaxWait` (`0` means 1 s; 1 ms to 60 s).
+`concurrency.PerKey(keyFunc, max)` caps what one key holds, using this page's key functions
+(`ratelimit.Client()`, `Principal()`, `ClientAddress()`). Options `WithMetrics`, `WithLogger`, `WithClock`.
+
+</TabItem>
+<TabItem label="Java">
+
+```java
+ConcurrencyLimiter limiter = ConcurrencyLimiter.create("api", new ConcurrencyPolicy(1, 2, Duration.ofSeconds(30)));
+r.use(ConcurrencyLimit.by(limiter).build());
+```
+
+`ConcurrencyPolicy(maxConcurrent, maxQueued, maxWait)`; `ConcurrencyPolicy.of(n)` queues `n` for up to 1 s, and
+`withoutQueue(n)` queues none. `.perKey(KeyResolvers.client(), max)` caps what one key holds. Pass
+`.metrics(metrics)` to record the metrics below.
+
+</TabItem>
+</LangTabs>
+
+- **Per key.** With a per-key cap, one key may hold at most `max` permits, running and queued together. Over it,
+  the request is answered `429 CONCURRENCY_LIMITED` with `Retry-After: 1`, so one client cannot take every slot.
+  The key functions are the rate limiter's, with the same shared bucket for a request without a key and the same
+  hashing of long keys. As for rate limiting, the client and principal keys need route middleware.
+- **Releasing.** The permit is released however the handler ends, a panic or exception included. When the drain
+  starts at shutdown, queued requests get the drain's `503 UNAVAILABLE`. In Go, a queued request whose caller
+  leaves gets no answer and is counted with the reason `canceled`.
+- **What is never limited.** The server's health and metrics endpoints are never limited, even by a global
+  concurrency limiter, so a busy service still answers its probes: the application's global middleware does not
+  wrap them at all, so the same is true of a global rate limiter.
+- **Sizing.** Size the maximum near the database pool's maximum (`pool.max`): requests beyond it would only wait
+  for a connection anyway.
+- **Streams.** A server-sent event stream holds its permit for the whole stream. Give such routes their own
+  limiter, or none.
+- **Metrics:** `fw_http_concurrency_in_flight{limiter}`, `fw_http_concurrency_queued{limiter}`,
+  `fw_http_concurrency_rejected_total{limiter, reason}` (in Go the reasons are `queue_full`, `wait_timeout`,
+  `per_key` and `canceled`) and `fw_http_concurrency_wait_seconds{limiter}`, and a `WARN` when the limiter starts
+  refusing, then at most once a minute.
+
+## Common mistakes
+
+- **Using `clientAddress()` behind a load balancer or proxy.** The peer address is then the proxy's, so every user
+  shares one bucket and one noisy user locks out everyone. Use `forwardedFor(n)` with the exact number of proxies
+  you run. The auth module logs a warning the first time its default limiter sees `X-Forwarded-For` for this reason.
+- **Trusting `X-Forwarded-For` blindly.** Setting `n` higher than the number of proxies you actually run lets a
+  caller write the entry you read, and so choose its own key.
+- **A client or principal key on global middleware.** Global middleware runs before the context is resolved, so the
+  resolver finds no context and every request lands in the one shared bucket. Put such limits on the route.
+- **A memory limiter for a security limit on a scaled service.** Each replica has its own budget, so the real limit
+  is the number times the replica count. Use the Redis limiter for sign-in and password reset.
+- **Leaving `ALLOW` on a security limiter.** During a Redis outage the route is unlimited. Set `DENY` where an
+  unlimited window is worse than an unavailable route.
+- **Forgetting the metrics (and, in Go, the logger).** Without them a store failure is invisible: requests pass
+  unlimited and nothing records it.
+- **Reading the limit from the request.** A policy resolver that takes the numbers from a header or the body lets
+  every caller set its own limit.
+- **One limiter for two routes that need different limits for the same caller.** They share one bucket, and the
+  smaller policy shrinks the shared usage. Build two limiters with different names.
+- **A rate limit as overload protection.** It does not cap work in progress; use a concurrency limit for that.
+
 ## Differences between Java and Go
 
 - Go returns errors where Java throws (`Middleware` returns an error for a cost above the burst or a policy function
   on a limiter that cannot take one).
-- Go parses the peer address from `RemoteAddr` (which carries a port) with `net/netip`. It refuses leading zeros
-  (`010.001.001.001`), short forms (`1.2.3`) and a bare integer, and answers the shared bucket for them: the stricter
-  result. Any IPv6 zone is dropped.
+- Go parses the peer address from `RemoteAddr`, which always carries a port, with `net/netip`, so `203.0.113.5:80`
+  is the address `203.0.113.5` (Java is given the bare host, and answers the shared bucket for a value with a port).
+  Go refuses leading zeros (`010.001.001.001`), short forms (`1.2.3`) and a bare integer (`2130706433`), which
+  Java's `InetAddress.ofLiteral` reads, and answers the shared bucket for them: the stricter result. Any IPv6 zone
+  is dropped in Go, where Java refuses a named one such as `%eth0`. An IPv4-mapped IPv6 address is the IPv4 key.
+  `ForwardedFor` splits each header line as Java does, dropping trailing empty entries. The shared test file
+  `conformance/ratelimit/http.json` checks both.
 
 ## Testing
 
 In Java, `TestClient` calls come from `127.0.0.1` (`.remoteAddress("10.0.0.2")` sets another).
 `MemoryRateLimiter.create(name, policy, maxKeys, clock)` takes a monotonic clock, so a test can move time instead of
-sleeping, including across a policy change. The Redis limiter is tested against a real Redis.
+sleeping, including across a policy change (`RateLimitTest`). The Redis limiter is tested against a real Redis
+(`RedisRateLimiterTest`). In Go, `MemoryClock` does the same for the memory limiter, and `concurrency.WithClock` sets the clock a
+concurrency limiter's wait timer and once-a-minute warning read.

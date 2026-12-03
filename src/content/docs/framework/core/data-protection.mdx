@@ -1,0 +1,579 @@
+---
+title: "Data protection"
+description: "Protect personal data field by field: encrypt a field with a key per client, keep the plaintext out of logs and responses with a value type that cannot be printed, find a row by a protected value without storing it, rotate keys, and erase a client's data everywhere by destroying its key. When to protect a field, where the key lies, set-up, equality search, rotation, erasure and its two dates, events, common mistakes and testing. Go only so far."
+sources:
+  - "fw:docs/contracts/data-protection.md"
+  - "fw:docs/contracts/secrets.md"
+  - "fw:go/protect"
+  - "fw:go/protect/protect_test.go"
+  - "fw:go/protect/value_test.go"
+  - "fw:go/protect/harness_test.go"
+  - "fw:go/secrets/write.go"
+  - "fw:go/secrets/memory.go"
+  - "fw:go/flowcatalyst/platformsecretswrite.go"
+  - "fw:go/flowcatalyst/platformsecretswrite_test.go"
+  - "fw:conformance/protect"
+---
+
+import { TabItem } from '@astrojs/starlight/components';
+import LangTabs from '../../../../components/LangTabs.astro';
+
+A customer service stores names, addresses, identity numbers and bank details on behalf of its
+clients. Sooner or later three things are asked of it. A copy of the database (a backup, a dump on a
+laptop, a replica in the wrong account) must not hand that data to whoever holds the copy. An
+identity number must not turn up in a log line, a trace or an error message because someone logged a
+struct. And when a client leaves, its data must be gone, including from backups that nobody can edit.
+
+Deleting rows does not answer the third: the rows are still in last week's backup. Encrypting the
+whole disk does not answer the first: the database opens the disk for anyone who can query it.
+
+The framework's data protection module answers all three at the level of a **field**. A protected
+field is stored as ciphertext that only its client's key opens. While the program holds the
+plaintext, it holds it in a type that refuses to be printed, logged or serialised. And destroying a
+client's key makes every protected value of that client unreadable wherever a copy lies, without
+touching a row.
+
+This page explains when to protect a field, where the key lies, how to seal, open and search, how to
+rotate a key, and what erasure does and does not cover.
+
+:::note[Go only]
+The module is built in Go (`go/protect`) and is not yet in a release. **Java does not have it yet.**
+:::
+
+## When to protect a field, and when not to
+
+Protect a value that identifies a person, or harms them if it is disclosed, and that the application
+only **stores and shows**: a name, an address, contact details, an identity or account number, free
+text about a person.
+
+| You want to | Use instead | Why |
+|---|---|---|
+| Filter a field by range, sort by it, join on it or add it up | A plain indexed column | Ciphertext cannot be compared or ordered. Only equality search works on a protected field (see [Equality search](#equality-search-and-what-it-reveals)) |
+| Protect ids, statuses, amounts and timestamps | Leave them plain | They are what queries run on, and they say little about a person by themselves |
+| Protect everything "to be safe" | Whole-disk or database encryption, from your infrastructure | That protects a stolen disk. It does not give erasure per client, and it does not stop a database copy that was made through the database |
+| Keep a credential of a client's system (an SFTP password, an API key) | [Per-client secrets](/framework/core/secrets/) | A credential is not stored in your database at all: only a reference to it is |
+| Decide who may see a value | A permission check, as today | Protecting a field does not replace the check. Anyone the application opens the value for sees it |
+| Encrypt a file or an image | Not provided | A file's bytes are not a field. Object-store content is outside this module |
+
+## How it works
+
+Every client has a **data key**: 32 random bytes, kept as a [per-client secret](/framework/core/secrets/)
+and never in your database, your configuration or your logs. To store a value you **seal** it: the
+module encrypts it with a key derived from the client's key for that one field, and gives you a text
+such as `fwp1.4f9a02c61b7e.kJ3...` to put in a text column. To read it you **open** the text and get
+the value back.
+
+Three things are bound into every sealed text, and each closes a gap:
+
+- **The client.** The client always comes from the caller's [`Context`](/framework/core/context/),
+  never from the stored text. A sealed text copied into another client's row does not open there.
+- **The field.** Each protected field has a **label** such as `customer.identity-number`. A sealed
+  identity number copied into the e-mail column does not open as an e-mail address.
+- **The key's id.** The text names the key it was sealed under, which is what makes rotation
+  possible.
+
+The first protected write for a client creates its key. The diagram shows that write: the module
+asks the secret store for the client's key, is told there is none, takes a lock for that client so
+that two replicas do not both create one, looks again, stores a new key and seals with it. Every
+later write finds the key in the secret cache and makes no call.
+
+```mermaid
+sequenceDiagram
+  participant UC as Use case
+  participant P as Protector
+  participant S as Secret store
+  participant L as Lock
+  UC->>P: Seal(cx, field, value)
+  P->>S: the client's key?
+  S-->>P: no such secret
+  P->>L: lock for this client
+  P->>S: the client's key? (again, under the lock)
+  S-->>P: no such secret
+  P->>S: store a new key
+  P->>S: read it back
+  P-->>UC: the sealed text
+```
+
+What you can rely on, and what to expect on failure:
+
+- **Nothing is ever stored or returned in plaintext as a fallback.** When the key cannot be had, the
+  seal fails and you store nothing.
+- **A key is never overwritten.** Overwriting it would turn everything sealed under it into
+  unreadable data. A key is created only when the secret store says for certain that there is none;
+  a store that cannot be reached, or that refuses, creates nothing.
+- **Only a write creates a key.** Opening never does.
+- **An altered text does not open.** The encryption authenticates the text; nothing of a damaged
+  value is returned.
+
+### The outcomes you must handle
+
+| Outcome | When | What to do |
+|---|---|---|
+| A sealed text, or `protect.Opened` with the value | The normal case | |
+| `protect.Erased` (from `Open`) | The client's key was destroyed, the client has no key, or the key the text was sealed under was removed from the client's keys | Show the value as erased. It is an expected outcome, not an error and not a `500` |
+| `protect.ErrErased` (from a write) | The client's key was destroyed | Refuse the write. The client was offboarded |
+| `protect.ErrNoKey` (from a write) | The client has no key and the secret store cannot be written to (the `env` and `file` drivers) | An operator provisions the key by hand |
+| `protect.ErrUnavailable` | The key could not be read or created now: the secret store or the lock store failed, or another replica held the lock too long | Answer `503` or retry. Never store the plaintext instead |
+| `protect.ErrMalformed` (from `Open`) | The stored text is not a sealed text of this field and client: a bug, or someone tampered with the row | Treat it as a defect. It is logged at `ERROR` without the text |
+
+The errors are tested with `errors.Is`.
+
+## Where the key lies, and how to choose
+
+The framework has no key service of its own. A client's key is a per-client secret named `data-key`,
+read through the [secrets module](/framework/core/secrets/). On the platform a per-client secret is
+either a value the platform stores encrypted, or a reference to AWS Secrets Manager or Parameter
+Store that the platform resolves each time. Where the key lies decides what a stolen copy is worth:
+
+| Where the key lies | Protects against | Does not protect against | Use it |
+|---|---|---|---|
+| A reference to AWS Secrets Manager or Parameter Store | A copy of the application's database; a copy of the platform's database | Someone who holds the platform's AWS role, or the application's service-account credential | Production, and any client you owe erasure by contract |
+| A value the platform stores encrypted | A copy of the application's database | A compromise of the platform, which holds the encrypted key and the means to open it | The default, and clients without an AWS secret set up |
+| The `env` or `file` secret driver | Nothing beyond the host | | `local` and `test` |
+
+With the platform driver you do nothing to get the default: the first protected write of a client
+stores its key on the platform. To keep a client's key in AWS, an operator creates the secret there
+and sets the reference on the platform **before** the client's first write; the module then finds a
+key and creates none.
+
+No choice here protects against a compromised application process: it holds keys in memory while it
+works.
+
+## Setting it up
+
+A protected field is declared once, as a package-level value: its label, and for a field you search
+by, the function that brings a value to the form it is compared in.
+
+<LangTabs>
+  <TabItem label="Go">
+    ```go
+    var (
+    	IdentityNumber = protect.NewField("customer.identity-number", protect.Normalise(strings.TrimSpace))
+    	Email          = protect.NewField("customer.email", protect.Normalise(func(v string) string {
+    		return strings.ToLower(strings.TrimSpace(v))
+    	}))
+    	Name = protect.NewField("customer.name")
+    )
+    ```
+  </TabItem>
+  <TabItem label="Java">
+    Not built yet.
+  </TabItem>
+</LangTabs>
+
+A label is lower-case words joined by dots, such as `customer.identity-number`, at most 100
+characters, and unique in the application. **It never changes once data is stored under it**: it is
+part of every sealed text. Renaming a column does not rename the field.
+
+Then declare the module with every protected field, and build it over the secrets resolver that
+holds the clients' keys. This example keeps the keys on the platform:
+
+<LangTabs>
+  <TabItem label="Go">
+    ```go
+    fcd := flowcatalyst.Declare(app)
+    sd := secrets.Declare(app)
+    ld := locks.Declare(app)
+    pd := protect.Declare(app, identityNumber)
+    var protector *protect.Protector
+    run, err := app.Start(t.Context(), func(ctx context.Context, b *fw.Boot) (fw.Serve, error) {
+    	fc, err := flowcatalyst.Build(ctx, b, fcd)
+    	if err != nil {
+    		return nil, err
+    	}
+    	resolver, err := secrets.Build(ctx, b, sd, secrets.WithStore("platform", flowcatalyst.PlatformSecrets(fc.Client())))
+    	if err != nil {
+    		return nil, err
+    	}
+    	all, err := locks.Build(ctx, b, ld, locks.WithStore("main", locks.Memory()))
+    	if err != nil {
+    		return nil, err
+    	}
+    	lock, _ := all.Default()
+    	protector, err = protect.Build(ctx, b, pd, resolver, protect.WithLock(lock))
+    	return nil, err
+    })
+    ```
+  </TabItem>
+  <TabItem label="Java">
+    Not built yet.
+  </TabItem>
+</LangTabs>
+
+The example is from a test, so its lock store is the in-memory one. **A service gives a lock store
+every replica shares** (the database or Redis driver of [Locks](/framework/core/locks/)): the lock
+is what keeps two replicas from each creating a key for the same client. `protect.WithLock` is
+required whenever the secret store can be written to, and start-up fails without it. With a
+read-only store (`env`, `file`) no key is ever created and no lock is needed.
+
+Start-up reports these problems together: a malformed label, two fields with one label, no secret
+store for the keys, and a writable secret store without a lock. `protect.KeyRef` names another
+secret than `data-key`; like a label, it is fixed once data exists.
+
+The module has no settings and no table.
+
+## Sealing and opening a value
+
+Seal a value where you write the row, and store the text it returns in a text column. The client is
+the `Context`'s.
+
+<LangTabs>
+  <TabItem label="Go">
+    ```go
+    cx := fw.ContextFor(acme)
+
+    sealed, err := r.p.Seal(t.Context(), cx, IdentityNumber, protect.NewValue(number))
+    if err != nil {
+    	t.Fatal(err)
+    }
+    opening, err := r.p.Open(t.Context(), cx, IdentityNumber, sealed)
+    if err != nil {
+    	t.Fatal(err)
+    }
+    switch o := opening.(type) {
+    case protect.Opened:
+    	if o.Value.Reveal() != number {
+    		t.Fatal("another value came back")
+    	}
+    case protect.Erased:
+    	t.Fatal("erased")
+    }
+    ```
+  </TabItem>
+  <TabItem label="Java">
+    Not built yet.
+  </TabItem>
+</LangTabs>
+
+The sealed text is 28 bytes longer than the value before its base64 encoding, so allow about a third
+more than that in the column. Sealing the same value twice gives two different texts, which is why
+you cannot search by the sealed text.
+
+A protected value is text. A value that is not valid UTF-8 is refused (`protect.ErrNotText`), so
+that a Java replica will be able to read what a Go replica sealed.
+
+### The value type
+
+`protect.Value` is how the program holds a plaintext. Printing it with any format verb, logging it
+(alone or inside a struct) and debugging it give `Protected[****]`. Encoding it as JSON fails. The
+plaintext comes out with one call, `Reveal`, which is what a reviewer searches for.
+
+A response type therefore holds a plain string, filled with `Reveal` after the permission check:
+
+<LangTabs>
+  <TabItem label="Go">
+    ```go
+    type customerView struct {
+    	ID             string `json:"id"`
+    	IdentityNumber string `json:"identityNumber"`
+    }
+    out, err := json.Marshal(customerView{ID: "cus_1", IdentityNumber: v.Reveal()})
+    ```
+  </TabItem>
+  <TabItem label="Java">
+    Not built yet.
+  </TabItem>
+</LangTabs>
+
+The type protects against accidents, not against you: once `Reveal` has returned a string, that
+string prints like any other. Never put it on a span, in an error's text, in an event or in an audit
+record.
+
+## Equality search and what it reveals
+
+"Find the customer with this identity number" cannot compare ciphertext, and must not need the
+plaintext in an index. For that, store an **index value** beside the sealed text, in an indexed
+column of its own: a keyed hash of the value, under a key derived from the client's key. A search
+computes the hash of what it is looking for and matches the column.
+
+<LangTabs>
+  <TabItem label="Go">
+    ```go
+    // what a row stores beside the sealed text
+    stored, err := r.p.Index(ctx, cx, Email, protect.NewValue("Zoe@Example.com "))
+    if err != nil {
+    	t.Fatal(err)
+    }
+    // what a search matches the column against: WHERE email_index = ANY($1)
+    candidates, err := r.p.SearchValues(ctx, cx, Email, protect.NewValue(address))
+    if err != nil {
+    	t.Fatal(err)
+    }
+    ```
+  </TabItem>
+  <TabItem label="Java">
+    Not built yet.
+  </TabItem>
+</LangTabs>
+
+`SearchValues` returns one value per key the client has, so that a search still finds rows indexed
+under the previous key while a rotation is under way. Match the column against any of them. For a
+client without a key, or whose key was destroyed, it returns nothing: no row can match.
+
+The field's `Normalise` function decides what counts as equal. In the example the stored address has
+capitals and a trailing space, and the search for the lower-case address finds it. Normalising is as
+fixed as the label: change it and the index values already stored no longer match. Sealing never
+normalises; the value that opens is the value that was sealed.
+
+**What an index reveals.** Within one client, two rows with the same value have the same index value.
+Anyone who can read the column can count how often a value occurs, without knowing what it is. That
+is acceptable for values that are close to unique (an identity number, an e-mail address). It is not
+acceptable for values with few possibilities (a gender, a blood group, a yes or no): do not index
+those. Because the hash is keyed per client, a list of guessed values is worthless without the
+client's key, and the same value has different index values for two clients.
+
+There is no ordering, no prefix or partial match, and no search across clients.
+
+## Rotating a key
+
+A client's secret holds a **key ring**: one or more keys, each with a short id, the current key
+first. To rotate, an operator puts a new key first and leaves the old ones in place:
+
+```text
+k2:<base64url of 32 random bytes>,k1:<base64url of 32 random bytes>
+```
+
+From then on new values are sealed under the new key and old values still open under theirs. A
+replica notices the new ring when its [secret cache](/framework/core/secrets/#the-cache) lets go of
+the old one, five minutes by default.
+
+You may re-seal rows at your own pace, with a sweep that asks for each row whether it needs it,
+opens it, and seals and indexes it again:
+
+<LangTabs>
+  <TabItem label="Go">
+    ```go
+    for text, want := range map[string]bool{old: true, fresh: false} {
+    	if got, err := r.p.NeedsReseal(ctx, cx, text); err != nil || got != want {
+    		t.Fatalf("needs-reseal of a text under %s: %v %v", kidOf(t, text), got, err)
+    	}
+    }
+    opening, err := r.p.Open(ctx, cx, IdentityNumber, old)
+    if err != nil {
+    	t.Fatal(err)
+    }
+    opened, ok := opening.(protect.Opened)
+    if !ok {
+    	t.Fatal("the old value did not open")
+    }
+    resealed, err := r.p.Seal(ctx, cx, IdentityNumber, opened.Value)
+    if err != nil {
+    	t.Fatal(err)
+    }
+    reindexed, err := r.p.Index(ctx, cx, IdentityNumber, opened.Value)
+    ```
+  </TabItem>
+  <TabItem label="Java">
+    Not built yet.
+  </TabItem>
+</LangTabs>
+
+**Retiring a key** means removing it from the ring. Everything still sealed under it then reads as
+erased, so re-seal the rows first. A ring holds at most 16 keys; a key id is 1 to 16 lower-case
+letters and digits.
+
+The framework does not rotate keys by itself and does not log a rotation: it is an operator's change
+to the secret, recorded where the secret is kept.
+
+## Erasing a client
+
+Destroying a client's key makes every protected value of that client unreadable: in the live
+database, in every replica and in every backup, without touching a row.
+
+```mermaid
+sequenceDiagram
+  participant Off as Offboarding
+  participant P as Protector
+  participant S as Secret store
+  participant R as Other replicas
+  Off->>Off: export what must be kept
+  Off->>P: Destroy(cx)
+  P->>S: replace the key with the erased marker
+  P-->>Off: destroyed at, complete after
+  Note over R: still open values until their cache lets go
+  R->>S: the client's key?
+  S-->>R: the erased marker
+  Note over R: every value now reads as erased
+```
+
+The diagram shows the order that matters: export first, then destroy the key. The module replaces
+the client's secret with a **marker**, `erased:` followed by the instant, and drops the key from its
+own cache. Other replicas stop opening the client's values when their secret cache lets go of the
+key.
+
+<LangTabs>
+  <TabItem label="Go">
+    ```go
+    destroyed, err := r.p.Destroy(ctx, cx)
+    if err != nil {
+    	t.Fatal(err)
+    }
+    // the two instants of an erasure record: when the key was destroyed here, and the date after
+    // which no copy of it can exist
+    at := time.Date(2026, 12, 3, 10, 15, 30, 0, time.UTC)
+    if destroyed.Already || !destroyed.At.Equal(at) || !destroyed.CompleteAfter.Equal(at.Add(30*24*time.Hour)) {
+    	t.Fatalf("%+v", destroyed)
+    }
+    ```
+  </TabItem>
+  <TabItem label="Java">
+    Not built yet.
+  </TabItem>
+</LangTabs>
+
+### The two dates
+
+Erasure is only as final as the last copy of the key, so an erasure record carries **two** instants,
+and `Destroy` returns both:
+
+- `At`: when the key was destroyed here.
+- `CompleteAfter`: the date after which no copy of the key can exist, 30 days later
+  (`protect.ErasureWait`). A key the platform stored is gone from the platform at once and from the
+  platform's database backups when those age out. For a key kept in AWS the marker replaces the
+  *reference*, not the AWS secret: an operator deletes that in AWS, where a deleted secret stays
+  recoverable for up to 30 days unless deletion is forced.
+
+Tell the client the second date, not the first.
+
+### After a key is destroyed
+
+- **Reading** gives `protect.Erased`. Show it as such.
+- **Writing** fails with `protect.ErrErased`. Without the marker, the first write after an offboarding
+  would quietly start the client again under a fresh key.
+- **Destroying again** changes nothing and returns the first instant, with `Already` set.
+- **Taking a client back** is a deliberate act: an operator removes the marker, and the next write
+  creates a new key. What was sealed under the destroyed key stays erased.
+
+With a secret store that cannot be written to (`env`, `file`), `Destroy` fails with
+`protect.ErrReadOnly` and an operator removes the key by hand.
+
+### What erasure does not cover
+
+- Fields you did not protect.
+- Index values. They are hashes under a key that is gone; delete them with the rows.
+- Copies the application sent elsewhere in plaintext: a push message, a mail body, an export, a
+  search index. Each is yours to account for.
+- The rows themselves. Purge them afterwards, after the stated wait.
+
+## Events, audit records and other copies
+
+A protected value that leaves the database in plaintext is outside erasure. So an event and an audit
+record never carry the plaintext of a protected field.
+
+They **may carry the sealed text**. The event then holds the value as it was when the event
+happened, the platform's event store and every subscriber's copy hold only ciphertext, and
+destroying the client's key erases those copies too.
+
+Only the application that sealed a text can open it: the key is that application's secret. A
+subscriber inside the same application opens the value directly. Someone in another application who
+is allowed to see the value asks the owning application for it, through an operation of that
+application's API, by the record's id. Do not hand another application the key, and do not build an
+endpoint that opens any sealed text it is given: the permission check must be the owner's, on a
+record it knows.
+
+An event cannot be re-sealed, because events do not change. A key therefore stays in the ring for as
+long as events sealed under it must stay readable, which in practice is how long you keep events.
+
+## Logs and metrics
+
+Sealing and opening make no span of their own; reading a key from the secret store is the secret
+store's call and is traced and cached as it is for any secret.
+
+Creating a key and destroying one are logged at `INFO` with the client and the key's id, never the
+key. A stored text that does not open, and a secret that is not a key ring, are logged at `ERROR`
+with the client and the field, never the text.
+
+| Metric | Labels |
+|---|---|
+| `fw_protect_operations_total` | `op` (`seal`, `open`, `index`), `outcome` (`ok`, `erased`, `no_key`, `unavailable`, `malformed`) |
+
+No label carries a value or a client. See [Background work and metrics](/framework/core/background-and-metrics/).
+
+## Common mistakes
+
+- **Storing the plaintext when sealing fails.** An unavailable key is a failed write. There is no
+  fallback, and writing one yourself undoes the module.
+- **Using two names for one client.** The client is bound into every sealed text exactly as the
+  `Context` gives it. On the platform a client has an id (`clt_...`) and an identifier; a value
+  sealed under one does not open under the other. Use one form everywhere protected data is touched.
+- **Renaming a label, or changing a `Normalise` function, after data exists.** Old sealed texts stop
+  opening, or old index values stop matching. Both are fixed for the life of the data.
+- **Indexing a field with few possible values.** The index shows how often each value occurs.
+- **Protecting a field you filter or sort on.** The query stops working. Keep query predicates in
+  plain indexed columns and protect what is only stored and shown.
+- **Treating `Erased` as an error.** A page that answers `500` for an offboarded client's record is
+  wrong; it should show the field as erased.
+- **Reading "erased" as proof that nothing was tampered with.** A sealed text moved into another
+  client's row usually reads as erased there, because that client has no key with that id. It never
+  opens, which is the guarantee.
+- **Logging what `Reveal` returned.** The value type cannot follow the string. Reveal as late as
+  possible, into the response.
+- **Putting a revealed value in an event or an audit record.** Put the sealed text there, or nothing.
+- **Using the in-memory lock store in a service with more than one replica.** The lock must be one
+  the whole fleet shares, or two replicas can each create a key and one overwrites the other's.
+- **Removing a key from the ring before its rows are re-sealed.** They read as erased, and no one
+  can bring them back.
+- **Destroying the key before the export.** The export would hold only erased values.
+
+## Testing
+
+Test code that seals and opens with the in-memory secret store and the in-memory lock store, given
+where the service gives the platform driver and a shared lock store. The memory secret store can be
+written to, so the first write creates a key as it does in production; start-up refuses it unless
+`APP_ENV` is `local` or `test`, because it loses every key when the process ends.
+
+<LangTabs>
+  <TabItem label="Go">
+    ```go
+    keys := secrets.NewMemoryStore()
+    app := fw.New("customers", fw.WithEnvironment(map[string]string{"APP_ENV": "test"}), fw.WithConfigDir(t.TempDir()))
+    sd := secrets.Declare(app)
+    ld := locks.Declare(app)
+    pd := protect.Declare(app, IdentityNumber, Email)
+    var p *protect.Protector
+    run, err := app.Start(t.Context(), func(ctx context.Context, b *fw.Boot) (fw.Serve, error) {
+    	resolver, err := secrets.Build(ctx, b, sd, secrets.WithStore("keys", secrets.Memory(keys)))
+    	if err != nil {
+    		return nil, err
+    	}
+    	all, err := locks.Build(ctx, b, ld, locks.WithStore("main", locks.Memory()))
+    	if err != nil {
+    		return nil, err
+    	}
+    	lock, _ := all.Default()
+    	p, err = protect.Build(ctx, b, pd, resolver, protect.WithLock(lock))
+    	return nil, err
+    })
+    ```
+  </TabItem>
+  <TabItem label="Java">
+    Not built yet.
+  </TabItem>
+</LangTabs>
+
+A test reads what the code under test stored with `keys.Lookup`, seeds a key ring of its own with
+`keys.Set`, and plays the operator with `keys.Delete`. What is worth testing per application: that a
+record of an erased client is shown as erased and not as an error, that a search finds a row by a
+value written with different spacing or capitals, and that no response or log line carries a value
+the caller may not see.
+
+The stored form is fixed by test cases shared between the languages (`conformance/protect` in the
+framework repository), so that a Java replica will open what a Go replica sealed. See
+[Testing](/framework/testing/testing/).
+
+## Not built
+
+- **Java.** The module exists in Go only.
+- **"Create only if absent" on the platform.** The platform cannot yet refuse a write to a secret
+  that exists, so the framework's lock stands in. It protects replicas of one application that share
+  a lock store, and nothing else.
+- **The offboarding flow.** Export, destroy the key, purge after the wait: the steps are yours until
+  tenant lifecycle is built. The platform does not yet announce a client's offboarding.
+- **A key service or a cloud KMS driver**, a data key per record, search beyond equality,
+  tokenisation and masking for display, protection of files in object stores, key escrow and
+  recovery of an erased client, and reading the age of a client's key.
+- **Decoding a request straight into a protected value.** `protect.Value` cannot be read from JSON;
+  wrap the request's string with `protect.NewValue`.
+
+Specification: the data-protection contract, `docs/contracts/data-protection.md` in the framework
+repository (not yet mirrored on this site).

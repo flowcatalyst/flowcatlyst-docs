@@ -4,7 +4,6 @@ description: "The shared Vue 3 UI package for FlowCatalyst applications: Nuxt UI
 sources:
   - "fw:ui/packages/ui/src/push/"
   - "fw:ui/packages/push/src/"
-  - "fw:docs/guide/push.md (Reading pushes in a Vue app)"
   - "fw:ui/README.md"
   - "fw:ui/packages/ui/package.json"
   - "fw:ui/packages/ui/src/index.ts"

@@ -1,10 +1,11 @@
 ---
 title: "Locks"
-description: "Leases with fencing tokens: stores named in code, the memory, database and Redis drivers, withLock, keys, guarantees and testing."
+description: "Leases with fencing tokens: stores named in code, the memory, database and Redis drivers, withLock, keys, funnels (at most N at once across the fleet), guarantees and testing."
 sources:
-  - "fw:docs/guide/locks.md"
-  - "fw:docs/guide/go/locks.md"
   - "fw:docs/contracts/locks.md"
+  - "fw:docs/contracts/resilience.md"
+  - "fw:framework-locks/src/main/java/io/flowcatalyst/framework/locks"
+  - "fw:go/locks/funnel.go"
   - "fw:examples/locks-demo"
   - "fw:go/examples/locks-demo"
   - "fw:go/locks"
@@ -15,15 +16,98 @@ sources:
 import { TabItem } from '@astrojs/starlight/components';
 import LangTabs from '../../../../components/LangTabs.astro';
 
-A lock gives one holder at a time the right to do some work, for a bounded time (the **lease**).
-Holders can lose a lock without knowing it (a pause, a network split, an expired lease), so every lease
-carries a **fencing token**: a number that grows with each acquisition. Whatever the protected work
-writes to should reject a write carrying a lower token than one it has already seen. The lock alone
-cannot make that guarantee; the token is what lets the resource make it.
+A lock makes sure that only one process at a time does a particular piece of work. A service on the
+framework usually runs as several replicas, and every replica runs the same code, so without
+coordination a nightly export runs once per replica, two replicas call a supplier's API for the same
+order at the same moment, or a clean-up job races itself. A lock lets the replicas agree that one of
+them, and only one, does the work now.
 
-The same lock rules and the same database statements and Redis scripts are used by both languages
-(`conformance/sql/locks`, `conformance/lua/locks`, compared byte for byte), so a Java replica and a Go
-replica exclude each other on one database or one Redis server.
+This page explains when a lock is the right tool, how the framework's locks behave when things go
+wrong, and how to set them up and use them in Go and Java.
+
+## When to use a lock, and when not to
+
+Reach for a lock when the work **does not fit in one database transaction** and must not run twice
+at the same time:
+
+- A scheduled or background job that should run on one replica only: an export, a report, a sweep.
+  For a [background loop](/framework/core/background-and-metrics/#one-replica-at-a-time-the-lock-gate)
+  use the lock gate, which wraps everything on this page for you.
+- A call to an outside system that cannot cope with concurrent requests for the same thing, such as
+  a supplier that double-books if asked twice.
+- A batch over one client's data that would produce wrong results if two copies interleaved
+  (an invoice run, a renumbering).
+- Work that may run in parallel, but only up to a fixed number at once across every replica: at most
+  five exports, at most three calls in flight to a partner that allows three. That is a
+  [funnel](#funnels-at-most-n-at-once-across-the-fleet), built from the same locks.
+
+Do **not** use a lock for these, because the framework already has a better tool:
+
+| You want to | Use instead | Why |
+|---|---|---|
+| Stop two requests from overwriting each other's changes to the same record | The [write path](/framework/core/write-path/)'s version check | Every aggregate carries a version. A stale update fails with a conflict inside the transaction, with no lock and no extra round trip |
+| Make sure a redelivered dispatch job has its effect once | The receiver's [`once`](/framework/flowcatalyst/receivers/#at-least-once-the-rule) step, keyed by the job id | Redeliveries can come hours apart, long after any lease has expired; `once` records the job in the same transaction as its work |
+| Limit how often a caller may do something | [Rate limiting](/framework/web/rate-limiting/) | A lock admits one at a time; a rate limit admits a number per period |
+| Hold something for a user across several requests ("I am editing this ticket") | A column on the record, with who and until when | A lease is minutes at most and belongs to a process, not to a person |
+
+A lock is a coordination tool, not a correctness guarantee on its own. Read the next section before
+you rely on one.
+
+## How a lock behaves when things go wrong
+
+A lock is held as a **lease**: the holder has it for a fixed time (say 30 seconds) and must renew it
+before that time runs out. If the holder crashes, the lease simply expires and another replica can
+take the lock. Nobody has to clean up after a dead process.
+
+The price of that is that a holder can **lose a lock without knowing it**. A long garbage-collection
+pause, a stalled virtual machine or a network split can last longer than the lease. The store then
+gives the lock to someone else, and when the first holder wakes up it carries on as if it still held
+it. For a moment two processes both believe they hold the lock. No lock implementation can prevent
+this, because the paused process cannot be told anything while it is paused.
+
+The framework's answer is the **fencing token**: every time the lock is acquired, the new holder gets a
+number larger than any number given out before for that key. The holder passes the token along with
+whatever it writes, and the thing being written to remembers the highest token it has seen and refuses
+a write that carries a lower one.
+
+```mermaid
+sequenceDiagram
+  participant A as Replica A
+  participant L as Lock store
+  participant B as Replica B
+  participant R as Resource
+  A->>L: acquire
+  L-->>A: lease, token 41
+  Note over A: long pause, lease expires
+  B->>L: acquire
+  L-->>B: lease, token 42
+  B->>R: write (token 42)
+  R-->>B: accepted, highest is now 42
+  Note over A: wakes up, still thinks it holds the lock
+  A->>R: write (token 41)
+  R-->>A: refused, 41 is lower than 42
+```
+
+In the diagram, replica A is paused past its lease, replica B takes the lock and writes with token 42,
+and A's late write with token 41 is refused. The lock alone could not have stopped A; the token lets
+the resource stop it.
+
+What this means for you:
+
+- If the protected work writes to a table you own, store the highest token in it and add it to the
+  write's condition. For example, in plain SQL (an illustration of the pattern, not a framework API):
+  `UPDATE export_state SET ..., last_fence = $1 WHERE id = $2 AND last_fence < $1`. Zero rows updated
+  means a newer holder has already been there, so stop.
+- If the work writes to something that cannot check a token (an email, a third-party API without
+  idempotency), the lock reduces duplicates to the rare case of a lost lease but cannot rule them out.
+  Design the work so that a rare second run is harmless.
+- When the framework notices that the lease was lost (a renewal failed), it tells your code: the
+  action's context is cancelled in Go and its thread is interrupted in Java, and the result is
+  **Lost**. Code that ignores cancellation keeps running regardless, so check it in long loops.
+
+Go and Java share the same `fw_lock` table schema, SQL statements, and Redis Lua scripts, so a Java
+replica and a Go replica exclude each other cleanly on one database or one Redis server. You can
+move a service from one language to the other one replica at a time.
 
 ## Setting up
 
@@ -50,8 +134,9 @@ all, err := locks.Build(ctx, b, d.locks,
 
 The drivers are packages compiled only when imported: the memory driver in `locks`, `locks/dblock`
 (PostgreSQL) and `locks/redislock` (Redis). The Redis prefix defaults to `fw:lock:`, is not blank and
-has at most 100 characters. `dblock.Declare` also contributes the lock table's migration set (the Java
-file byte for byte). A database instance other than the default is checked for `fw_lock` at start-up.
+has at most 100 characters. `dblock.Declare` also contributes the shared `fw_lock` migration set. A
+database instance other than the default is checked for `fw_lock` at start-up. Use
+`all.RequireDefault()` or `all.Get(name)` to look up a store.
 
 </TabItem>
 <TabItem label="Java">
@@ -81,10 +166,14 @@ App.builder()
 
 `app.get(Locks.class)` is the registry: `get(name)`, `defaultInstance()`, `names()`. A factory is a
 `LockStoreFactory` (`create(name, lookup)`), so you can write your own and read your own settings from
-the lookup's `Config`.
+the lookup's `Config`. A factory that fails fails start-up, naming the store.
 
 </TabItem>
 </LangTabs>
+
+Most applications need one store, `database`, and nothing else. Name more than one only when you have a
+reason: a Redis store for very frequent, short locks that would put load on the database, or a memory
+store in tests.
 
 Store names match `[a-z][a-z0-9-]*` and are unique. With one store it is the default; with several, you
 must name the default or start-up fails. A leftover `locks` section in a file fails start-up with the
@@ -92,8 +181,20 @@ code to write instead.
 
 ## Taking a lock
 
-The usual call acquires, runs your action while the lease is refreshed every third of its length, and
-releases.
+The usual call is the "with" form. It acquires the lock (waiting up to a limit you choose), runs your
+action, renews the lease every third of its length while the action runs, and releases the lock when the
+action returns, even if it fails. You do not write any of the renewal or release code yourself, and you
+should prefer this form to the lower-level operations below.
+
+Two durations go into every call, and they mean different things:
+
+- **The lease** is how long the lock survives if this process stops renewing it, for example because it
+  crashed. It is *not* how long your work may take: the lease is renewed for as long as the action runs.
+  Choose it long enough that a renewal is never late under normal load (a few seconds at least; 10 to 60
+  seconds is typical) and short enough that, after a crash, the work is not blocked for too long.
+- **The maximum wait** is how long to wait for a lock someone else holds. Zero means "try once": the
+  right choice for a job that every replica starts on a schedule, where whoever loses should simply skip
+  this run. A positive wait suits work that must happen and can afford to queue.
 
 <LangTabs>
 <TabItem label="Go">
@@ -143,15 +244,26 @@ is released: unchecked ones unchanged, checked ones wrapped in `LockedActionExce
 | NotAcquired | the lock was busy for the whole wait; the action did not run |
 | Lost | the lock was lost while the action ran (a refresh found it taken or expired, or kept failing past the lease). The action was interrupted or its context cancelled. A value is present if the action still returned normally. **Treat the work as having run without exclusion.** |
 
+What to do with each result is your decision, and it depends on the work. `NotAcquired` usually means
+"another replica is doing it; do nothing", but for work that must happen it may mean "try again later".
+`Lost` means the work may have overlapped with another holder's: log it, and if the work is not safe to
+repeat, check its effects. A failure to reach the store at all (the database is down) is an error, not
+one of these results.
+
 ### The lower-level operations
+
+Use these only when the "with" form does not fit, for example when the lock must outlive one function
+call. You are then responsible for renewing the lease before it runs out and for releasing it.
 
 <LangTabs>
 <TabItem label="Go">
 
 `Lock.TryAcquire` and `Lock.Acquire` return an `Acquisition` (`Acquired` with the `Lease`, or `Busy`);
-`Refresh` returns the refreshed lease and whether it was still held; `Release` whether it was.
-`locks.NewGate` and `locks.ServiceGate` (Java: `LockGate.of` and `LockGate.service`) gate a background loop: a run happens only on the holder of the
-lock (no wait), with the fencing token in its tick.
+`Acquire` retries with backoff (10 ms doubling to 250 ms, with jitter) until `maxWait`. `Refresh`
+returns the refreshed lease and whether it was still held; `Release` whether it was. `Lease` exposes
+`Key()`, `Fence()`, and `Deadline()`. For actions returning no value, use `locks.WithVoid(...)`.
+`locks.NewGate` and `locks.ServiceGate` gate a background loop so a run happens only on the lock
+holder (no wait), with the fencing token in its tick.
 
 </TabItem>
 <TabItem label="Java">
@@ -161,6 +273,7 @@ lock (no wait), with the fencing token in its tick.
 `Lost`) and `release(lease)` (`Released` or `NotHeld`). `Lease` has `key()`, `ownerToken()`,
 `fencingToken()`, `remaining()` and `expiredLocally()`; its local deadline is computed from the holder's
 monotonic clock reading taken before the request, so it is never later than the store's own expiry.
+`LockGate.of` and `LockGate.service` gate a background loop on a lock.
 
 </TabItem>
 </LangTabs>
@@ -173,6 +286,13 @@ lock is never an exception.
 
 ### Keys
 
+A key names what is being locked. Choose its scope by asking who would conflict:
+
+- A **service** key is one lock for the whole service, across every client: "the nightly export".
+- A **client** key is one lock per client: "client 42's invoice run". Two clients' invoice runs then
+  proceed in parallel, and only two runs for the same client exclude each other. Prefer this scope for
+  any work on one client's data, so that one busy client does not hold up the others.
+
 | Scope | Java | Go | Stored form |
 |---|---|---|---|
 | service | `LockKey.service("nightly-export")` | `locks.ServiceKey("nightly-export")` | `svc:nightly-export` |
@@ -181,12 +301,110 @@ lock is never an exception.
 Names match `[A-Za-z0-9._:-]{1,200}`. A client-scoped key can never equal a service-scoped one, and two
 clients never collide.
 
+## Funnels: at most N at once, across the fleet
+
+Sometimes the problem is not that work must run once, but that too much of it runs at the same time.
+A partner API allows three concurrent calls; an export is heavy enough that the database copes with five
+at once but not with one per replica per client. A per-process limit does not help, because the number
+of replicas changes. A **funnel** lets at most `slots` holders of one key run at once **across every
+replica together**. It works on every lock driver (`database`, `redis`, `memory`) and needs no extra
+table or store code, because it is built from ordinary locks.
+
+How it works: a funnel with `slots` slots on key `K` is the `slots` lock keys `K:slot:0` to
+`K:slot:<slots-1>`, in the same scope as `K`. Holding a slot is holding one of those locks, with a
+lease, renewal and fencing token exactly as for any lock, so `refresh` and `release` work on the
+returned lease unchanged. The suffix `:slot:<n>` is therefore **reserved**: do not use lock names that
+end that way for anything else.
+
+- **Try once:** the slots are tried in turn, starting at a random slot and wrapping round; the first
+  one acquired wins. All busy is `Busy`. A store failure ends the try with that failure.
+- **Try with a wait:** the try is repeated with the lock backoff (10 ms doubling to 250 ms, with
+  jitter) until a slot is free or the maximum wait has passed.
+- **With:** waits for a slot, then runs the action exactly as the "with" form of a lock does
+  (renewal every third of the lease, cancellation or interrupt on loss, release afterwards). The lease
+  the action receives is the slot's.
+
+<LangTabs>
+<TabItem label="Go">
+
+From `funnel_test.go`: lease 5 seconds, maximum wait 30 seconds.
+
+```go
+res, err := locks.WithFunnel(t.Context(), l, k, slots, 5*time.Second, 30*time.Second,
+	func(context.Context, locks.Lease) (int, error) {
+		// at most slots of these run at once, on every replica together
+	})
+```
+
+The lower-level calls are `(*Lock).TryAcquireFunnel(ctx, k, slots, lease)` and
+`(*Lock).AcquireFunnel(ctx, k, slots, lease, maxWait)`, which return an `Acquisition` like
+`TryAcquire`. `locks.FunnelSlotKey(k, n)` gives the key of slot `n`. The limits are
+`locks.MinFunnelSlots` and `locks.MaxFunnelSlots`.
+
+</TabItem>
+<TabItem label="Java">
+
+From `LockStoreContract`: lease 10 seconds, maximum wait 30 seconds.
+
+```java
+WithLockResult<String> r =
+    store.withFunnel(
+        key,
+        slots,
+        Duration.ofSeconds(10),
+        Duration.ofSeconds(30),
+        lease -> {
+          // at most slots of these run at once, on every replica together
+          return "ok";
+        });
+```
+
+The lower-level calls are `tryAcquireFunnel(key, slots, lease)` and
+`acquireFunnel(key, slots, lease, maxWait)`, returning `Acquired(Lease)` or `Busy`. `key.funnelSlot(n)`
+gives the key of slot `n`. The limits are `LockStore.MIN_FUNNEL_SLOTS` and `LockStore.MAX_FUNNEL_SLOTS`.
+
+</TabItem>
+</LangTabs>
+
+The rules and limits:
+
+- `slots` is 1 to 100, and the longest slot name (`<name>:slot:<slots-1>`) must still fit the
+  200-character name limit. Outside that is an argument error (`IllegalArgumentException`,
+  `ErrInvalidArgument`).
+- **Every holder must use the same `slots` for a key.** A holder that asks with more slots lets more
+  holders in than the others expect, and the funnel cannot detect it. Keep the number in one constant.
+- Waiters poll: there is **no queue and no fairness**, so a waiter can lose to a newcomer repeatedly.
+  When the funnel is full, one try costs up to `slots` round trips to the store, which is why `slots`
+  is capped at 100.
+- A slot's fencing token protects that slot, not a resource. A funnel limits load; it does not give
+  exclusion. When the work needs one-at-a-time, use a plain lock.
+
 ## Guarantees and the differences between drivers
 
-Every driver guarantees: at most one unexpired lease per key on the **store's** clock; fencing tokens
-that strictly increase per key (not consecutive); `refresh` and `release` act only for the current owner
-and only before expiry; locks are **not reentrant** (acquiring a key you hold is busy); and release is
-immediate.
+### Choosing a driver
+
+Use `database` unless you have a reason not to. It needs nothing beyond the PostgreSQL database the
+service already has, its expiry runs on the database's clock, and its fencing tokens survive restarts and
+failovers because they come from the database.
+
+Use `redis` for locks that are taken very often (many times a second) and held briefly, where the
+database round trips would add load you would rather not have, and only if you accept its weakness below.
+Use `memory` for tests and for a service that only ever runs as one process; it does not coordinate
+anything between processes.
+
+### What every driver promises
+
+Every driver guarantees:
+
+- At most one unexpired lease per key, judged by the **store's** clock. The clocks of the replicas are
+  never compared with each other, so a replica with a wrong clock cannot break the lock.
+- Fencing tokens that strictly increase per key, including after a release or an expiry. They are not
+  consecutive, so compare them, do not count on them.
+- Renewal and release act only for the current holder, and only before the lease has expired. A lease
+  that expired is lost even if nobody else has taken the key since.
+- Locks are **not reentrant**: asking for a key you already hold returns busy. Do not take the same lock
+  in a function that its caller already took it in.
+- Release is immediate: the next attempt can take the lock straight away.
 
 | Driver | Use it for | Caveat |
 |---|---|---|
@@ -229,9 +447,27 @@ extends, and `AdjustableClock`. Tests of your own code can configure a `memory` 
 
 See [Testing](/framework/testing/testing/).
 
+## Common mistakes
+
+- **Treating the lease as a timeout for the work.** The lease is renewed while the action runs; a job
+  that takes an hour with a 30-second lease is fine. Limit the work's duration with its own context
+  deadline if you need to.
+- **Ignoring cancellation.** When the lease is lost, the framework cancels the action's context (Go) or
+  interrupts its thread (Java). An action that never checks keeps running while another replica runs the
+  same work.
+- **Locking around a single database update.** The transaction and the aggregate's version already
+  serialise it; the lock only adds latency.
+- **One service-wide key for per-client work.** Every client then waits for every other. Use a client
+  key.
+- **Relying on Redis locks for money or stock.** See the caveat in the table above, and use `database`.
+- **Using a funnel for exclusion,** or naming an ordinary lock with a name ending in `:slot:<n>`. A
+  funnel with one slot does exclude, but its token belongs to the slot; and a plain lock with a slot's
+  name would be counted as one of that funnel's holders.
+
 ## Not built
 
 There is no purge job for idle `fw_lock` rows (tokens come from one sequence, so rows could be deleted
-later without breaking the guarantees). Wrapper drivers (failover, metered) are not implemented.
+later without breaking the guarantees). Wrapper drivers (failover, metered) are not implemented, though
+the driver factory receives the instances already built so that they can be.
 
 Specification: [Locks](/framework/specs/locks/).

@@ -14,9 +14,7 @@ sources:
   - "go:ingestor/README.md"
   - "go:clients/*/README.md"
   - "go:clients/*/VERSION"
-  - "fw:docs/guide/STATUS.md"
-  - "fw:docs/guide/getting-started.md"
-  - "fw:docs/guide/go/index.md"
+  - "fw:docs/STATUS.md"
   - "fw: git tags (v0.1.x, go/v0.x, go/flowcatalyst/v0.x, go/ui/v0.x)"
 ---
 
@@ -123,6 +121,14 @@ registry release is confirmed.
 | `@flowcatalyst/ui`, `@flowcatalyst/api-runtime` and `@flowcatalyst/push` | **Built** | Not published; link by path from a checkout of the framework repository | `@flowcatalyst/push` is the push reader core (the field libraries carry copies of it); `@flowcatalyst/ui/push` keeps lists and records current over push |
 | Rust framework | **Parked** (2026-10-13) | Not published | Foundation, write path, checked SQL and object stores built |
 | TypeScript framework | **Parked** (2026-10-13) | | Design only; nothing built |
+
+Planned for the frameworks and, where they need a shared service, the platform (owner rulings,
+3 December 2026; nothing below is released): durable timers on dispatch jobs (**built in Go**, the
+platform already holds and expires such jobs), tracing, presigned and multipart object-store
+uploads, long-running operations, metering and billing, outbound mail sent by the platform with
+central limits, tenant lifecycle, data protection and an application template that includes a React
+Native app type. The table and the rule for what belongs to the platform are on
+[What the framework is](/framework/#platform-or-framework-where-a-capability-lives).
 
 Within the frameworks, some capabilities are uneven between Java and Go (for example, per-client
 secrets from the platform exist only in Java so far). The framework's own

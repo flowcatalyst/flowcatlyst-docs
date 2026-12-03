@@ -5,7 +5,6 @@ sources:
   - "fw:examples/orders-demo"
   - "fw:go/examples/orders-demo"
   - "fw:docs/go/orders-showcase.md"
-  - "fw:docs/guide/second-service-tickets.md"
 ---
 
 import { TabItem } from '@astrojs/starlight/components';
@@ -40,9 +39,11 @@ Nothing delivers the events inside the service. The platform's outbox relay does
 
 ## The schema
 
-One migration, owned by the application's module (Java and Go share the file byte for byte). The `orders`
-row carries the client and a `version` used for optimistic locking; the lines belong to the order, are
-rewritten with it and are covered by its version.
+Start with the table, because the framework's rules show up in it. One migration, owned by the
+application's module (Java and Go use the identical file; a check keeps the Go copy equal to the Java
+one). The `orders` row carries the client and a `version` used for optimistic locking; the lines
+belong to the order, are rewritten with it and are covered by its version. The index starts with
+`client_id` because every query the service makes is filtered by client.
 
 ```sql
 CREATE TABLE orders (
@@ -69,6 +70,10 @@ CREATE TABLE order_lines (
 The `CHECK` constraints are the last line of defence; the use cases validate before they get there.
 
 ## The domain
+
+The domain types hold the rules that do not need the database: what a valid customer name or quantity
+is, and which states accept which changes. Keeping them out of the use case means the use case only
+decides, and the types make most invalid input impossible to construct.
 
 <LangTabs>
 <TabItem label="Go">
@@ -375,7 +380,9 @@ checked against the migrated schema at build time.
 
 ## Wiring
 
-The application's module declares its migrations and provides its use cases.
+Nothing in the framework is discovered by scanning, so the application has to say what it uses. The
+application's module declares its migrations and provides its use cases, and the application lists the
+framework modules it needs: the database, the outbox and the use-case runner.
 
 <LangTabs>
 <TabItem label="Go">
@@ -463,7 +470,8 @@ secrets in `config/secrets.local.yaml` (never committed). The example's flowcata
 
 ## Running a scenario
 
-Both languages ship a scenario that places an order, adds two lines, cancels it, then tries to add a line
+Before putting an API in front of the use cases, run them directly. This shows the write path on its
+own: what a success writes, and that a failure writes nothing. Both languages ship a scenario that places an order, adds two lines, cancels it, then tries to add a line
 after the cancel, and prints the result.
 
 <LangTabs>
@@ -564,7 +572,13 @@ session becomes the request context's client, which is what scopes every reposit
 permissions in the application's sign-in configuration; the demo has a clerk and a viewer for the orders
 API and an administrator and an auditor for the admin area.
 
-## What to take from it
+## What you built, and why it is shaped this way
+
+You built a service with one aggregate, three use cases, a repository over checked SQL and a typed API.
+Every piece has one job: the domain types reject invalid values, the use case decides, the repository
+is the only code that touches SQL, the framework runs the transaction, and the API only translates
+HTTP into commands. The shape is the same in every framework service, which is what makes the next one
+quick to read.
 
 - **One path for every change.** An HTTP handler, a receiver or a script all call the same use case, so the
   validation, the permission check, the transaction, the audit row and the event are never skipped.

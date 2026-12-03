@@ -2,31 +2,79 @@
 title: "Field workers"
 description: "Authenticating frontline workers on enrolled devices with DPoP-bound field tokens: enabling it, the request checks, application nonces and the replay cache, permissions, online liveness checks and revocation events."
 sources:
-  - "fw:docs/guide/field-workers.md"
-  - "fw:docs/guide/go/field-workers.md"
   - "fw:docs/contracts/sessions-and-login.md"
   - "fw:go/auth/field.go"
   - "fw:go/auth/field_nonce.go"
   - "fw:go/auth/field_replay.go"
   - "fw:go/auth/authtest"
   - "fw:go/flowcatalyst/field.go"
+  - "fw:go/auth/resolver.go"
+  - "fw:framework-auth/src/main/java/io/flowcatalyst/framework/auth/FieldPermissions.java"
+  - "fw:framework-auth/src/main/java/io/flowcatalyst/framework/auth/FieldPrincipal.java"
+  - "fw:framework-flowcatalyst/src/main/java/io/flowcatalyst/framework/flowcatalyst/PlatformClient.java"
 ---
 
 import { TabItem } from '@astrojs/starlight/components';
 import LangTabs from '../../../../components/LangTabs.astro';
 
-Field workers (for example drivers or warehouse staff) do not have platform accounts. They sign in to the
-**platform** with a worker code and a PIN from an enrolled device, through the platform's `/field/*` routes and the
-field client libraries. The platform issues a short **field access token** bound to the device's key. Your
-application never sees a PIN and hosts no field login: it only verifies what the device presents on each request. For
-the identity model see [field workers](/concepts/field-workers/); the framework rules are section 15 of the [sessions
-and login specification](/framework/specs/sessions-and-login/).
+Drivers, pickers, and yard-gate staff use your application from phones and shared handhelds. They do
+not have platform accounts and do not type passwords: they sign in to the **platform** with a worker
+code and a PIN from an enrolled device, through the platform's `/field/*` routes and the field
+client libraries. A browser session does not fit that, and a plain bearer token is dangerous on a
+shared device that may be lost or stolen. Instead, the platform issues a short **field access
+token** bound to the device's cryptographic key (DPoP). Your application never sees a PIN and hosts
+no field login — it only verifies what the device presents on each request. For the identity model
+see [field workers](/concepts/field-workers/); the normative rules are in the
+[sessions and login specification](/framework/specs/sessions-and-login/).
+
+This page explains when to turn field authentication on, what the framework checks on each request and why,
+how to give workers permissions, how to check a token online before a high-value action, and how to react
+to revocations.
 
 Field authentication is **off by default**. Sessions and bearer tokens work as before.
 
+## When to use it, and when not to
+
+Turn it on when your application has an API that the platform's field libraries call from workers'
+devices: job lists, scans, proof of delivery, opening a gate.
+
+| You want to | Use instead | Why |
+|---|---|---|
+| Serve people who have platform accounts, in a browser | [Sessions](/framework/web/sessions-and-login/) | They sign in on the platform's login page and get a session cookie |
+| Accept calls from services and scripts | [Bearer tokens](/framework/web/sessions-and-login/#bearer-tokens) | A field token is refused as a bearer token, and a platform API token is refused with the `DPoP` scheme |
+| Render server-side pages for workers | Not supported | There is no field cookie; field pages are pages the field library calls with `fetch` |
+| Sign workers in, check PINs, enrol devices | The platform and its field libraries | The application never sees a PIN and hosts no field login |
+| Stop a revoked worker *now* | The [live check](#before-a-high-value-action-live-check) on that route | A field token stays valid until it expires, at most ten minutes |
+
+## How it works: a token bound to the device
+
+Each device holds a private key that never leaves it. When a worker signs in, the platform puts the
+thumbprint of the device's public key into the token (`cnf.jkt`). On every request the device sends the
+token and a fresh **proof**: a small signed statement naming the method and URL of this request, signed
+with that private key. Your application checks that the proof was signed by the key the token names. A
+copied token is useless without the device's key, and a captured proof works only for the same method
+and URL, within a short window, once.
+
+```mermaid
+sequenceDiagram
+  participant D as Device (field library)
+  participant A as Your application
+  D->>A: request with token + proof (no nonce yet)
+  A-->>D: 401 USE_DPOP_NONCE, DPoP-Nonce: n1
+  D->>A: same request, proof with nonce n1
+  A-->>D: 200, DPoP-Nonce: n2
+  D->>A: next request, proof with nonce n2
+  A-->>D: 200, DPoP-Nonce: n3
+```
+
+The diagram shows the **nonce** exchange: the first request without a valid nonce is answered `401` with
+a nonce to use, the library retries once, and every later response carries the next nonce, so the retry is
+rare. The nonce is what makes a proof fresh, because device clocks cannot be trusted.
+
 ## Turning it on
 
-It needs `application(code)` (a token's audience must equal your application code) and `auth.cookie-keys` (the
+You turn field authentication on in the auth module's builder, with the permission mapping for workers and,
+with more than one replica, a shared replay cache. It needs `application(code)` (a token's audience must equal your application code) and `auth.cookie-keys` (the
 nonces below derive from them). Without either, start-up fails with a message that says which. The `DPoP`
 authorization scheme then works on every route that requires a context; without the opt-in it is answered `401`.
 
@@ -74,17 +122,21 @@ unchanged.
 
 ## What a request looks like
 
+The device's field library builds these headers; you do not. This section is what your application checks,
+so you can read a refusal in the log.
+
 `Authorization: DPoP <field access token>` and `DPoP: <proof>` (RFC 9449). The framework checks, in order:
 
 1. **The token**, with the same keys, cache and issuer as bearer tokens, RS256 only: JOSE `typ` `fc-field+jwt`, `iss`,
    `aud` equal to your application code, `exp`/`nbf`/`iat`, `token_use` `field`, `sub` starting `fwu_`, and
-   `client_id`, `client_identifier`, `sid` and `cnf.jkt` present. `device_id` is absent on a device that is not
+   `client_id`, `client_identifier`, `sid` and `cnf.jkt` present, and `client_identifier` a valid client identifier. `device_id` is absent on a device that is not
    enrolled (`device_mode` `UNENROLLED`). A `device_mode` that is neither `PERSONAL` nor `SHARED` is treated as
    `SHARED`, the lesser permission set. A `pcr` claim (a temporary-PIN token, valid only on the platform's PIN
    change) is answered `403 PIN_CHANGE_REQUIRED`.
-2. **The proof**: an ES256 JWS signed by the key named in its header, whose RFC 7638 thumbprint equals the token's
-   `cnf.jkt`; `htm` equals the method; `htu` equals `auth.public-base-url` plus the request path (no query; the `Host`
-   header is never used); `ath` is the hash of the token; `jti` is present; `iat` is within the window.
+2. **The proof**: an ES256 JWS signed by the key named in its header (`jwk`, a public P-256 key), whose RFC 7638
+   thumbprint equals the token's `cnf.jkt`; `htm` equals the method; `htu` equals `auth.public-base-url` plus the
+   request's escaped path (no query; the `Host` header is never used); `ath` is the hash of the token; `jti` is
+   present; `iat` is within the window.
 3. **The application nonce** and the **replay cache**.
 
 | Situation | Answer |
@@ -98,11 +150,15 @@ There is no fall-back to the session cookie, CSRF does not apply (as for bearer 
 into a redirect. Every response to a `DPoP` request carries a fresh `DPoP-Nonce` header, success or error, so a client
 rarely needs the retry.
 
+The reason for a `401 UNAUTHENTICATED` refusal (for example `jkt_mismatch`, `htu_mismatch`, `stale_proof` or
+`replayed`) is logged at debug level only, not sent to the device. Turn debug logging on for the auth module
+when you investigate a device that is refused.
+
 ### Nonces
 
 Field devices keep bad time, so a proof's `iat` is accepted within 24 hours of your clock and freshness comes from a
 nonce. The platform's nonces are stored platform-side, so your application issues its own, **statelessly**: a nonce is
-the five-minute bucket and a MAC of it under a key derived (HKDF-SHA256) from your cookie key. It is valid in its
+the five-minute bucket and a MAC of it under a key derived (HKDF-SHA256, info `fw-field-nonce`) from your cookie key. It is valid in its
 bucket and the next, under any configured cookie key, so rotating `auth.cookie-keys` does not break devices. Removing a
 key from the list does invalidate the nonces made with it. Nothing is stored.
 
@@ -114,6 +170,8 @@ window. Applications with several replicas pass the Redis cache (key `fw:dpop:{j
 
 <LangTabs>
 <TabItem label="Go">
+
+The default is `auth.NewMemoryFieldReplayCache`. The Redis cache:
 
 ```go
 cache, err := authredis.ReplayCacheOf(clients) // the default Redis instance
@@ -131,6 +189,10 @@ auth.FieldReplay(cache)
 
 A cache that cannot be reached answers `503`: a proof is never accepted unchecked. Replay also needs the access token
 (because of `ath`) and is limited to the same method and URL.
+
+Choosing a cache: the memory cache is right for a single process and for tests. As soon as the application
+runs more than one replica, use the Redis cache, so that a proof seen by one replica is refused by all of
+them.
 
 ## In your routes
 
@@ -155,7 +217,13 @@ rt.HandleContext("POST /api/field/only", handler, httpfw.With(auth.RequireSource
 rt.HandleContext("POST /api/field/never", handler, httpfw.With(auth.RequireSource(auth.SourceSession, auth.SourceBearer)))
 ```
 
-`auth.Current(r)` gives the `Authenticated` with `Source` `auth.SourceField` and `Field`, a `*auth.FieldPrincipal`.
+`auth.Current(r)` gives the `Authenticated` with `Source` `auth.SourceField` and `Field`, a `*auth.FieldPrincipal` with
+the fields `WorkerID`, `WorkerCode`, `Name`, `ClientID`, `ClientIdentifier`, `AppCode`, `DeviceID`, `DeviceMode`,
+`AMR`, `AuthTime`, `SessionID`, `ExpiresAt`, `Actor`, `Test`, `LinkedPrincipalID` (empty when not linked) and
+`KeyThumbprint`. On the `fw.Context` the principal's kind is `fw.PrincipalFieldWorker`, the worker's name is
+`cx.SubjectName()` (so a use case can record who collected or delivered without the request), `cx.Actor()` is the
+operator signed in as the worker, and the application comes from the token's `aud`. A client selector that returns an
+error is a `500`, as for a user.
 
 </TabItem>
 <TabItem label="Java">
@@ -169,10 +237,15 @@ routes.post("/api/v1/gates/open", gates::open,
 Optional<FieldPrincipal> worker = Auth.current(request).orElseThrow().field();
 ```
 
+`FieldPrincipal` is a record with `workerId`, `workerCode`, `name`, `clientId`, `clientIdentifier`, `appCode`,
+`deviceId` (null when unenrolled), `deviceMode`, `amr`, `authTime`, `sessionId`, `expiresAt`, `actor` (from `act`),
+`test`, `linkedPrincipalId` (from `linked_principal_id`; null when not linked) and `keyThumbprint` (`""` when the
+token has none).
+
 </TabItem>
 </LangTabs>
 
-`FieldPrincipal` holds the worker id and code, name, client id and identifier, application code, device id (empty when
+In either language, `FieldPrincipal` holds the worker id and code, name, client id and identifier, application code, device id (empty when
 unenrolled), device mode (`PERSONAL`, `SHARED` or `UNENROLLED`), the actor (who is signed in as the worker), the
 authentication methods and time, the session id, the expiry and the thumbprint of the device key the token is bound to
 (`cnf.jkt`; a [push](/framework/web/push/) ticket bound to a key is checked against it). The linked platform user, if
@@ -188,14 +261,29 @@ requires a permission refuses field workers until you map them. A fixed set (`Fi
 `auth.FieldPermissionsAll(...)`) or one set per device mode (`byDeviceMode(personal, shared)`, which gives shared
 kiosks less) cover most cases.
 
+Choosing a mapping:
+
+- **The same for every worker**: `FieldPermissions.all(...)` / `auth.FieldPermissionsAll(...)`.
+- **Less on shared devices**: `byDeviceMode(personal, shared)` / `auth.FieldPermissionsByDeviceMode(personal, shared)`.
+  A worker on a device that is not enrolled (`UNENROLLED`) gets the shared set, because the device is not known.
+- **Each mode on its own, unenrolled included**: the map form, Java `FieldPermissions.byDeviceMode(Map)` keyed by
+  `FieldPrincipal.DeviceMode`, Go `auth.FieldPermissionsByDeviceModes(map[string][]string{...})` keyed by
+  `PERSONAL`, `SHARED` and `UNENROLLED`. A mode with no entry gets no permissions, so a new mode fails closed.
+- **Per worker, from your own data**: a resolver (below).
+
 If the application keeps a worker's roles in its own store, give a resolver instead. It is called on every authenticated
 field request with the request and the verified `FieldPrincipal`, and returns the permissions. Empty or null grants
 nothing. If it **throws or returns an error**, the request answers `503 UNAVAILABLE` (with a fresh `DPoP-Nonce`), never
 "no permissions" and never `401` or `403`, so a store outage makes the device retry. The last of the mapping and the
-resolver given wins.
+resolver given wins. So return an empty set when the worker has no permissions, and an error only when the
+answer could not be found.
 
 <LangTabs>
 <TabItem label="Go">
+
+The resolver runs after the token and proof are verified, with the request's own `ctx`, so request-scoped values and
+your transaction are at hand. `FieldPermissionsFrom` and `MapFieldPermissions` set the same thing; for a mapping that
+is neither a fixed set nor by device mode, write a `FieldPermissionMapper`.
 
 ```go
 auth.FieldWorkers(auth.FieldPermissionsFrom(
@@ -211,11 +299,14 @@ auth.FieldWorkers(auth.FieldPermissionsFrom(
 FieldOptions.builder().permissionResolver((request, worker) -> /* permissions */ ...)
 ```
 
+The resolver is a `FieldPermissionResolver`. It gets the `Request` (headers, attributes) and the verified
+`FieldPrincipal`.
+
 </TabItem>
 </LangTabs>
 
 `FieldTokens` (Java; provided when field workers are on) verifies a token on its own, without a proof, for a check outside
-the request path.
+the request path. It answers `FieldTokenResult.Valid`, `Invalid` or `Unavailable`.
 
 ## Before a high-value action: live check
 
@@ -241,6 +332,9 @@ routes.post("/api/v1/gates/open", gates::open,
         .with(RequireLiveField.of(app, Duration.ofSeconds(30))));
 ```
 
+`RequireLiveField` is in `framework-flowcatalyst`. The call is `PlatformClient.introspectFieldToken`, one plain HTTP
+call, because the platform SDK has no method for it yet.
+
 </TabItem>
 </LangTabs>
 
@@ -252,7 +346,15 @@ routes.post("/api/v1/gates/open", gates::open,
 - A request that is not a field worker's is answered `403 FORBIDDEN`. A present `sub` that differs from the request's
   worker counts as inactive.
 
+Choosing the time to remember an answer: zero asks the platform on every request, which is the strictest
+and costs one platform call per action. A positive time saves those calls, but a revocation can then go
+unnoticed on that route for up to that long. Because the check fails closed, a platform outage stops these
+routes (`503`) while the rest of the application keeps working; put it only on the actions that need it.
+
 ## Revocation events
+
+When a worker is suspended or a device is revoked, your application may hold state for them: cached work
+assignments, an open gate session, an open push stream. The revocation events let you clear it.
 
 The platform emits `platform:iam:field-worker:suspended`, `platform:iam:field-device:revoked` and
 `platform:iam:field-session:revoked`. They are for **application state** (cached work assignments, open gate sessions),
@@ -293,14 +395,38 @@ receivers.onFieldRevocation((ctx, event) -> {
 ```
 
 Subscribe with `FieldRevocation.subscription(code, "/fc/dispatch")`. To end a revoked worker's push streams from the same
-handler: `pushes.endStreams(PushHolders.of(event))`.
+handler: `pushes.endStreams(PushHolders.of(event))` (`PushHolders` is in `framework-flowcatalyst`, for which
+`framework-push` is an optional dependency). `SessionRevoked` also carries `clientId` and `reason`.
 
 </TabItem>
 </LangTabs>
 
-`SessionRevoked` carries the login family (`sessionId`) only when one family was revoked (a refresh token presented
-again). When an administrator revokes every session of a worker or a device, you get the worker or device id and no
+Ended push streams send `auth-expired`, and the client subscribes again. `SessionRevoked` carries the login family
+(`sessionId`, the platform's `familyId`) only when one family was revoked (a refresh token presented again). When an administrator revokes every session of a worker or a device, you get the worker or device id and no
 session id.
+
+## Common mistakes
+
+- **No field permission mapping.** The default grants nothing, so every route that requires a permission
+  answers `403` to every worker. Map them with one of the helpers or a resolver.
+- **The memory replay cache with several replicas.** A captured proof can then be replayed against another
+  replica inside the window. Start-up logs one warning about it; pass the Redis cache.
+- **A resolver that returns an error for "no permissions".** An error is `503 UNAVAILABLE` and the device
+  keeps retrying. Return an empty set instead.
+- **`auth.public-base-url` not the address the device calls.** A proof's `htu` must equal it plus the path,
+  so every proof fails with `htu_mismatch` (a `401`). Behind a proxy, set the public address, not the
+  internal one; the `Host` header is never used.
+- **In Go, `auth.FieldWorkers` without `auth.DeclareFieldWorkers()`** (or the other way round). `Build`
+  fails, because the OpenAPI document is written before `Build` and must list the `dpop` scheme.
+- **Treating the revocation events as the end of access.** A revoked worker's token keeps working until it
+  expires, at most ten minutes. Put the live check on the routes where that matters.
+- **Reading permissions from the linked platform user.** The linked user is for audit correlation only;
+  it grants nothing, and a field worker has no roles, applications, clients or tier.
+- **Comparing the path's client with the worker's in the handler.** The framework already refuses a request
+  for another client with `403 CLIENT_NOT_PERMITTED` before your code runs.
+- **Removing a cookie key from `auth.cookie-keys` as the first step of a rotation.** Nonces made with it stop
+  verifying (devices recover with one retry), and with the cookie session store the sessions sealed with it
+  end. Put the new key first and keep the old one for a while, then remove it.
 
 ## Testing
 
@@ -313,12 +439,15 @@ device := authtest.NewFieldDevice(authtest.DeviceClock(clock))
 provider.FieldAudience("orders")
 headers, _ := tt.FieldRequest(provider, device, "POST", "/api/echo", auth.FieldPrincipal{DeviceMode: "SHARED"})
 // headers carry Authorization and DPoP; zero FieldPrincipal fields get defaults
+// (set LinkedPrincipalID to mint the linked_principal_id claim; it grants nothing)
 ```
 
-`authtest.Provider.FieldToken(claims)` mints a field access token (RS256, ten minutes), any claim overridable (a `nil`
+`authtest.Provider.FieldToken(claims)` mints a field access token (RS256, `typ` `fc-field+jwt`, ten minutes, the
+audience set with `FieldAudience`), any claim overridable (a `nil`
 removes it); `FieldTokenFor(device, claims)` also binds it to a device. A device's `Proof(method, url, nonce, token,
 opts...)` takes options that break one rule each (`ProofHTM`, `ProofHTU`, `ProofATH`, `ProofJTI`, `ProofIssuedAt`,
-`ProofWithoutNonce`, `ProofWithoutJTI`, `ProofSignedBy(other)`, `ProofTamperedSignature`, ...). `Testing.FieldNonce()`
+`ProofWithoutNonce`, `ProofWithoutJTI`, `ProofSignedBy(other)`, `ProofTamperedSignature`, `ProofHeader`,
+`ProofJWKMember`). `Testing.FieldNonce()`
 returns a current nonce, and `authtest.NonceFrom(header)` reads the `DPoP-Nonce` of a response.
 
 </TabItem>
@@ -336,16 +465,21 @@ client.get("/api/me").header("Authorization", "DPoP " + token).header("DPoP", pr
 `WRONG_URL`, `WRONG_ATH`, `STALE`, `NO_JTI`, `NO_NONCE`, `WRONG_TYP`, `WRONG_ALG`, `PRIVATE_MEMBER`). To get a nonce as
 a device does, send without one and read `DPoP-Nonce` from the `401` (`TestFieldDevice.nonceFrom`).
 `AuthTesting.of(app).fieldRequest(worker, device, provider::signField, "POST", "/api/things")` returns the
-`Authorization` and `DPoP` headers. Like all of `AuthTesting` it is refused unless `APP_ENV` is `test`.
+`Authorization` and `DPoP` headers (a valid proof with a valid nonce). Like all of `AuthTesting` it is refused unless
+`APP_ENV` is `test`.
 
 </TabItem>
 </LangTabs>
 
-The platform's own conformance vectors (`conformance/field/`) run in both implementations.
+The platform generates a set of field tokens and proofs with the answer each must get (`conformance/field/`); both
+implementations run every case (Java `FieldConformanceTest`, Go `TestFieldConformance`, with the nonce check off and
+the proof window at the cases' five minutes), so Go and Java accept and refuse field credentials the way the platform
+expects. The application nonces have their own tests (Java `FieldWorkersTest`).
 
 ## Limits
 
 - No field login, PIN, enrolment or refresh happens here: those are the platform and the field libraries.
 - Field pages are pages the field library calls with `fetch`. No field cookie exists, and server-rendered field pages
   are not a thing.
-- Not checked: a request from a real field client library, and a real platform delivering the revocation events.
+- Not checked: a request from a real field client library, and a real platform accepting an application's subscription
+  to the `platform:iam:field-*` events and delivering them.
