@@ -12,9 +12,13 @@ sources:
   - "fw:framework-flowcatalyst/src/main/java/io/flowcatalyst/framework/flowcatalyst/ReceiverMount.java"
   - "fw:framework-flowcatalyst/src/main/java/io/flowcatalyst/framework/flowcatalyst/FlowCatalystModule.java"
   - "fw:framework-flowcatalyst/src/test/java/io/flowcatalyst/framework/flowcatalyst/NamedDispatchReceiverTest.java"
+  - "fw:framework-flowcatalyst/src/test/java/io/flowcatalyst/framework/flowcatalyst/DispatchTargetTest.java"
+  - "fw:framework-flowcatalyst/src/test/java/io/flowcatalyst/framework/flowcatalyst/ReceiverTestingNamedEndpointTest.java"
   - "fw:go/flowcatalyst/receivers.go"
   - "fw:go/flowcatalyst/dispatch.go"
   - "fw:go/flowcatalyst/dispatch_named_test.go"
+  - "fw:go/flowcatalyst/dispatch_target_test.go"
+  - "fw:go/flowcatalyst/deliver_test.go"
   - "fw:go/flowcatalyst/module.go"
   - "fw:go/flowcatalyst/settings.go"
   - "fw:go/flowcatalyst/once.go"
@@ -319,6 +323,89 @@ Named endpoints use the dispatch receiver's settings: its signing secret and bea
 start-up checks. An application that registers only named handlers answers `404` on `/fc/dispatch`
 itself. A delivery to a named endpoint whose type has no handler there is rejected
 (`no handler for <type>`), exactly as on the default endpoint.
+
+### The address of an endpoint, for a job the service sends to itself
+
+A [dispatch job](/framework/core/events-and-outbox/#dispatch-jobs) names the URL the platform delivers
+it to, and so does a [durable timer](/framework/core/events-and-outbox/#durable-timers), which is a
+dispatch job held until a time. Often the receiver is an endpoint of the same service: a reminder
+handled on `reminders`, or a process manager that sets its own timeout. That URL has three parts: the
+public address the platform reaches the service at (`flowcatalyst.subscription-target-base-url`), the
+receivers' prefix (`flowcatalyst.receivers.path`) and `/dispatch/` followed by the endpoint's name. Built
+by hand in each service, the parts drift apart: someone changes the prefix in configuration and the
+string in the code still says `/fc`, and the job is delivered to a route that is not there. The module
+puts the three together for you.
+
+Ask for the address once, where the application is wired, and hand the result to the use case that
+writes the job as an ordinary value. The use case code does not know the FlowCatalyst module, and does
+not need to.
+
+<LangTabs>
+<TabItem label="Go">
+
+`Platform.DispatchTarget(endpoint)` returns the URL as a string, or an error. Call it in the build
+function, beside the registration of the endpoint's handler:
+
+```go
+if err := flowcatalyst.OnDispatchNamed(fc.Receivers(), "reminders", "orders:reminders:*", ack); err != nil {
+	return err
+}
+// asked once, in the build function: the use case that writes the job is given the value
+target, err := fc.DispatchTarget("reminders")
+if err != nil {
+	return err
+}
+```
+
+(from `flowcatalyst/dispatch_target_test.go`, where the base URL is `https://orders.example.com`, so
+`target` is `https://orders.example.com/fc/dispatch/reminders`.) The use case passes it to
+`usecase.NewDispatchJob("orders:reminders:send", target, ...)`, with `usecase.ScheduledFor` when the job
+is a timer.
+
+</TabItem>
+<TabItem label="Java">
+
+`Receivers.dispatchTarget(endpoint)` returns the URL as a `java.net.URI`. Call it in `boot`, beside the
+registration of the endpoint's handler:
+
+```java
+receivers.onDispatch("reminders", "orders:reminders:*", (ctx, d) -> DispatchResult.ack());
+// the application asks for the endpoint's address once, in boot, and gives it to
+// the use case that writes the job as a value
+URI target = receivers.dispatchTarget("reminders");
+```
+
+(from `DispatchTargetTest`, where the base URL is `https://orders.example.com`, so `target` is
+`https://orders.example.com/fc/dispatch/reminders`.) The use case passes it to
+`DispatchJob.builder("orders:reminders:send", target)`. Durable timers are not built in Java yet, so
+there the address is for a dispatch job that is delivered at once.
+
+</TabItem>
+</LangTabs>
+
+What the function does, and what it leaves to you:
+
+- **An empty name is the default endpoint.** `""` gives `{base}{path}/dispatch`, the route of the
+  handlers registered without a name.
+- **The base's trailing slash is dropped, and the prefix is the configured one.** A base of
+  `https://orders.example.com/` and a `receivers.path` of `/hooks/platform` give
+  `https://orders.example.com/hooks/platform/dispatch/reminders`.
+- **A malformed name is refused** with the message a registration gives: `dispatch endpoint 'BadName' is
+  malformed: use [a-z0-9][a-z0-9._-]{0,63}`. In Go that is the returned error, in Java an
+  `IllegalArgumentException`.
+- **No base URL is refused.** A job's target must be an absolute URL, so without
+  `flowcatalyst.subscription-target-base-url` there is nothing to return: Go returns an error and Java
+  throws an `IllegalStateException`, each naming the setting. Set it in every environment that writes
+  such jobs, tests included.
+- **It works with the module disabled.** With `flowcatalyst.enabled` false the address is still
+  composed, so a service that runs without the platform locally can still be wired. Nothing delivers the
+  job there.
+- **It does not check that a handler is registered on the name.** Nothing at start-up ties a job's target
+  to a registered endpoint. A job sent to a name with no handler is answered `404` when the platform
+  delivers it, so keep the name in one constant and use it for both the registration and the address.
+
+A subscription does not need this function: its target is declared as a path (`/fc/dispatch/billing`)
+and the definition sync resolves it against the same base URL.
 
 ### Dispatch patterns and the request context
 
@@ -781,6 +868,9 @@ signed as it signs (`fakeplatform.Signature`). The helpers return an `*http.Requ
   (the client id defaults to `clt_` plus the client). `JobFromOutbox(payload)` is the job the platform
   delivers for a `DISPATCH_JOB` outbox row; `JobFromEvent(jobID, payload)` the one it delivers to a
   subscription for an `EVENT` row.
+- `DeliverTo(ctx, receivers, endpoint, signing, job)` posts the same request to a
+  [named endpoint](#independent-subscribers-on-named-endpoints), `{receivers}/dispatch/{endpoint}`. An
+  empty name is the default endpoint (what `Deliver` sends), and a malformed name is an error.
 - `Fire(ctx, receivers, signing, firing)` posts a `Firing` (job code, instance id, tracking, concurrency,
   timeout, payload; the times default to the signing time) to `{receivers}/scheduled-jobs`.
 
@@ -793,6 +883,19 @@ req, err := fakeplatform.Deliver(t.Context(), receivers, signing, job)
 ```
 
 (from `flowcatalyst/deliver_test.go`; `signing` is `fakeplatform.Signing{Secret: testSecret, At: testNow}`.)
+
+To test the handler of a named endpoint, deliver to that endpoint. In the framework's test the same job
+code has a handler on the default endpoint and on two named ones, and only the handler registered on
+`reminders` runs:
+
+```go
+req, err := fakeplatform.DeliverTo(t.Context(), receivers, "reminders", signing, fakeplatform.Job{
+	ID: "dj_1", Code: "orders:things:notify", Client: "acme", Data: `{"id":"thg_1"}`,
+})
+```
+
+(`receivers` is the application's address with the receivers' prefix, here `http://orders.test/fc`, so a
+service with another `receivers.path` passes its own.)
 
 </TabItem>
 <TabItem label="Java">
@@ -827,6 +930,22 @@ TestResponse fired = ReceiverTesting.fire(client, Deliveries.SECRET, now.get(), 
 The fake resolves a client the way the platform does, with one stand-in: the platform id of client code
 `acme` is `clt_acme`, so the client header is `clt_acme:acme`. A job or event without a client code (or with
 `_platform`) gets no client header, and a data-only job's body is its payload alone.
+To test the handler of a [named endpoint](#independent-subscribers-on-named-endpoints), give `deliver` the
+endpoint's name: it posts the same signed request to `/fc/dispatch/{endpoint}`. An empty name is the default
+endpoint, and a malformed name throws `IllegalArgumentException` before anything is sent. From
+`ReceiverTestingNamedEndpointTest`, where the same job code has a handler on the default endpoint and on two
+named ones and only the handler registered on `reminders` runs:
+
+```java
+ReceiverTesting.Delivery delivery = ReceiverTesting.Delivery.ofJob(ITEM);
+
+TestResponse r = ReceiverTesting.deliver(client, SECRET, NOW, "reminders", delivery);
+```
+
+`ReceiverTesting` always posts under `/fc`, the default of `flowcatalyst.receivers.path`; it does not read
+the application's setting. A test of a service with another prefix signs with `Delivery.headers` and posts
+to its own path.
+
 `ReceiverTesting.signature`, `timestamp`, `headers` and `Delivery.headers` are there when a test sends the
 request some other way, such as a real socket. The framework's own `DispatchReceiverTest`,
 `ScheduledJobReceiverTest`, `ReceiverSecretsTest`, `DispatchOnceTest` and `OncePurgeTest` are worked examples
