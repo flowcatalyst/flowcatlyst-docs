@@ -3,6 +3,10 @@ title: "Server-rendered pages"
 description: "The framework's default UI: the kit, Datastar and templ (Go) or JTE (Java). One template as a full page or a patch, native form posts, flash messages, failure answers, the page policy, live updates from push and the framework wiring."
 sources:
   - "fw:docs/contracts/server-rendered-ui.md"
+  - "fw:ui-kit/theme/tokens.json"
+  - "fw:ui-kit/theme/example-theme.css"
+  - "fw:go/ui/fwui/theme_test.go"
+  - "fw:framework-ui/src/test/java/io/flowcatalyst/framework/ui/ViewsThemeTest.java"
   - "fw:ui-kit/components/_conventions.md"
   - "fw:ui-kit/components/form-dialog.md"
   - "fw:go/ui/views/views.go"
@@ -740,6 +744,121 @@ mux.Handle(assets.SpriteAliasPath, a.Handler()) // /icons/lucide-sprite.svg, the
 
 A file added with `WithFiles` cannot take the name of a built-in one. `a.HasIcon(name)` says whether the sprite has
 an icon. In Java, `UiModule` mounts `UiAssets` for you.
+
+## Your own look: design tokens
+
+The kit's look is a list of CSS custom properties, the **design tokens**: `ui-kit/theme/tokens.json` gives each
+one's name, kind (colour, background, shadow, length, number, font) and group, and `ui-kit/theme/tokens.css` holds
+the defaults for light and dark. That list is a stable contract. The kit's class names and the Tailwind utilities
+in its templates are not: they move to semantic `fc-*` classes before 1.0, so a theme that targets classes would
+break, and one that sets tokens will not.
+
+Choose by how far the look must change:
+
+- **The application's colours, fonts and radii:** an application theme, one CSS file of token values.
+- **One client's colour or logo:** a client's override, kept as a client setting.
+- **A different layout:** your own copy of the kit (Go only, [below](#go-pages-with-your-own-kit)).
+
+### The application's theme
+
+One CSS file with a `:root` rule and a `.dark` rule, each given once, setting only listed tokens. A colour,
+background or shadow set on `:root` must also be set on `.dark`, or the light value shows in dark mode. The values
+are your own CSS (`var()` and `color-mix()` are fine). The document links the file right after `kit.css`. The
+kit's example is `ui-kit/theme/example-theme.css`:
+
+```css
+:root {
+  --fc-radius-control: 6px;
+  --radius-md: 6px;
+  --primary: #4f46e5;
+  --primary-hover: #4338ca;
+  --primary-foreground: #ffffff;
+  --ring: #6366f1;
+}
+```
+
+<LangTabs>
+<TabItem label="Go">
+
+```go
+// go/ui/fwui/theme_test.go
+files := fstest.MapFS{"app-theme.css": {Data: []byte(":root { --radius-md: 6px; }\n")}}
+r := mustStart(t, setup{opts: []fwui.Option{fwui.WithTheme(files, "app-theme.css"), fwui.WithClientTheme(source)}})
+```
+
+Without `fwui`, the views take `views.WithTheme(name)` over assets loaded with `assets.WithFiles`.
+
+</TabItem>
+<TabItem label="Java">
+
+```java
+// framework-ui ViewsThemeTest
+UiAssets.load().withFile("app-theme.css", APP_THEME.getBytes(StandardCharsets.UTF_8));
+Views.builder(ASSETS).theme("app-theme.css").build();
+```
+
+</TabItem>
+</LangTabs>
+
+Start-up fails, naming the line and the rule, when the file has another selector, an at-rule, `!important`, a
+name that is not a token or a missing dark value (Go `theme.CheckFile`, Java `ThemeFile.check`).
+
+### A client's override (optional)
+
+An application that serves several businesses can let each client override token values and the shell's logo. The
+override is a `ClientTheme`: `{"tokens": {"root": {...}, "dark": {...}}, "brand": {"name", "logoUrl", "logoSvg",
+"logoHeight"}}`. Keep it in a [client setting](/framework/core/client-settings/) whose rule is the override's own
+check, so a refused theme is never stored, and give the views a source that reads it.
+
+<LangTabs>
+<TabItem label="Go">
+
+```go
+// go/ui/fwui/theme_test.go
+setting, err := clientsettings.MustSetting("ui.theme", views.ClientTheme{}).WithRule(views.ClientTheme.Problem)
+
+source := func(_ context.Context, cx fw.Context) (views.ClientTheme, error) {
+	return views.ClientTheme{Tokens: theme.Values{
+		Root: map[string]string{"--primary": "#1d4ed8"}, Dark: map[string]string{"--primary": "#60a5fa"},
+	}}, nil
+}
+// ... fwui.WithClientTheme(source)
+```
+
+`fwui.WithClientTheme` registers the stylesheet's route itself.
+
+</TabItem>
+<TabItem label="Java">
+
+```java
+// framework-ui ViewsThemeTest
+Views views =
+    Views.builder(ASSETS).theme("app-theme.css").clientTheme(cx -> themes.getOrDefault(cx.client().value(), ClientTheme.NONE)).build();
+views.register(routes);
+```
+
+A `ClientTheme` checks itself with `problem()`; use it as the client setting's rule.
+
+</TabItem>
+</LangTabs>
+
+What it does, and why it is safe and cheap:
+
+- A page of a route that resolves a client links `/fw-ui/client/theme.css?v=<12 hex>` last. That route finds the
+  client from the request's own session or token, never from the URL, so one client cannot load another's.
+- The browser keeps each version for a year (`private`); a changed value is a new URL. Without these options the
+  document is unchanged, byte for byte.
+- Values pass a strict grammar per kind: hex or functional colours, linear gradients, shadows, lengths, numbers,
+  font names. `var()`, `url()` and `calc()` are refused, and one bad value refuses the whole override.
+- A refused override or a failing source is logged without its values, and the page shows the application's
+  theme. The stylesheet route answers `503` while the source fails.
+- The brand fills the shell when the shell's props have none. A logo on another host needs that host in the page
+  policy (Go `views.WithImageSources`, Java `imageSource`).
+
+**Caveats.** There is no `<style>` element and no `style` attribute: the page policy forbids both. A few things
+are not tokens yet: some colours inside templates (warning icons, the dark dialog mask, the permission-denied
+circles, the user menu's chevron), the select's chevron and fixed pixel sizes. They become themable when the
+utilities move into `fc-*` classes.
 
 ## Go: pages with your own kit
 
