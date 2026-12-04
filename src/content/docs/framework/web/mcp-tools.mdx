@@ -1,12 +1,19 @@
 ---
 title: "MCP tools for agents"
-description: "Serve some of an application's typed operations to an AI agent as Model Context Protocol tools: when to do it, how a tool call runs the operation's own route, naming and marking tools, signing an agent in through the platform, permissions as scopes, the required rate limit, settings, the committed tool list, common mistakes and testing, in Go and Java."
+description: "Serve some of an application's typed operations to an AI agent as Model Context Protocol tools: when to do it, how a tool call runs the operation's own route, naming and marking tools, declaring the endpoint to the platform, signing an agent in with a token issued for the endpoint, permissions as scopes, the required rate limit, settings, the committed tool list, common mistakes and testing, in Go and Java."
 sources:
   - "fw:docs/contracts/mcp.md"
   - "fw:go/mcp"
   - "fw:go/mcp/mcp_test.go"
   - "fw:go/mcp/interop/interop_test.go"
+  - "fw:go/mcp/resource.go"
+  - "fw:go/mcp/resource_test.go"
   - "fw:go/httpfw/call.go"
+  - "fw:go/httpfw/routes.go"
+  - "fw:go/auth/resolver.go"
+  - "fw:go/flowcatalyst/resources.go"
+  - "fw:go/flowcatalyst/resources_test.go"
+  - "fw:conformance/mcp/resource-uris.json"
   - "fw:go/examples/orders-demo/orders/api.go"
   - "fw:go/examples/orders-demo/ordersweb/app.go"
   - "fw:go/examples/orders-demo/ordersweb/web_test.go"
@@ -14,7 +21,12 @@ sources:
   - "fw:framework-mcp"
   - "fw:framework-mcp/src/test/java/io/flowcatalyst/framework/mcp/McpEndpointTest.java"
   - "fw:framework-mcp-interop/src/test/java/io/flowcatalyst/framework/mcp/interop/OfficialClientTest.java"
+  - "fw:framework-mcp/src/test/java/io/flowcatalyst/framework/mcp/McpResourceTest.java"
   - "fw:framework-http/src/main/java/io/flowcatalyst/framework/http/OperationCalls.java"
+  - "fw:framework-http/src/main/java/io/flowcatalyst/framework/http/ResourceResolver.java"
+  - "fw:framework-auth/src/main/java/io/flowcatalyst/framework/auth/AuthContextResolver.java"
+  - "fw:framework-flowcatalyst/src/main/java/io/flowcatalyst/framework/flowcatalyst/PlatformResources.java"
+  - "fw:framework-flowcatalyst/src/test/java/io/flowcatalyst/framework/flowcatalyst/PlatformResourcesTest.java"
   - "fw:examples/orders-demo/src/main/java/io/flowcatalyst/framework/examples/ordersdemo/OrdersWeb.java"
   - "fw:examples/orders-demo/src/test/java/io/flowcatalyst/framework/examples/ordersdemo/OrdersMcpTest.java"
   - "fw:examples/orders-demo/web/mcp-tools.json"
@@ -35,11 +47,13 @@ typed operations as MCP tools**. You name the operations an agent may use; the f
 them to the agent from the schemas you already have, and a tool call runs the operation itself, with
 its permission check, its validation, its use case and its audit record.
 
-This page explains when to offer tools, how a call runs, how to name and mark a tool, how an agent
-signs in, and what goes wrong.
+This page explains when to offer tools, how a call runs, how to name and mark a tool, how the
+endpoint is declared to the platform, how an agent signs in, and what goes wrong.
 
 :::note[Not yet released]
-The MCP module is built in Go (`go/mcp`) and Java (`framework-mcp`) and is not yet in a release.
+The MCP module is built in Go (`go/mcp`) and Java (`framework-mcp`) and is not yet in a release. Tokens
+issued for the endpoint need the platform's resource indicators, built on the platform but not yet in a
+platform release.
 :::
 
 ## When to offer tools, and when not to
@@ -71,7 +85,7 @@ sequenceDiagram
   participant Route as The operation's route
   participant UC as Use case
   Agent->>MCP: tools/call cancel_order, with a bearer token
-  MCP->>MCP: token to Context, endpoint permission, limit, tool permission
+  MCP->>MCP: token for this endpoint to Context, endpoint permission, limit, tool permission
   MCP->>Route: the operation's request, in process
   Route->>Route: route middleware, permission, validation
   Route->>UC: the handler
@@ -285,8 +299,9 @@ The endpoint is **off until you turn it on**. With `mcp.enabled` false its route
 |---|---|---|
 | `mcp.enabled` | `false` | Serve the endpoint |
 | `mcp.path` | `/mcp` | Where it is served: literal path segments |
-| `mcp.public-url` | `auth.public-base-url` followed by `mcp.path`, when the auth module is declared | The endpoint's public URL, as agents reach it. Required when enabled and there is no default. `https`, or `http` when `APP_ENV` is `local` or `test` |
+| `mcp.public-url` | `auth.public-base-url` followed by `mcp.path`, when the auth module is declared | The endpoint's public URL, as agents reach it, and in canonical form the audience its tokens carry. Required when enabled and there is no default. `https`, or `http` on `localhost`, `127.0.0.1` or `[::1]` when `APP_ENV` is `local` or `test`; no user, query or fragment |
 | `mcp.authorization-server` | `auth.issuer`, when the auth module is declared | The platform's base URL, where an agent gets its token. Required when enabled and there is no default |
+| `mcp.accept-issuer-audience` | `false` | A transition for one release: also accept a token issued for the platform rather than for the endpoint (see [The transition](#the-transition)). Removed in the release after next |
 | `mcp.allowed-origins` | none | Origins (`scheme://host[:port]`) a browser-based MCP client may call from |
 | `mcp.max-result-bytes` | `262144` | The largest tool result returned; 1,024 to 4,194,304 |
 
@@ -294,24 +309,85 @@ A request that carries an `Origin` header is refused with `403` unless its origi
 that are not browsers send no `Origin`, so most services leave the list empty; this stops a web page
 from using a visitor's network position to reach the endpoint.
 
+### Declaring the endpoint to the platform
+
+An agent can get a token for the endpoint only once the platform knows the endpoint belongs to your
+application (see [Signing an agent in](#signing-an-agent-in)). So the endpoint is declared with the
+application's other definitions: give the MCP declaration to the FlowCatalyst module, and `sync`
+(and sync on boot) sends the endpoint's URL to the platform as the application's **protected
+resource**.
+
+<LangTabs>
+  <TabItem label="Go">
+    Pass the MCP declaration (what `mcp.Declare` returned) to `flowcatalyst.Build` as a build option:
+
+    ```go
+    func Build(ctx context.Context, b *fw.Boot, d *Declared, opts ...BuildOption) (*Platform, error)
+    func WithMCP(d *mcp.Declared) BuildOption
+    ```
+
+    The module's test builds it with `flowcatalyst.WithMCP(md)`, where `md` is
+    `mcp.Declare(app, httpfw.Declare(app))`.
+  </TabItem>
+  <TabItem label="Java">
+    Give the MCP builder the FlowCatalyst module's hook, `PlatformResources.sync()` (from
+    `framework-flowcatalyst`). From the module's test:
+
+    ```java
+    McpModule mcp =
+        McpModule.builder(new ApplicationCode("orders"))
+            .limit((request, next) -> next.handle(request))
+            .sync(PlatformResources.sync())
+            .build();
+    ```
+  </TabItem>
+</LangTabs>
+
+The sync sends `{"resources":[{"uri":"https://orders.example.com/mcp","name":"orders tools"}]}`: the
+canonical form of `mcp.public-url` (see [The audience rule](#the-audience-rule)) and the
+application's name followed by `tools`, which the platform shows a person who approves an agent. It is
+the category `RESOURCES`, sent after every other category; a dry run (`sync --dry-run`) reports the URL
+and sends nothing.
+
+- **Nothing is sent while `mcp.enabled` is false.** The platform treats the list as the complete set
+  and deletes a resource that is not in it, so a process that does not serve the endpoint (a worker
+  with the endpoint off) must not take it away from the processes that do. Without the platform
+  (`flowcatalyst.enabled` false) nothing is synced either.
+- **`RESOURCE_TAKEN`**: another application already holds that URL. Set `mcp.public-url` to your
+  application's own address, or have an operator sort it out; until then no agent can get a token for
+  your endpoint.
+- **`RESOURCE_RESERVED`**: the URL is on the platform's own address. Serve the endpoint at your
+  application's own address.
+
+A refusal fails the sync the way any sync failure does: the `sync` command exits `1`, and sync on boot
+logs it at `ERROR` and the application keeps running.
+
 ## Signing an agent in
 
-The endpoint accepts **only a bearer token**: `Authorization: Bearer <token>`, issued by the
-FlowCatalyst platform. A request without one is `401`, whatever else it carries. A browser session
-cookie or a field worker's token never opens this endpoint.
+The endpoint accepts **only a bearer token issued for it**: `Authorization: Bearer <token>`, issued
+by the FlowCatalyst platform for the endpoint's URL. A request without one is `401`, whatever else it
+carries. A browser session cookie or a field worker's token never opens this endpoint.
 
-The token is checked by the application's resolver exactly as on any other route (see
-[Sessions and login](/framework/web/sessions-and-login/)). There are two ways for an agent to hold one,
-and both are existing platform features:
+The agent asks the platform for such a token by naming the endpoint as the **`resource`** of its token
+or authorization request (OAuth resource indicators, RFC 8707): `resource=https://orders.example.com/mcp`
+on the platform's `/oauth/token` request (or `/oauth/authorize`). The token it gets back has the
+endpoint's URL as its audience (`aud`) and only the roles the principal holds in your application. MCP
+clients send `resource` by themselves; a service account's own code must add it.
+
+The token is otherwise checked as on any other route (see
+[Sessions and login](/framework/web/sessions-and-login/)): issuer, signature, expiry, an access token
+and a subject. There are two ways for an agent to hold one:
 
 - **An agent of its own.** Create a service account on the platform, give it roles, and let the agent
-  take a token with the client-credentials grant. Its calls are recorded under the service account, so
-  the audit trail says "the support agent did this". This is the default choice for an agent that works
-  on its own.
+  take a token with the client-credentials grant and `resource` set to the endpoint's URL. Its calls
+  are recorded under the service account, so the audit trail says "the support agent did this". This is
+  the default choice for an agent that works on its own.
 - **An agent acting for a person.** The person signs in at the platform through an OAuth client an
-  operator registered for the agent application, and the agent calls with that person's token. Calls
-  are recorded under the person. Choose this for an assistant in a person's own chat window, where the
-  person's own rights should bound what it can do.
+  operator registered for the agent application (or, where the platform's operator has turned them on,
+  a client that describes itself with a Client ID Metadata Document), with `resource` set to the
+  endpoint's URL, and the agent calls with that person's token. Calls are recorded under the person.
+  Choose this for an assistant in a person's own chat window, where the person's own rights should
+  bound what it can do.
 
 An MCP client finds out where to sign in by itself. Every `401` carries a `WWW-Authenticate` header
 that points to the endpoint's **protected resource metadata**, which the module serves without
@@ -321,6 +397,45 @@ authentication at `/.well-known/oauth-protected-resource/mcp` (and at
 ```json
 {"resource":"https://things.example.com/mcp","authorization_servers":["https://platform.example.com"],"scopes_supported":["things:admin:mcp:call","things:thing:read","things:thing:manage"],"bearer_methods_supported":["header"],"resource_name":"things"}
 ```
+
+`resource` is the canonical form of `mcp.public-url`, the value the agent sends as `resource` and finds
+in its token's `aud`. The platform is the only authorization server.
+
+### The audience rule
+
+MCP requires a server to accept only tokens issued for it, so that a token an agent got for one
+service cannot be replayed at another. The framework applies it on the route:
+
+- **At the endpoint**, a token is accepted only when its `aud` (a string, or an array containing it)
+  is the canonical `mcp.public-url`. A token issued for the platform, whose audience is the platform's
+  issuer, is refused (`401`), as is a token for another service's endpoint.
+- **On every other route** the platform's issuer stays the required audience. A token issued for the
+  endpoint opens nothing else of your application, and nothing of the platform.
+- **The comparison is exact, on the canonical form**, which is the platform's: the scheme and host in
+  lower case, no default port (`:443`, `:80`), no path that is only `/`, and the rest of the path as
+  written. `HTTPS://Orders.Example.com:443/mcp` becomes `https://orders.example.com/mcp`, but
+  `https://orders.example.com/mcp/` is a different resource. The function is `mcp.CanonicalResource`
+  (Java `ResourceUris.canonical`), and both languages and the platform are checked against the same
+  vectors.
+
+The auth module's resolver enforces the rule (Go `httpfw.ResourceResolver`, Java `ResourceResolver`).
+If the application provides a resolver of its own that is not one, the server does not start while the
+endpoint is enabled, so a custom resolver can never let a platform token through by accident. A
+resolver of your own that adds its own credentials and passes everything else to the auth module's
+passes `ResolveResource` (Java `resolveResource`) to it too.
+
+### The transition
+
+Service accounts that call the endpoint today hold tokens issued for the platform, because the platform
+could not issue one for an endpoint before. For one release, `mcp.accept-issuer-audience: true` lets
+the endpoint accept those as well. The first time it lets one through, the application logs at `WARN`
+once per process, naming the setting and the endpoint's URL (never the token). Use it while the
+agents' configuration is changed to send `resource`, then turn it off.
+
+:::caution
+`mcp.accept-issuer-audience` is off by default and is **removed in the release after next**. It affects
+only the endpoint; it never lets a token for another resource in.
+:::
 
 ### Permissions are the scopes
 
@@ -341,13 +456,9 @@ In the orders example, an agent whose role grants `orders:order:read` and
 `orders-demo:admin:mcp:call` is listed `list_orders` and `get_order` and nothing else, and its call to
 `cancel_order` is refused.
 
-:::caution
-The platform's tokens name the platform as their audience for every application, so a token is not yet
-tied to one application's endpoint. Until the platform can issue a token for one resource, the rule
-"accept only tokens meant for this server" is met by the endpoint's permission: it names your
-application and only a role of your application grants it. Do not grant
-`{application}:admin:mcp:call` through a wildcard role you hand out for other reasons.
-:::
+The audience decides which tokens may reach the endpoint; the permission decides which principals.
+Both are needed: do not grant `{application}:admin:mcp:call` through a wildcard role you hand out for
+other reasons.
 
 ## Keeping the tool list reviewed
 
@@ -453,22 +564,32 @@ Each tool call writes one `INFO` line, `tool call`, with `tool`, `operation`, `s
   ran. Give list operations a page size and a filter, and say in the description how to read on.
 - **Giving the agent an administrator's role.** The agent then holds every tool. Make a role for it
   that grants the endpoint's permission and exactly the operations it needs.
+- **Asking for a token without `resource`.** The agent gets a token for the platform, and the endpoint
+  answers `401`. Set `resource` to `mcp.public-url` in the service account's token request.
+- **Spelling the URL differently in different places.** Resources are compared as strings after the
+  canonical form: a trailing `/`, another path or another host is another resource. Use the
+  `resource` value from the protected resource metadata.
+- **Forgetting to declare the endpoint.** Without `WithMCP` (Java `.sync(PlatformResources.sync())`)
+  the platform does not know the resource and refuses the agent's request (`invalid_target`).
 - **Expecting the audit record to say "through MCP".** It records the principal. With an agent of its
   own that is the service account; for an agent acting for a person, the log line and the trace say
   that the call came through MCP.
 
 ## Testing
 
-Test a tool through the endpoint, with a real token from the framework's test identity provider. The
-example signs an agent in with two permissions, lists the tools and calls one:
+Test a tool through the endpoint, with a real token from the framework's test identity provider,
+issued for the endpoint: set `aud` to the endpoint's URL. The example signs an agent in with two
+permissions, lists the tools and calls one:
 
 <LangTabs>
   <TabItem label="Go">
     ```go
-    agent := "Bearer " + s.provider.AccessToken(map[string]any{
+    // the agent's token was issued for the endpoint (RFC 8707 resource): its audience is the endpoint
+    claims := map[string]any{
     	"sub": "prn_agent", "tier": "CLIENT", "clients": []any{"clt_demo:demo"},
-    	"scope": "orders:order:read orders-demo:admin:mcp:call",
-    })
+    	"scope": "orders:order:read orders-demo:admin:mcp:call", "aud": s.base + "/mcp",
+    }
+    agent := "Bearer " + s.provider.AccessToken(claims)
     rpc := func(body string) answer {
     	return s.call(t, "POST", "/mcp", body, "Authorization", agent, "Content-Type", "application/json")
     }
@@ -481,6 +602,7 @@ example signs an agent in with two permissions, lists the tools and calls one:
         "Bearer "
             + provider.accessToken(
                 Map.of(
+                    "aud", "http://127.0.0.1:4400/mcp",
                     "sub", "prn_agent",
                     "tier", "CLIENT",
                     "clients", List.of("clt_demo:demo"),
@@ -491,16 +613,19 @@ example signs an agent in with two permissions, lists the tools and calls one:
 </LangTabs>
 
 The operations behind the tools are tested as HTTP operations; a tool needs no second set of tests for
-its behaviour. What is worth testing per application is the reach: which tools a role is listed, and
-that a tool outside the role is refused. See [Testing](/framework/testing/testing/).
+its behaviour. What is worth testing per application is the reach: which tools a role is listed, that
+a tool outside the role is refused, and that the agent's token opens nothing else (the example checks
+that it gets `401` at `GET /api/orders`, and that a token issued for the platform gets `401` at
+`/mcp`). See [Testing](/framework/testing/testing/).
 
 ## Not built
 
-- **A token for one application's endpoint.** The platform has no resource indicator (RFC 8707) yet;
-  see the caution above.
-- **Self-registration of agent applications.** An OAuth client for an agent acting for a person is
-  registered by an operator on the platform; the platform does not yet accept Client ID Metadata
-  Documents or dynamic client registration.
+- **Withdrawing the resource.** Nothing is synced while the endpoint is off, so the resource stays
+  registered on the platform after an application turns its endpoint off for good. Tokens issued for
+  it reach nothing, but there is no sync that takes it away on purpose.
+- **Dynamic client registration.** An OAuth client for an agent acting for a person is registered by an
+  operator, or is a Client ID Metadata Document client where the platform's operator has turned those
+  on.
 - **The channel on the audit record**, operators-only operations as tools, tools that are not typed
   operations, more than one endpoint per application, an MCP client.
 
