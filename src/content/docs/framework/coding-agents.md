@@ -1,6 +1,6 @@
 ---
 title: "Skills for coding agents"
-description: "Ten short instruction files that tell a coding agent how to do each common task in an application built on the framework, what they cover, and how to add them to an application's repository."
+description: "Seventeen short instruction files that tell a coding agent how to do each common task in an application built on the framework, what they cover, and how to add them to an application's repository."
 sources:
   - "fw:skills/README.md"
   - "fw:skills"
@@ -49,6 +49,9 @@ Go only, the skill says so.
 | `flowcatalyst-schema` | changing the database: a migration, a query, a table that only grows |
 | `flowcatalyst-flags-and-settings` | adding a value that changes behaviour, and deciding whether it is configuration, a secret, a client setting or a feature flag |
 | `flowcatalyst-testing` | writing or fixing tests: which test kit, and what a test must assert |
+| `flowcatalyst-ui-theme` | the kit's look: the design tokens, the application's theme, a client's override |
+| `flowcatalyst-document-link` | a link in a mail that gives a document without a sign-in |
+| `flowcatalyst-application-layout` | where a change goes in a service made by [`fw new`](/framework/new-service/); a second aggregate |
 | `flowcatalyst-admin-pages` | the admin area of a server-rendered application: mounting the framework's admin pages, adding the application's own section |
 
 A skill does not repeat the page for its capability. It gives the decision and the rules, and links
@@ -56,17 +59,18 @@ to the page for the detail.
 
 ## Adding them to an application
 
-The skills are in the folder `skills/` of the framework's repository. Copy the ten folders into your
-application's repository, into both places agents look, and commit them:
+A service written by [`fw new`](/framework/new-service/) has every skill already, in both places
+agents look:
 
 - `.agents/skills/`, which several agent tools read;
 - `.claude/skills/`, which Claude Code reads.
 
-Take them from the tag of the framework version your application depends on. A skill describes the
-framework as it is at that commit, so skills from a newer version can name an API your version does
-not have. Copy them again when you move to a new framework version.
+In another repository, run `fw skills install` once and commit the folders.
 
-There is no install or update command yet. It will come with the application template.
+A skill describes the framework at the version it was released with, so skills from a newer version
+can name an API your version does not have. After moving to a new framework version, run that
+version's `fw skills update`. It replaces the `flowcatalyst-*` folders, removes the ones the version
+no longer has, and refuses when your `go.mod` requires another framework version than its own.
 
 ## Your own rules
 
