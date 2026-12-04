@@ -963,6 +963,13 @@ itself.
 </TabItem>
 </LangTabs>
 
+Both bridges start watching the topics before they render the first patch (since 2026-12-04), so a change
+made while the page connects is not missed. The watch opens on its own goroutine or thread, so a very short
+gap remains between asking for the watch and its being open; a change in that gap shows on the next push or
+the fallback poll. A run of a [long-running operation](/framework/core/long-running-operations/) has a
+ready-made component on top of these bridges: see
+[the progress component](/framework/core/long-running-operations/#on-a-page-the-progress-component).
+
 The page opens the stream with a Datastar `@get` to that route, for example from an element that is on the
 page while the board is shown. In plain Datastar (an illustration, not a framework API):
 `<div id="board-live" data-init="@get('/ui/orders/live')"></div>`. The render callback patches by id, so the
