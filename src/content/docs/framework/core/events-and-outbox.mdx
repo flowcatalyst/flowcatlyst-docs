@@ -248,9 +248,9 @@ stay undelivered until fixed.
 
 ## Durable timers
 
-:::note[Go only, not released yet]
-Durable timers are built in the Go framework on its development line and are not in a released
-version yet. The Java `DispatchJob` builder does not offer `scheduledFor` or `expiresAt` yet.
+:::note[Preview]
+Durable timers are built in the Go and Java frameworks on their development lines and are not in a
+released version yet.
 :::
 
 Business flows often need to act *later*: remind a customer if an invoice is still unpaid in three
@@ -260,8 +260,10 @@ once per replica; polling a due-date table adds constant load and requires locki
 
 A **durable timer** is a dispatch job the platform holds until it is due:
 
-- `usecase.ScheduledFor(t)` holds the job until `t`.
-- `usecase.ExpiresAt(t)` expires the job if it has not been delivered by `t` (status `EXPIRED`).
+- `usecase.ScheduledFor(t)` (Java `scheduledFor(instant)` on the `DispatchJob` builder) holds the
+  job until `t`.
+- `usecase.ExpiresAt(t)` (Java `expiresAt(instant)`) expires the job if it has not been delivered by
+  `t` (status `EXPIRED`).
 
 Because the timer is written in the same transaction as the aggregate change, it exists if and only
 if the change committed, and it survives restarts because the platform holds it.
@@ -283,7 +285,13 @@ sequenceDiagram
 In the diagram, the timer commits alongside the order; when it becomes due, your receiver runs a use
 case that inspects current state and decides whether to act or return no-change.
 
-Use the framework's injected clock (never `time.Now()`), so tests can control time:
+Use the framework's injected clock (never `time.Now()` or `Instant.now()`), so tests can control
+time. The target is your own named dispatch endpoint: ask for its address once where the
+application is wired (`Platform.DispatchTarget(endpoint)` in Go, `Receivers.dispatchTarget(endpoint)`
+in Java) and give the use case the value.
+
+<LangTabs>
+<TabItem label="Go">
 
 ```go
 due := u.Clock.Now().Add(72 * time.Hour)
@@ -297,10 +305,46 @@ if err != nil {
 return usecase.NewPlan(placed, usecase.Insert(fresh, u.Orders)).Dispatch(job), nil
 ```
 
+</TabItem>
+<TabItem label="Java">
+
+```java
+UseCase<Place, ThingEvent> place(InstantSource clock, URI reminders) {
+  return UseCase.named("place-thing", Place.class, ThingEvent.class)
+      .authorize(Authorize.PUBLIC)
+      .execute(
+          (c, cmd) -> {
+            Thing t = Thing.create(new ThingId(cmd.id()), c.client(), "bolt", "B-1");
+            Instant due = clock.instant().plus(Duration.ofHours(72));
+            DispatchJob reminder =
+                DispatchJob.builder("orders:sales:payment-reminder", reminders)
+                    .jsonPayload(Map.of("thingId", cmd.id()))
+                    .scheduledFor(due)
+                    .expiresAt(due.plus(Duration.ofHours(24)))
+                    .idempotencyKey("remind:" + cmd.id())
+                    .build();
+            ThingEvent placed =
+                new ThingEvent(events.metadata(c, CREATED, t.id()), cmd.id(), t.name(), t.code());
+            return Plan.save(t, repo, placed).andDispatch(reminder);
+          });
+}
+```
+
+`clock` is the application's `InstantSource` (`app.get(InstantSource.class)`), and `reminders` is
+`receivers.dispatchTarget("reminders")`.
+
+</TabItem>
+</LangTabs>
+
 Rules:
 - Neither `ScheduledFor` nor `ExpiresAt` may be the zero time, and `ExpiresAt` must be after
-  `ScheduledFor` when both are set (`NewDispatchJob` rejects violations up front).
-- `ScheduledFor` in the past is deliverable immediately.
+  `ScheduledFor` when both are set (`NewDispatchJob` rejects violations up front). Java has no zero
+  time: `scheduledFor(null)` and `expiresAt(null)` throw `IllegalArgumentException` at once, and
+  `build()` throws when the expiry is not after the due instant.
+- The instants are written in UTC, as Java's `Instant.toString()` writes them, after the idempotency
+  key in the platform's batch item. Go and Java write the same bytes.
+- `ScheduledFor` in the past is deliverable immediately. The builder has no clock, so it never
+  compares an instant with now.
 - Use `ExpiresAt` whenever a late delivery is worse than none (for example, a meeting reminder after
   the meeting started).
 
@@ -308,8 +352,8 @@ Rules:
 The platform has no cancel API for a scheduled dispatch job. If the invoice is paid before the
 reminder is due, the timer still fires. Your receiver must load the current aggregate and return
 [no change](/framework/core/write-path/#plans-and-no-change-outcomes) + `Ack` when the deadline no
-longer applies. Always set an `IdempotencyKey` (such as `"remind:" + orderID`) so conflict retries
-create one timer, not two.
+longer applies. Always set an `IdempotencyKey` (Java `idempotencyKey`, such as `"remind:" + orderID`)
+so conflict retries create one timer, not two.
 :::
 
 Specification: [Write path](/framework/specs/write-path/).
