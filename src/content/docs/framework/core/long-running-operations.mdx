@@ -17,6 +17,12 @@ sources:
   - "fw:framework-longrun/src/test/java/io/flowcatalyst/framework/longrun/Rig.java"
   - "fw:framework-flowcatalyst/src/main/java/io/flowcatalyst/framework/flowcatalyst/LongRunReceiverModule.java"
   - "fw:framework-flowcatalyst/src/test/java/io/flowcatalyst/framework/flowcatalyst/LongRunReceiverTest.java"
+  - "fw:ui-kit/components/long-run.md"
+  - "fw:go/ui/fwui/longruns.go"
+  - "fw:go/ui/fwui/longruns_test.go"
+  - "fw:framework-ui/src/main/java/io/flowcatalyst/framework/ui/LongRunViews.java"
+  - "fw:framework-ui/src/test/java/io/flowcatalyst/framework/ui/LongRunViewsTest.java"
+  - "fw:ui/packages/ui/src/push/useLongRun.ts"
 ---
 
 import { TabItem } from '@astrojs/starlight/components';
@@ -511,13 +517,18 @@ A view looks like this while the run is going:
 
 ```json
 {"id":"run_0HZXEQ5Y8JY5Z","kind":"orders-export","state":"RUNNING",
- "createdAt":"…","startedAt":"…","updatedAt":"…","cancelRequested":false,"steps":3,
+ "createdAt":"…","startedAt":"…","updatedAt":"…","cancelRequested":false,"canCancel":true,"steps":3,
  "progress":{"done":3,"total":7},"topic":"orders:long-run:usr_ann:run_0HZXEQ5Y8JY5Z"}
 ```
 
 A finished run adds `finishedAt` and `result`, or `error` with a `code` and a `message`. A run
 waiting to try a failed step again adds `stepFailures` and `nextAttemptAt`. The parameters and the
 checkpoint are never in a view.
+
+`canCancel` is answered for the reader: it is true while the run is `QUEUED` or `RUNNING`, has no
+cancel mark yet, and the reader is its starter or holds the cancel-all permission. A page uses it to
+decide whether to show a cancel button. It is a hint, not a permission check: the cancel route
+applies the rule again.
 
 **Who may read a run.** Every read is for the caller's client: another client's run does not exist.
 Within the client, a run is read by the principal that started it, or by a holder of the permission
@@ -622,6 +633,91 @@ patterns the module gives you:
 The first lets every signed-in principal follow the runs it started and nobody else's. The second
 lets a holder of your read-all permission follow any run of the client. Declare only the first if
 you have no such permission.
+
+### On a page: the progress component
+
+Do not render the view yourself, and do not write a loop that polls the read route. The UI kits have
+a component for one run: its state, a bar and a count while it is active, the error when it failed,
+the link to its result when it succeeded, and a cancel button while the reader may cancel it. It
+keeps itself current from the run's pushes and stops when the run ends.
+
+On a server-rendered page the component opens a stream of its own while the run is active. The
+server renders it when the stream connects, again after each burst of pushes on the run's topic, and
+ends the stream once it has rendered a final state. If the browser opens the stream again after that
+(a replica that shut down, a page restored from the history), the server answers `204`, which ends
+Datastar's retries. The cancel button posts to the component's own route, which applies the cancel
+rule and answers the component patched: the button goes and a note says the run stops after the
+current step. A refusal is a flash message.
+
+Build it once where the application is wired, serve its two routes, and render a run in a page
+handler. `Show` reads the run as the page's reader, so a run the reader may not read is the same
+`404` as from the read route. These are from the framework's tests:
+
+<LangTabs>
+  <TabItem label="Go">
+    ```go
+    r.lr, err = fwui.NewLongRuns(ui, runs, pushes,
+    	fwui.LongRunTitle(func(_ context.Context, kind string) string {
+    		if kind == ordersExport.Name() {
+    			return "Orders export"
+    		}
+    		return ""
+    	}),
+    	fwui.LongRunLive(fwui.WithDebounce(20*time.Millisecond), fwui.WithFallbackPoll(0)))
+    if err != nil {
+    	return nil, err
+    }
+    // the application's page of an export: the component, patched by the run's pushes while the
+    // run is active (a run the caller may not read is the read route's 404)
+    pages := httpfw.NewRoutes("orders")
+    pages.HandleContext("GET /exports/{id}", func(w http.ResponseWriter, req *http.Request, cx fw.Context) error {
+    	panel, err := r.lr.Show(req.Context(), cx, req.PathValue("id"))
+    	if err != nil {
+    		return err
+    	}
+    	return ui.Views().Page(w, req, "Export", panel)
+    })
+    handler, err := httpfw.Compile([]*httpfw.Routes{ui.Routes(), runs.Routes(), r.lr.Routes(), pages}, httpfw.WithResolver(headers{}))
+    ```
+
+    The routes are `GET /ui/long-runs/{id}/live` and `POST /ui/long-runs/{id}/cancel`;
+    `fwui.LongRunPrefix` moves them. `lr.Component(view)` renders a view you already hold, such as
+    the one a start answered. `fwui.LongRunLive` passes options to `fwui.Live`; the test turns the
+    debounce down and the fallback poll off, which an application does not need to do.
+  </TabItem>
+  <TabItem label="Java">
+    ```java
+    Views views = Views.builder(UiAssets.load()).build();
+    runViews =
+        LongRunViews.builder(views, runs)
+            .pushes(app.get(Pushes.class))
+            .title(kind -> kind.equals("orders-export") ? "Orders export" : "")
+            .live(PushLive.Options.defaults().withDebounce(Duration.ofMillis(20)).withFallbackPoll(Duration.ZERO))
+            .build();
+    Routes routes = app.get(Routes.class);
+    runViews.routes(routes);
+    ```
+
+    `LongRunViews` is in `framework-ui`, which depends on `framework-longrun` as an optional
+    dependency: declare `framework-longrun` in your own build. In a page handler,
+    `runViews.show(context, id)` answers an `Outcome` with the component or the read's failure, and
+    `runViews.component(view)` renders a view you hold. `prefix(...)` moves the routes.
+  </TabItem>
+</LangTabs>
+
+The title names the run for the reader by its kind, in the reader's language; when it answers an
+empty string the component says "Background work" from the kit's catalog. Every other word the
+component shows comes from the kit's catalog (`kit.long_run.*`), in English and Afrikaans.
+
+The result link is the view's `resultObject.href`, the result route, which applies the read rule
+when it is followed. The component never holds a signed URL.
+
+In the Vue SPA kit (`@flowcatalyst/ui`) the composable `useLongRun({ load, cancel, initial })`
+follows the topic the view names over the push hub the page provides (`providePushHub`), reads the run again on each
+`long-run.changed` push for that run, and lets go of the topic when the run is final. `load` and
+`cancel` are your generated client's `getLongRun` and `cancelLongRun` calls for the run, and
+`initial` is a view you already hold, such as the `202` answer. The component `FwLongRun` renders
+it (`:run`, `title`, and `labels` to replace its English words).
 
 ## Results, small and large
 
@@ -1118,8 +1214,8 @@ development binary beside the service.
 
 ## Not built
 
-- **A progress component in the UI kits.** Render the view yourself and subscribe to the topic it
-  names.
+- **A list of runs in the UI kits.** The component shows one run; a page that lists runs renders
+  the list itself from `listLongRuns` and puts the component in for the one the reader opens.
 - **Clean-up of result objects.** When the partition manager drops old runs, their objects stay in
   the store. Use a lifecycle rule of your store on the `long-runs/` prefix.
 - **Running without the platform outside `local` and `test`.** The local driver is for development
