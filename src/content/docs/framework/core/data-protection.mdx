@@ -1,6 +1,6 @@
 ---
 title: "Data protection"
-description: "Protect personal data field by field: encrypt a field with a key per client, keep the plaintext out of logs and responses with a value type that cannot be printed, find a row by a protected value without storing it, rotate keys, and erase a client's data everywhere by destroying its key. When to protect a field, where the key lies, set-up, equality search, rotation, erasure and its two dates, events, common mistakes and testing. Go only so far."
+description: "Protect personal data field by field: encrypt a field with a key per client, keep the plaintext out of logs and responses with a value type that cannot be printed, find a row by a protected value without storing it, rotate keys, and erase a client's data everywhere by destroying its key. When to protect a field, where the key lies, set-up, equality search, rotation, erasure and its two dates, events, common mistakes and testing. Go and Java."
 sources:
   - "fw:docs/contracts/data-protection.md"
   - "fw:docs/contracts/secrets.md"
@@ -13,6 +13,12 @@ sources:
   - "fw:go/flowcatalyst/platformsecretswrite.go"
   - "fw:go/flowcatalyst/platformsecretswrite_test.go"
   - "fw:conformance/protect"
+  - "fw:framework-protect"
+  - "fw:framework-protect/src/test/java/io/flowcatalyst/framework/protect/ProtectorTest.java"
+  - "fw:framework-protect/src/test/java/io/flowcatalyst/framework/protect/ProtectedValueTest.java"
+  - "fw:framework-protect/src/test/java/io/flowcatalyst/framework/protect/Fleet.java"
+  - "fw:framework-core/src/main/java/io/flowcatalyst/framework/secrets"
+  - "fw:framework-flowcatalyst/src/test/java/io/flowcatalyst/framework/flowcatalyst/PlatformSecretsWriteTest.java"
 ---
 
 import { TabItem } from '@astrojs/starlight/components';
@@ -36,8 +42,10 @@ touching a row.
 This page explains when to protect a field, where the key lies, how to seal, open and search, how to
 rotate a key, and what erasure does and does not cover.
 
-:::note[Go only]
-The module is built in Go (`go/protect`) and is not yet in a release. **Java does not have it yet.**
+:::note[Preview]
+The module is built in Go (`go/protect`) and in Java (`framework-protect`) and is not yet in a
+release. The two share the stored form: a Java replica opens what a Go replica sealed, and the
+reverse.
 :::
 
 ## When to protect a field, and when not to
@@ -109,14 +117,16 @@ What you can rely on, and what to expect on failure:
 
 | Outcome | When | What to do |
 |---|---|---|
-| A sealed text, or `protect.Opened` with the value | The normal case | |
-| `protect.Erased` (from `Open`) | The client's key was destroyed, the client has no key, or the key the text was sealed under was removed from the client's keys | Show the value as erased. It is an expected outcome, not an error and not a `500` |
+| A sealed text, or `protect.Opened` (Java `Opening.Opened`) with the value | The normal case | |
+| `protect.Erased` (Java `Opening.Erased`), from `Open` | The client's key was destroyed, the client has no key, or the key the text was sealed under was removed from the client's keys | Show the value as erased. It is an expected outcome, not an error and not a `500` |
 | `protect.ErrErased` (from a write) | The client's key was destroyed | Refuse the write. The client was offboarded |
 | `protect.ErrNoKey` (from a write) | The client has no key and the secret store cannot be written to (the `env` and `file` drivers) | An operator provisions the key by hand |
 | `protect.ErrUnavailable` | The key could not be read or created now: the secret store or the lock store failed, or another replica held the lock too long | Answer `503` or retry. Never store the plaintext instead |
 | `protect.ErrMalformed` (from `Open`) | The stored text is not a sealed text of this field and client: a bug, or someone tampered with the row | Treat it as a defect. It is logged at `ERROR` without the text |
 
-The errors are tested with `errors.Is`.
+In Go the errors are tested with `errors.Is`. In Java every failure is one unchecked exception,
+`ProtectException`, whose `kind()` is `NO_KEY`, `ERASED`, `UNAVAILABLE`, `MALFORMED` or `READ_ONLY`;
+`Opening.Erased` is a value, not an exception.
 
 ## Where the key lies, and how to choose
 
@@ -157,7 +167,13 @@ by, the function that brings a value to the form it is compared in.
     ```
   </TabItem>
   <TabItem label="Java">
-    Not built yet.
+    ```java
+    /** The protected fields of the tests' application: declared once, as constants. */
+    static final ProtectedField IDENTITY_NUMBER = ProtectedField.of("customer.identity-number", String::strip);
+
+    static final ProtectedField EMAIL = ProtectedField.of("customer.email", v -> v.strip().toLowerCase(java.util.Locale.ROOT));
+    static final ProtectedField NAME = ProtectedField.of("customer.name");
+    ```
   </TabItem>
 </LangTabs>
 
@@ -196,19 +212,34 @@ holds the clients' keys. This example keeps the keys on the platform:
     ```
   </TabItem>
   <TabItem label="Java">
-    Not built yet.
+    ```java
+    app =
+        App.builder()
+            .configDirectory(dir)
+            .environment(env)
+            .instantSource(() -> now)
+            .module(Receiving.routes())
+            .module(new FlowCatalystModule())
+            .module(SecretsModule.builder().store("platform", PlatformSecrets.store()).build())
+            .module(LocksModule.builder().store("main", LockStores.memory()).build())
+            .module(ProtectModule.builder().field(IDENTITY_NUMBER).locks().build())
+            .start();
+    Protector protector = app.get(Protector.class);
+    ```
   </TabItem>
 </LangTabs>
 
 The example is from a test, so its lock store is the in-memory one. **A service gives a lock store
 every replica shares** (the database or Redis driver of [Locks](/framework/core/locks/)): the lock
-is what keeps two replicas from each creating a key for the same client. `protect.WithLock` is
-required whenever the secret store can be written to, and start-up fails without it. With a
+is what keeps two replicas from each creating a key for the same client. `protect.WithLock` (Java:
+`.locks()` for the default lock store, `.locks(name)` for another) is required whenever the secret
+store can be written to, and start-up fails without it. With a
 read-only store (`env`, `file`) no key is ever created and no lock is needed.
 
 Start-up reports these problems together: a malformed label, two fields with one label, no secret
-store for the keys, and a writable secret store without a lock. `protect.KeyRef` names another
-secret than `data-key`; like a label, it is fixed once data exists.
+store for the keys, and a writable secret store without a lock. `protect.KeyRef` (Java
+`.keyRef(SecretRef)`) names another secret than `data-key`; like a label, it is fixed once data
+exists.
 
 The module has no settings and no table.
 
@@ -241,7 +272,11 @@ the `Context`'s.
     ```
   </TabItem>
   <TabItem label="Java">
-    Not built yet.
+    ```java
+    String sealed = r.p.seal(cx(ACME), IDENTITY_NUMBER, ProtectedValue.of(NUMBER));
+    assertThat(r.p.open(cx(ACME), IDENTITY_NUMBER, sealed))
+        .isInstanceOfSatisfying(Opening.Opened.class, o -> assertThat(o.value().reveal()).isEqualTo(NUMBER));
+    ```
   </TabItem>
 </LangTabs>
 
@@ -249,14 +284,16 @@ The sealed text is 28 bytes longer than the value before its base64 encoding, so
 more than that in the column. Sealing the same value twice gives two different texts, which is why
 you cannot search by the sealed text.
 
-A protected value is text. A value that is not valid UTF-8 is refused (`protect.ErrNotText`), so
-that a Java replica will be able to read what a Go replica sealed.
+A protected value is text. A value that is not valid UTF-8 is refused (Go `protect.ErrNotText`;
+in Java a string with an unpaired surrogate, an `IllegalArgumentException`), so that each language
+reads what the other sealed.
 
 ### The value type
 
-`protect.Value` is how the program holds a plaintext. Printing it with any format verb, logging it
-(alone or inside a struct) and debugging it give `Protected[****]`. Encoding it as JSON fails. The
-plaintext comes out with one call, `Reveal`, which is what a reviewer searches for.
+`protect.Value` (Java `ProtectedValue`) is how the program holds a plaintext. Printing it with any
+format verb, logging it (alone or inside a struct or record) and debugging it give `Protected[****]`.
+Encoding it as JSON fails, and in Java so does reading it from JSON and Java serialisation. The
+plaintext comes out with one call, `Reveal` (Java `reveal()`), which is what a reviewer searches for.
 
 A response type therefore holds a plain string, filled with `Reveal` after the permission check:
 
@@ -271,7 +308,12 @@ A response type therefore holds a plain string, filled with `Reveal` after the p
     ```
   </TabItem>
   <TabItem label="Java">
-    Not built yet.
+    ```java
+    /** A response type holds a plain string the handler filled with reveal, after the permission check. */
+    record CustomerView(String id, String identityNumber) {}
+
+    assertThat(json.writeValueAsString(new CustomerView("cus_1", v.reveal()))).contains(PLAINTEXT);
+    ```
   </TabItem>
 </LangTabs>
 
@@ -302,7 +344,12 @@ computes the hash of what it is looking for and matches the column.
     ```
   </TabItem>
   <TabItem label="Java">
-    Not built yet.
+    ```java
+    // what a row stores beside the sealed text
+    String stored = r.p.index(cx(ACME), EMAIL, ProtectedValue.of("Zoe@Example.com "));
+    // what a search matches the column against: WHERE email_index = ANY(?)
+    assertThat(r.p.searchValues(cx(ACME), EMAIL, ProtectedValue.of(ADDRESS))).contains(stored);
+    ```
   </TabItem>
 </LangTabs>
 
@@ -364,7 +411,16 @@ opens it, and seals and indexes it again:
     ```
   </TabItem>
   <TabItem label="Java">
-    Not built yet.
+    ```java
+    // the sweep: the framework says which sealed texts need sealing again
+    assertThat(r.p.needsReseal(cx(ACME), old)).isTrue();
+    assertThat(r.p.needsReseal(cx(ACME), fresh)).isFalse();
+    Opening opening = r.p.open(cx(ACME), IDENTITY_NUMBER, old);
+    assertThat(opening).isInstanceOf(Opening.Opened.class);
+    ProtectedValue value = ((Opening.Opened) opening).value();
+    String resealed = r.p.seal(cx(ACME), IDENTITY_NUMBER, value);
+    String reindexed = r.p.index(cx(ACME), IDENTITY_NUMBER, value);
+    ```
   </TabItem>
 </LangTabs>
 
@@ -420,7 +476,13 @@ key.
     ```
   </TabItem>
   <TabItem label="Java">
-    Not built yet.
+    ```java
+    Destroyed destroyed = r.p.destroy(cx(ACME));
+    // the two instants of an erasure record: when the key was destroyed here, and the date after
+    // which no copy of it can exist
+    Instant at = Instant.parse("2026-12-03T10:15:30Z");
+    assertThat(destroyed).isEqualTo(new Destroyed(at, at.plus(Duration.ofDays(30)), false));
+    ```
   </TabItem>
 </LangTabs>
 
@@ -431,7 +493,7 @@ and `Destroy` returns both:
 
 - `At`: when the key was destroyed here.
 - `CompleteAfter`: the date after which no copy of the key can exist, 30 days later
-  (`protect.ErasureWait`). A key the platform stored is gone from the platform at once and from the
+  (`protect.ErasureWait`, Java `Protector.ERASURE_WAIT`). A key the platform stored is gone from the platform at once and from the
   platform's database backups when those age out. For a key kept in AWS the marker replaces the
   *reference*, not the AWS secret: an operator deletes that in AWS, where a deleted secret stays
   recoverable for up to 30 days unless deletion is forced.
@@ -440,15 +502,15 @@ Tell the client the second date, not the first.
 
 ### After a key is destroyed
 
-- **Reading** gives `protect.Erased`. Show it as such.
-- **Writing** fails with `protect.ErrErased`. Without the marker, the first write after an offboarding
+- **Reading** gives `protect.Erased` (Java `Opening.Erased`). Show it as such.
+- **Writing** fails with `protect.ErrErased` (Java `ProtectException` of kind `ERASED`). Without the marker, the first write after an offboarding
   would quietly start the client again under a fresh key.
 - **Destroying again** changes nothing and returns the first instant, with `Already` set.
 - **Taking a client back** is a deliberate act: an operator removes the marker, and the next write
   creates a new key. What was sealed under the destroyed key stays erased.
 
 With a secret store that cannot be written to (`env`, `file`), `Destroy` fails with
-`protect.ErrReadOnly` and an operator removes the key by hand.
+`protect.ErrReadOnly` (Java kind `READ_ONLY`) and an operator removes the key by hand.
 
 ### What erasure does not cover
 
@@ -550,23 +612,43 @@ written to, so the first write creates a key as it does in production; start-up 
     ```
   </TabItem>
   <TabItem label="Java">
-    Not built yet.
+    ```java
+    MemorySecretStore keys = new MemorySecretStore();
+    try (App app =
+        App.builder()
+            .configDirectory(dir)
+            .environment(Map.of("APP_ENV", "test"))
+            .module(SecretsModule.builder().store("keys", SecretStores.memory(keys)).build())
+            .module(LocksModule.builder().store("main", LockStores.memory()).build())
+            .module(ProtectModule.builder().field(IDENTITY_NUMBER).field(EMAIL).locks().build())
+            .start()) {
+      Protector protector = app.get(Protector.class);
+      Context cx = Context.of(ACME);
+
+      String sealed = protector.seal(cx, IDENTITY_NUMBER, ProtectedValue.of(NUMBER));
+      // the test reads what the code under test stored: one key for the client
+      assertThat(keys.lookup(ACME, ProtectModule.DEFAULT_KEY_NAME)).isPresent();
+      // and plays the operator: a client whose key is gone reads as erased
+      keys.delete(ACME, ProtectModule.DEFAULT_KEY_NAME);
+      assertThat(protector.open(cx, IDENTITY_NUMBER, sealed)).isInstanceOf(Opening.Erased.class);
+    }
+    ```
   </TabItem>
 </LangTabs>
 
-A test reads what the code under test stored with `keys.Lookup`, seeds a key ring of its own with
-`keys.Set`, and plays the operator with `keys.Delete`. What is worth testing per application: that a
+A test reads what the code under test stored with `keys.Lookup` (Java `keys.lookup`), seeds a key
+ring of its own with `keys.Set` (`keys.set`), and plays the operator with `keys.Delete`
+(`keys.delete`). What is worth testing per application: that a
 record of an erased client is shown as erased and not as an error, that a search finds a row by a
 value written with different spacing or capitals, and that no response or log line carries a value
 the caller may not see.
 
 The stored form is fixed by test cases shared between the languages (`conformance/protect` in the
-framework repository), so that a Java replica will open what a Go replica sealed. See
+framework repository), which both run, so a Java replica opens what a Go replica sealed. See
 [Testing](/framework/testing/testing/).
 
 ## Not built
 
-- **Java.** The module exists in Go only.
 - **"Create only if absent" on the platform.** The platform cannot yet refuse a write to a secret
   that exists, so the framework's lock stands in. It protects replicas of one application that share
   a lock store, and nothing else.
@@ -576,7 +658,7 @@ framework repository), so that a Java replica will open what a Go replica sealed
   tokenisation and masking for display, protection of files in object stores, key escrow and
   recovery of an erased client, and reading the age of a client's key.
 - **Decoding a request straight into a protected value.** `protect.Value` cannot be read from JSON;
-  wrap the request's string with `protect.NewValue`.
+  wrap the request's string with `protect.NewValue` (Java `ProtectedValue.of`).
 
 Specification: the data-protection contract, `docs/contracts/data-protection.md` in the framework
 repository (not yet mirrored on this site).
