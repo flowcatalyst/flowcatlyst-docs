@@ -26,7 +26,7 @@ rest is the instruction: what to do first, the choices as a table, the rules wit
 each, and what "done" means.
 
 An agent reads only the descriptions when it starts. It loads a skill's body when the task matches
-the description, so ten skills cost almost nothing until one is needed. This is different from a
+the description, so thirteen skills cost almost nothing until one is needed. This is different from a
 rules file such as `AGENTS.md`, which is read in full on every task and therefore has to stay short.
 
 ## The skills
@@ -43,6 +43,9 @@ Go only, the skill says so.
 | `flowcatalyst-object-store` | storing, serving, uploading or downloading a file |
 | `flowcatalyst-protected-field` | storing personal data that should be encrypted with a key per client |
 | `flowcatalyst-mcp-tool` | letting an AI agent call one of the application's operations as a tool |
+| `flowcatalyst-metering` | recording usage a client is billed or limited by, and checking a quota before expensive work (Go) |
+| `flowcatalyst-mail` | sending mail from a use case and handling its outcomes (Go; nothing is sent until the platform's half exists) |
+| `flowcatalyst-client-lifecycle` | what happens when a client arrives, is suspended or leaves: the registry, the gate, hooks, export and purge (Go) |
 | `flowcatalyst-schema` | changing the database: a migration, a query, a table that only grows |
 | `flowcatalyst-flags-and-settings` | adding a value that changes behaviour, and deciding whether it is configuration, a secret, a client setting or a feature flag |
 | `flowcatalyst-testing` | writing or fixing tests: which test kit, and what a test must assert |

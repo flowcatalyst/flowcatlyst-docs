@@ -652,8 +652,8 @@ framework repository), which both run, so a Java replica opens what a Go replica
 - **"Create only if absent" on the platform.** The platform cannot yet refuse a write to a secret
   that exists, so the framework's lock stands in. It protects replicas of one application that share
   a lock store, and nothing else.
-- **The offboarding flow.** Export, wait, destroy the key, purge the rows: the steps are yours until
-  tenant lifecycle is built. The platform does not yet announce a client's offboarding.
+- **The offboarding flow in Java.** In Go the [client lifecycle](/framework/core/client-lifecycle/)
+  runs it (export, wait, destroy the key, purge the rows); in Java the steps are still yours.
 - **A key service or a cloud KMS driver**, a data key per record, search beyond equality,
   tokenisation and masking for display, protection of files in object stores, key escrow and
   recovery of an erased client, and reading the age of a client's key.

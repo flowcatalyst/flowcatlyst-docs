@@ -1,0 +1,387 @@
+---
+title: "Client lifecycle"
+description: "Know which clients the application serves and in what state, refuse a suspended client's requests at the edge, run your own code when a client arrives, is suspended, returns or leaves, and hand a leaving client its data and then delete it by the platform's date, with a proof. When to use it, how the platform and the application share the work, set-up, hooks, the export, the purge, the gate, common mistakes and testing. Go."
+sources:
+  - "fw:docs/contracts/tenant-lifecycle.md"
+  - "fw:go/clientlifecycle"
+  - "fw:go/clientlifecycle/harness_test.go"
+  - "fw:go/clientlifecycle/lifecycle_test.go"
+  - "fw:go/clientlifecycle/clientlifecycletest"
+  - "fw:go/flowcatalyst/clientlifecycle.go"
+  - "fw:go/flowcatalyst/clientlifecycle_test.go"
+  - "fw:go/auth/gate_test.go"
+  - "fw:conformance/client-lifecycle"
+  - "go:internal/platform/clientlifecycle"
+---
+
+import { TabItem } from '@astrojs/starlight/components';
+import LangTabs from '../../../../components/LangTabs.astro';
+
+An application serves many clients, and three things happen to each of them sooner or later. A
+client **arrives**, and something must exist before its first request: reference rows, a setting, a
+key. A client is **suspended** (an unpaid invoice, a security incident), and its requests must stop
+without its data being touched. A client **leaves**, and its data must be handed over and then be
+gone by a date, with something to show for it afterwards.
+
+Without help, each application finds its own list of clients, serves a suspended client for as long
+as its token is valid, and deletes a leaving client's data by hand, if at all, with nothing to prove
+it. The framework's client lifecycle module does this for you: it keeps a **registry** of the
+clients the application serves, a **gate** that refuses or holds work for a client that is not
+served, **hooks** your modules register for each transition, and an **offboarding** that exports,
+waits, purges and records the purge.
+
+This page covers when to use the module, how the work is split with the platform, how to wire it,
+how to write hooks, what the offboarding does and in which order, and how to test it.
+
+:::note[Preview]
+The module is built in Go (`go/clientlifecycle`, with the receiving half in `go/flowcatalyst`) and
+is not yet in a release. Java does not have it yet.
+:::
+
+## When to use it, and when not to
+
+Use it in any application that serves more than one client, or that will. It is what decides
+whether a request for a client is served, and it is the only way the framework deletes a client's
+data.
+
+| You want to | Use instead | Why |
+|---|---|---|
+| Create, suspend or offboard a client | The platform's console | The platform decides which clients exist and by when one must be gone, in one place for every application. The module only follows what the platform says |
+| Store a per-client business parameter (a time zone, an SLA) | [Client settings](/framework/core/client-settings/) | The lifecycle is about whether a client is served, not how |
+| Turn a feature on for some clients | [Feature flags](/framework/core/feature-flags/) | A client's state is not a capability toggle |
+| Erase one person's data inside a client | Your own use case, with [data protection](/framework/core/data-protection/) | The purge removes a whole client |
+| Run a scheduled job for each client | `clientlifecycle.Each` (below) | It takes the list from the registry, so a held client is left out |
+
+## How it works
+
+The platform holds the facts every application must agree on: which clients exist, whether one is
+suspended, which applications it is entitled to, and whether it is being offboarded, with a date.
+The application holds what "being gone" means for its own tables and files.
+
+**The registry** is the table `fw_clients` in your database: one row per client, with its state
+and what the platform last said about it. A client is in one of six states:
+
+| State | Requests | Deliveries | Next |
+|---|---|---|---|
+| `ONBOARDING` | `503 CLIENT_NOT_READY`, `Retry-After: 5` | held 30 seconds | `ACTIVE` when every onboarding hook has finished |
+| `ACTIVE` | served | run | `SUSPENDED`, `OFFBOARDING` |
+| `SUSPENDED` | `403 CLIENT_SUSPENDED` | held (`client-lifecycle.suspended-defer`, 15 minutes) | `ACTIVE`, `OFFBOARDING` |
+| `OFFBOARDING` | `403 CLIENT_SUSPENDED`, except the export routes | held | `PURGING` at the purge's instant, or back if the platform cancels |
+| `PURGING` | `403 CLIENT_CLOSED` | acknowledged and dropped | `PURGED` |
+| `PURGED` | `403 CLIENT_CLOSED` | acknowledged and dropped | `ONBOARDING` if the platform entitles the client again, as a new client |
+
+A platform operator acting for a `SUSPENDED` or `OFFBOARDING` client is let through, so an operator
+can look at a held client; `ONBOARDING`, `PURGING` and `PURGED` refuse everyone. A request for a
+client with no row gets `403 CLIENT_NOT_SERVED`, and the module asks the platform
+about that client (at most once a minute per client) in case an announcement was lost.
+
+**The platform's read is the truth; an announcement is a hint.** When something changes for a
+client, the platform delivers the event `platform:lifecycle:client:changed`, which names the client
+and nothing else, to the module's own dispatch endpoint `client-lifecycle`. The module then asks
+the platform for that client's current state and applies the answer. A forged, repeated or
+out-of-order announcement therefore cannot change anything: the same answer of the platform is
+applied, and an answer whose revision is not newer is no change. An hourly **reconcile** (the loop
+`client-lifecycle-reconcile`, on one replica) compares the whole registry with the platform's
+listing and repairs what a lost message left behind.
+
+**Only an announced offboarding purges.** A client that is deleted, deactivated or disabled on the
+platform is held (`SUSPENDED`), never erased, because a mistake there must not destroy data.
+
+**Transitions are use cases.** Each writes the row, its audit record and an event
+`{application}:lifecycle:client:*` (`onboarded`, `suspended`, `purged` and the others), so another
+subscriber can react, for example by mailing the administrator that the export is ready.
+
+## Setting it up
+
+The module needs the [long-run module](/framework/core/long-running-operations/) (hooks run as
+steps of a run), the use-case runner, and with the platform the FlowCatalyst module with its
+receivers. Declare it before `Start`; the export permission is optional (without it only an operator
+fetches an export).
+
+<LangTabs>
+  <TabItem label="Go">
+    ```go
+    runsDecl := longrun.Declare(app, web)
+    cl := clientlifecycle.Declare(app, web, clientlifecycle.ExportPermission(exportPerm))
+    ```
+
+    In the build function, after the database, the object stores, the data protection module, the
+    long runs and the runner:
+
+    ```go
+    opts := []clientlifecycle.Option{
+    	clientlifecycle.WithProtector(r.prot),
+    	clientlifecycle.ObjectStores(r.stores),
+    	clientlifecycle.PurgePrefix("files", func(c fw.ClientID) string { return "clients/" + c.String() + "/" }),
+    	clientlifecycle.ExportStore(r.stores, "exports"),
+    }
+    if r.registry, err = cl.Build(ctx, b, db, runner, r.runs, opts...); err != nil {
+    	return nil, err
+    }
+    ```
+
+    Then connect the platform and place the gate in both edges. `ServeClientLifecycle` subscribes
+    the endpoint `client-lifecycle`, handles the module's jobs, declares its event types for the
+    sync and holds deliveries for a client that is not served; `GateClients` refuses requests:
+
+    ```go
+    if err := flowcatalyst.ServeClientLifecycle(fc, reg); err != nil {
+    	return err
+    }
+    authModule.GateClients(reg.Check)
+    ```
+  </TabItem>
+  <TabItem label="Java">
+    Java does not have the client lifecycle yet.
+  </TabItem>
+</LangTabs>
+
+| Option | When |
+|---|---|
+| `clientlifecycle.WithProtector` | the application has protected fields: the purge destroys the client's data key |
+| `clientlifecycle.ExportStore` | you register an export hook: where the export files go |
+| `clientlifecycle.PurgePrefix` | the application keeps a client's files in an object store: the prefix to delete |
+| `clientlifecycle.WithLocks` | more than one replica: the reconcile runs on one |
+| `clientlifecycle.AdoptExisting` | the first deploy of a service that already has clients: they are written `ACTIVE` at once and their onboarding hooks run behind them |
+| `clientlifecycle.Static` | no platform (`flowcatalyst.enabled` false): the clients named in code are onboarded at start-up and never suspended or offboarded |
+| `clientlifecycle.WithAdmin` | the operators-only admin operations under `/api/admin/clients` |
+
+A route a held client must still reach is marked with `httpfw.OpenToHeldClients()`. The export
+routes are marked already; mark nothing else unless a held client truly needs it.
+
+### Reading the registry
+
+`registry.State(ctx, client)` answers a client's row. `registry.Active(ctx)` lists the `ACTIVE`
+clients, and `registry.OnlyActive(ctx, clients)` narrows a list you found yourself (the clients
+with an overdue ticket). For work over every client, `clientlifecycle.Each(ctx, registry, log,
+base, task)` is `Active` followed by `fw.EachClient`, so a scheduled job leaves out every held
+client without further code.
+
+## Writing hooks
+
+A **hook** is what one of your modules does at one transition, registered in code on the registry
+in the build function, with a name unique at its hook point.
+
+| Hook | Runs | Order |
+|---|---|---|
+| `OnOnboard` | while `ONBOARDING`; the client is not `ACTIVE` until all have finished | registration |
+| `OnSuspend`, `OnResume` | after the state is written; the gate does not wait for them | registration |
+| `OnExport` | in an export run | registration |
+| `BeforeErase` | at the start of the purge, while the client's key still opens its data | registration |
+| `OnPurge` | in the purge, after the key is destroyed | **reverse** registration |
+
+The purge runs in reverse so that a module registered later, which may hold rows that point at an
+earlier module's, deletes first.
+
+A hook is a step function in the shape of a long run's step. It is given the step's transaction and
+writes through it, so its work commits with its checkpoint. It answers `s.Continue(next)` when there
+is more to do, `s.Done(count)` when it is finished, or `s.Fail(code, message)` for a failure that
+cannot pass; an error is retried with the long run's backoff. An onboarding hook and a purge hook,
+from the framework's tests:
+
+<LangTabs>
+  <TabItem label="Go">
+    ```go
+    clientlifecycle.OnOnboard(r.registry, "welcome-ticket", func(ctx context.Context, cx fw.Context, s *clientlifecycle.Step[none]) (clientlifecycle.Outcome[none], error) {
+    	sealed, err := r.prot.Seal(ctx, cx, note, protect.NewValue("welcome"))
+    	if err != nil {
+    		return clientlifecycle.Outcome[none]{}, err
+    	}
+    	if _, err := s.Tx.Conn().Exec(ctx, "INSERT INTO tickets (client_id, id, note) VALUES ($1, 1, $2) ON CONFLICT DO NOTHING", cx.Client().String(), sealed); err != nil {
+    		return clientlifecycle.Outcome[none]{}, err
+    	}
+    	return s.Done(1), nil
+    })
+
+    clientlifecycle.OnPurge(r.registry, "tickets", func(ctx context.Context, cx fw.Context, s *clientlifecycle.Step[none]) (clientlifecycle.Outcome[none], error) {
+    	tag, err := s.Tx.Conn().Exec(ctx, "DELETE FROM tickets WHERE client_id = $1", cx.Client().String())
+    	if err != nil {
+    		return clientlifecycle.Outcome[none]{}, err
+    	}
+    	return s.Done(tag.RowsAffected()), nil
+    })
+    ```
+
+    An export hook writes its files with `s.Write(ctx, name, contentType, reader)`:
+
+    ```go
+    if err := s.Write(ctx, "tickets.csv", "text/csv", strings.NewReader(fmt.Sprintf("tickets\n%d\n", n))); err != nil {
+    	return clientlifecycle.Outcome[none]{}, err
+    }
+    return s.Done(int64(n)), nil
+    ```
+  </TabItem>
+</LangTabs>
+
+**A hook must be safe to repeat.** A step can run twice (a delivery repeated after a commit), and a
+failed transition is started again from its first hook. The insert above uses `ON CONFLICT DO
+NOTHING` for that reason. A hook reads and deletes by the `Context`'s client and never by a client
+taken from its checkpoint; anything outside the transaction (an HTTP call, an object write) is
+keyed on `s.Run` and `s.Number`.
+
+**When a hook fails**, the client stays in the state it was in. The reconcile records the failure
+code on the row and starts the transition again, up to `client-lifecycle.transition-attempts`
+times (5); after that an operator starts it again from the admin operations
+(`POST /api/admin/clients/{client}/retry`).
+
+**Rows the law says to keep.** A purge hook that must keep rows (an invoice) says so with
+`s.Done(n).Kept(count, basis, until)`, and may report what is left with `Remaining(count)`. Both are
+recorded in the proof; a remainder above what was kept fails the run.
+
+## The offboarding
+
+An operator offboards a client on the platform with a date: the instant by which the application
+must have destroyed the client's data and its key. From that moment the client's ordinary requests
+are refused; what stays open is its export. The diagram shows the order.
+
+```mermaid
+sequenceDiagram
+  participant P as Platform
+  participant M as Module
+  P->>M: announcement (client changed)
+  M->>P: read the client's state
+  M->>M: OFFBOARDING, start the export, set the timer
+  Note over M: the wait (until purge_at)
+  M->>P: claim the offboarding
+  P-->>M: accepted (no cancel after this)
+  M->>M: PURGING: BeforeErase, destroy the key, OnPurge, framework rows, objects
+  M->>M: PURGED, the proof
+  M->>P: report
+```
+
+1. **The export.** A long run of the kind `client-export` calls the export hooks, which write under
+   `clients/{client}/exports/{run}/{hook}/`, then writes `manifest.json` with each file's size and
+   SHA-256. The client's user fetches it through `GET {base}/client-export` and
+   `GET {base}/client-export/files/{hook}/{name}`, which redirects to a signed URL valid for
+   `client-lifecycle.export-link-expiry` (5 minutes); `POST {base}/client-export` starts a new
+   one. The caller needs the export permission for its own client. An application with no export
+   hook has nothing to hand over, and the export counts as done at once.
+2. **The wait.** The purge starts at `purge_at`: the platform's date minus
+   `client-lifecycle.purge-lead` (72 hours), so that a purge of many rows is complete by the date.
+   It is a [durable timer](/framework/core/write-path/), not an in-process one.
+3. **The application's own floor.** `purge_at` is never earlier than the announcement plus
+   `client-lifecycle.min-wait` (30 days). A date that would need an earlier purge records
+   `DATE_TOO_NEAR`, and the purge waits for an operator to confirm it
+   (`POST /api/admin/clients/{client}/confirm-date`): one mistaken account on the platform must not
+   erase a client within the hour.
+4. **The export must be there.** If the export has not succeeded at `purge_at`, the purge does not
+   start: the row gets `EXPORT_NOT_DONE` and counts as overdue. An operator gets the export through
+   or purges without it (`POST /api/admin/clients/{client}/purge-without-export`, with the client's
+   code typed in the body), which is recorded in the proof.
+5. **The claim.** The module tells the platform it is about to purge. The platform accepts, and
+   from then on refuses to cancel; or it answers that the offboarding was cancelled, and nothing is
+   deleted.
+6. **The purge**, one bounded step at a time: the `BeforeErase` hooks; the client's **key is
+   destroyed** through the data protection module, which makes every protected value of the client
+   unreadable in every replica and every backup at once; the `OnPurge` hooks in reverse; the
+   framework's own rows for the client (in `fw_long_runs`, `fw_client_settings`,
+   `fw_feature_flag_overrides` and `fw_idempotency_keys`); the objects under each purge prefix.
+7. **The proof.** A row in `fw_client_purges`, kept for ever, with the instants, the counts per hook
+   and `no_copy_after`: the later of the key's destruction plus 30 days and the purge plus
+   `client-lifecycle.backup-retention` (at most 30 days), the date after which no backup can hold
+   the rows or the key. The module reports it to the platform, which then removes the entitlement.
+
+**A cancelled offboarding** before the claim returns the client to what the platform now says,
+deletes the export's files, and leaves the timer to find nothing to do. Nothing was deleted, so
+nothing is lost.
+
+**Not purged, by design:** framework tables that empty themselves or age out (the outbox, the
+dispatch records, the push log), copies sent elsewhere (mail already sent), long-run result objects
+(their keys carry no client segment), and what the platform holds about the client.
+
+## Settings
+
+| Key | Default | Meaning |
+|---|---|---|
+| `client-lifecycle.reconcile-interval` | `1h` | how often the reconcile runs (1 minute to 24 hours) |
+| `client-lifecycle.cache-ttl` | `15s` | how long a replica uses a client's state without reading the table |
+| `client-lifecycle.unknown-recheck` | `1m` | the shortest time between two questions about one unknown client |
+| `client-lifecycle.suspended-defer` | `15m` | the delay answered to a delivery for a held client |
+| `client-lifecycle.transition-attempts` | `5` | how often a failed transition is started again before an operator must |
+| `client-lifecycle.purge-lead` | `72h` | how long before the platform's date the purge starts |
+| `client-lifecycle.min-wait` | `720h` | the shortest time from announcement to purge without an operator; `0` only when `APP_ENV` is `local` or `test` |
+| `client-lifecycle.backup-retention` | `720h` | your database backups' retention, used for the proof's date; at most 30 days |
+| `client-lifecycle.export-link-expiry` | `5m` | how long a signed URL of an export file is valid |
+
+## Common mistakes
+
+- **Keeping your own list of clients.** A table of tenants or a setting with client codes drifts
+  from the platform, and a suspended client stays in it. Use `registry.Active` or
+  `clientlifecycle.Each`.
+- **Checking the client's state in a handler.** The gate already refused the request or held the
+  delivery; a second check disagrees with the first while the cache is fresh.
+- **Subscribing to the platform's `platform:admin:client:*` events.** They reach every subscriber
+  with names and reasons of clients you do not serve. The module's own announcement is scoped to
+  your application.
+- **Deleting by a client from the checkpoint, or by a prefix without the trailing `/`.**
+  `clients/c1` is also a prefix of `clients/c10/`; start-up refuses a purge prefix without the
+  client segment, and the purge deletes only under `{prefix}` for the client being purged.
+- **A hook that is not safe to repeat.** An insert without a conflict clause fails the second time,
+  and the transition is stuck until an operator looks.
+- **Customer data in a failure code or message.** The code is stored on the row and in the proof,
+  the message is logged.
+- **Purging by hand.** Never delete a client's rows, destroy its key or call the claim yourself: the
+  proof would not record it, and a cancel could arrive after the data is gone.
+
+## Logs, metrics and health
+
+One `INFO` line per transition; `WARN` for a refused answer and a failed transition; `ERROR` for
+`IDENTIFIER_REUSED` (a known code with another platform id), `GONE_WITHOUT_OFFBOARDING` and an
+overdue purge. No line carries a client's name, a count of its rows or a signed URL. The metrics
+have no client label: `fw_client_lifecycle_clients{state}`,
+`fw_client_lifecycle_transitions_total{to,outcome}`, `fw_client_lifecycle_refused_total{edge,code}`,
+`fw_client_lifecycle_reconcile_total{outcome}`, `fw_client_lifecycle_reconcile_differences_total`,
+`fw_client_lifecycle_stuck{state}`, `fw_client_lifecycle_purge_overdue` and
+`fw_client_lifecycle_platform_age` (seconds since the last listing). Alert on
+`fw_client_lifecycle_purge_overdue` and `fw_client_lifecycle_stuck`. The health check
+`client-lifecycle` is critical only until the registry has been filled once;
+`client-lifecycle-freshness` is informational and degrades when the listing is old or a purge is
+overdue.
+
+## Testing
+
+`clientlifecycletest.New(registry, runs, db, clock, application)` stands in for the platform in
+your tests. You set a client's state with `Serve`, `Suspend`, `Deactivate`, `Disable`, `Delete`,
+`Offboard(client, date)` and `CancelOffboarding`, deliver the announcements with `Announce(ctx)`
+and the module's and the long runs' jobs with `Run(ctx)`. Move your test's clock and call `Run`
+again to deliver the timers that came due. `DropAnnouncements()` loses the announcements, to prove
+the reconcile; `Unreachable(true)` makes every call to the platform fail.
+
+<LangTabs>
+  <TabItem label="Go">
+    ```go
+    r.platform.Serve(acme)
+    r.run()
+    date := t0.Add(60 * day)
+    id := r.platform.Offboard(acme, date)
+    r.run()
+    row := r.wantState(acme, clientlifecycle.Offboarding)
+    // ...
+    r.at(row.PurgeAt)
+    r.run()
+    row = r.wantState(acme, clientlifecycle.Purged)
+    if !slices.Equal(r.platform.Claims(), []string{id}) {
+    	t.Fatalf("claims: %v", r.platform.Claims())
+    }
+    proofs, err := r.registry.Proofs(ctx, acme)
+    ```
+
+    Over the platform's real wire, `fakeplatform.Platform.ClientLifecycle` serves the client-state,
+    claim and report calls, and `fakeplatform.AnnouncementJob` builds the announcement to deliver
+    with `fakeplatform.DeliverTo` to the endpoint `client-lifecycle`.
+  </TabItem>
+</LangTabs>
+
+A good test serves a client and asserts the onboarding hook's rows; suspends it and asserts
+`CLIENT_SUSPENDED`; offboards it, moves the clock past the purge, and asserts that its rows and
+objects are gone, another client's are not, the proof exists and the platform has the report.
+
+## Not built
+
+- Java.
+- An admin page: the operators' operations exist under `/api/admin/clients`, with no screen.
+- Deleting a purged client's long-run result objects.
+- Running against a real platform has not been verified; the tests run against the framework's fake
+  of the platform's calls. A local service without the platform uses `clientlifecycle.Static`.
+
+The specification is `docs/contracts/tenant-lifecycle.md` in the framework repository.

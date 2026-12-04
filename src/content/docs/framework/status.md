@@ -97,7 +97,8 @@ both; the shared Nuxt UI package is the second option. Either is a module an app
   durable timers, tracing and logging, the object-store additions and data protection are built in Go
   and Java; MCP tools for agents and long-running operations are built in Go and Java; the
   framework's halves of metering and outbound mail are built in Go and wait for the platform's halves,
-  which have started, as has the client lifecycle's; the application template is not started. The Go
+  which have started; the client lifecycle is built in Go against the platform's half; the
+  application template is not started. The Go
   core module is released as `go/v0.5.0`.
 - **Cache** is not started.
 

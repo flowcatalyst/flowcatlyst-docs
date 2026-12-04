@@ -231,7 +231,7 @@ export const sections = [
 			p('framework/getting-started', 'Getting started with the framework', 'Install (BOM or Go modules) and a first app.', ['fw:framework-bom', 'fw:go/go.mod'], 'mdx'),
 			p('framework/status', 'Framework status', 'Milestones and known gaps.', ['fw:docs/STATUS.md']),
 			p('framework/coding-agents', 'Skills for coding agents', 'The skills an application copies into its repository so that a coding agent knows how to do each task.', ['fw:skills/README.md']),
-			{ label: 'Core', items: q('framework/core', ['modules-and-lifecycle', 'config', 'context', 'database-and-redis', 'locks', 'object-stores', 'partitions', 'write-path', 'events-and-outbox', 'long-running-operations', 'checked-sql', 'background-and-metrics', 'tracing-and-logging', 'secrets', 'data-protection', 'client-settings', 'feature-flags', 'money-and-units'], 'Framework capability page (Java, Go, Rust tabs).', ['fw:docs/contracts/*.md'], 'mdx') },
+			{ label: 'Core', items: q('framework/core', ['modules-and-lifecycle', 'config', 'context', 'database-and-redis', 'locks', 'object-stores', 'partitions', 'write-path', 'events-and-outbox', 'long-running-operations', 'checked-sql', 'background-and-metrics', 'tracing-and-logging', 'secrets', 'data-protection', 'client-lifecycle', 'client-settings', 'feature-flags', 'money-and-units'], 'Framework capability page (Java, Go, Rust tabs).', ['fw:docs/contracts/*.md'], 'mdx') },
 			{
 				label: 'Web',
 				items: [
