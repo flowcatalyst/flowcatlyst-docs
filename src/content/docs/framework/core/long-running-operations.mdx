@@ -1,6 +1,6 @@
 ---
 title: "Long-running operations"
-description: "Run work that takes minutes (an export, an import, a bulk change) outside the request that asked for it: a record with state, progress and a result, started inside a use case, run in bounded steps on a dispatch endpoint of its own, resumable from a checkpoint, with a 202 answer, a read route, cancel, a time limit, a repair loop for lost jobs, progress pushes, an event when a run ends, a local driver for development without the platform, limits, common mistakes and testing. Go only so far."
+description: "Run work that takes minutes (an export, an import, a bulk change) outside the request that asked for it: a record with state, progress and a result, started inside a use case, run in bounded steps on a dispatch endpoint of its own, resumable from a checkpoint, with a 202 answer, a read route, cancel, a time limit, a repair loop for lost jobs, progress pushes, an event when a run ends, a local driver for development without the platform, limits, common mistakes and testing. In Go and Java."
 sources:
   - "fw:docs/contracts/long-running-operations.md"
   - "fw:go/longrun"
@@ -13,6 +13,10 @@ sources:
   - "fw:go/longrun/longruntest/longruntest.go"
   - "fw:go/flowcatalyst/longruns.go"
   - "fw:go/flowcatalyst/longruns_test.go"
+  - "fw:framework-longrun"
+  - "fw:framework-longrun/src/test/java/io/flowcatalyst/framework/longrun/Rig.java"
+  - "fw:framework-flowcatalyst/src/main/java/io/flowcatalyst/framework/flowcatalyst/LongRunReceiverModule.java"
+  - "fw:framework-flowcatalyst/src/test/java/io/flowcatalyst/framework/flowcatalyst/LongRunReceiverTest.java"
 ---
 
 import { TabItem } from '@astrojs/starlight/components';
@@ -36,12 +40,14 @@ This page explains when to use a run, how one executes, how to write and start o
 cancel it, how other code reacts when it ends, how to run one on your own machine without the
 platform, and what goes wrong.
 
-:::note[Go only]
+:::note[Not yet released]
 The module is built in Go (`go/longrun`, with `flowcatalyst.ServeLongRuns` in the FlowCatalyst
-module) and is not yet in a release. **Java does not have it yet.**
+module) and in Java (`framework-longrun`, with `LongRunReceiverModule` in `framework-flowcatalyst`),
+and is not yet in a release. The two languages use the same table, and write the same JSON in the
+jobs, the pushes and the event.
 :::
 
-The capability is called long-running operations, but in code the thing is a **run** (`longrun.Run`),
+The capability is called long-running operations, but in code the thing is a **run** (`longrun.Run`, Java `Run`),
 because "operation" already means a [typed HTTP operation](/framework/web/typed-operations-and-openapi/)
 and "job" already means a dispatch job or a scheduled job.
 
@@ -164,7 +170,23 @@ small value a finished run returns). All three are stored as JSON. The options a
     ```
   </TabItem>
   <TabItem label="Java">
-    Not built yet.
+    ```java
+    record ExportParams(int pages) {}
+
+    record ExportCheckpoint(int page, int rows) {}
+
+    record ExportResult(int rows) {}
+
+    /** At most two exports per client at once, half an hour each, three attempts a step. */
+    static final Kind<ExportParams, ExportCheckpoint, ExportResult> ORDERS_EXPORT =
+        Kind.of("orders-export", ExportParams.class, ExportCheckpoint.class, ExportResult.class)
+            .maxActive(2)
+            .timeLimit(Duration.ofMinutes(30))
+            .stepAttempts(3);
+    ```
+
+    A kind is a record: the three classes are the types Jackson reads the stored JSON into, and the
+    limits are withers. A record is the natural shape for all three types.
   </TabItem>
 </LangTabs>
 
@@ -176,7 +198,7 @@ the step's open transaction, and it returns one of four outcomes:
 | `s.Continue(next, progress)` | commits, with `next` as the checkpoint | stays `RUNNING`; another step follows |
 | `s.Done(result)` or `s.DoneWithObject(result, object)` | commits | `SUCCEEDED` |
 | `s.Fail(code, message)` | commits | `FAILED` for good, with your code and a message written for the reader |
-| an error (or a panic) | rolls back | the step is tried again after a wait |
+| an error (or a panic; in Java an exception) | rolls back | the step is tried again after a wait |
 
 <LangTabs>
   <TabItem label="Go">
@@ -198,7 +220,32 @@ the step's open transaction, and it returns one of four outcomes:
     ```
   </TabItem>
   <TabItem label="Java">
-    Not built yet.
+    ```java
+    /**
+     * One step of the export: it writes one page in the step's transaction, so the page and the
+     * checkpoint that says it is done commit together, and says whether there is more.
+     */
+    static StepOutcome<ExportCheckpoint, ExportResult> exportPage(
+        Context cx, Step<ExportParams, ExportCheckpoint, ExportResult> s) throws SQLException {
+      ExportCheckpoint at = s.checkpointOr(new ExportCheckpoint(0, 0));
+      try (PreparedStatement ps =
+          s.tx().connection().prepareStatement("INSERT INTO exported_pages (run, client_id, page) VALUES (?, ?, ?)")) {
+        ps.setString(1, s.run());
+        ps.setString(2, cx.client().value());
+        ps.setInt(3, at.page());
+        ps.executeUpdate();
+      }
+      ExportCheckpoint next = new ExportCheckpoint(at.page() + 1, at.rows() + ROWS_PER_PAGE);
+      if (next.page() >= s.params().pages()) {
+        return s.done(new ExportResult(next.rows()));
+      }
+      return s.continueWith(next, Progress.of(next.page(), s.params().pages()));
+    }
+    ```
+
+    The outcomes are `s.continueWith`, `s.done`, `s.doneWithObject` and `s.fail` (a sealed
+    `StepOutcome`); a thrown exception is the failure that may pass. Before the first step there is no
+    checkpoint, so `s.checkpointOr(first)` says where the work starts.
   </TabItem>
 </LangTabs>
 
@@ -236,8 +283,8 @@ cannot record, such as the database being down.
 
 Declare the module with the others, register its table with the
 [partition manager](/framework/core/partitions/), build it, give each kind its step function, and
-call `flowcatalyst.ServeLongRuns`, which registers the dispatch endpoint and tells the module where
-its jobs are delivered. The table of runs grows without bound, so the module **refuses to start**
+call `flowcatalyst.ServeLongRuns` (in Java, add `LongRunReceiverModule`), which registers the
+dispatch endpoint and tells the module where its jobs are delivered. The table of runs grows without bound, so the module **refuses to start**
 unless the partition manager has it; you choose how long a finished run stays readable.
 
 <LangTabs>
@@ -280,17 +327,42 @@ unless the partition manager has it; you choose how long a finished run stays re
     cancel operations on `web`, so they are in your OpenAPI document and your generated client.
   </TabItem>
   <TabItem label="Java">
-    Not built yet.
+    The modules, in the application's builder. `LongRunReceiverModule` comes after `LongRunModule` and
+    is the receiving half; the partition manager is given the table:
+
+    ```java
+    .module(new DatabaseModule())
+    .module(new OutboxModule())
+    .module(new UseCaseModule())
+    .module(LocksModule.builder().store("main", LockStores.memory()).build())
+    .module(PartitionsModule.builder().table(LongRunModule.table(Retention.dropAfter(Duration.ofDays(90)))).build())
+    .module(runs.build())
+    .module(new LongRunReceiverModule())
+    .module(application(clock, extra))
+    .module(new FlowCatalystModule());
+    ```
+
+    `application(...)` is the test's own module, which registers the kinds' step functions. `runs` is
+    `LongRunModule.builder()`, with the options this page names (`readAll`, `cancelAll`,
+    `pushes()`, `objectStores()`, `signedResults()`, `locks()`, `localDelivery()`). The work of each
+    kind is registered in your own module's `boot`, from `app.get(LongRuns.class)`:
+
+    ```java
+    runs.handle(ORDERS_REPORT, reportStep(stores));
+    ```
+
+    The module binds the read, list and cancel routes itself and declares their operations, so they
+    are in your OpenAPI document.
   </TabItem>
 </LangTabs>
 
-`ServeLongRuns` needs `flowcatalyst.subscription-target-base-url` (the public address the platform
+`ServeLongRuns` (and `LongRunReceiverModule`) needs `flowcatalyst.subscription-target-base-url` (the public address the platform
 reaches this service at) and the receivers enabled; either missing is a start-up problem that names
 the setting. Call it before `Platform.Routes()`. It also adds the event type of a run that ended to
 the definitions your `sync` sends ([reacting when a run ends](#reacting-when-a-run-ends)).
 
 If the service runs as more than one replica and has the [locks](/framework/core/locks/) module, give
-it to the build with `longrun.WithLocks`, so that one replica at a time runs the repair loop
+it to the build with `longrun.WithLocks` (Java `locks()`), so that one replica at a time runs the repair loop
 described under [the time limit](#when-the-platform-loses-a-runs-jobs):
 
 <LangTabs>
@@ -306,13 +378,20 @@ described under [the time limit](#when-the-platform-loses-a-runs-jobs):
     `all` is the `*locks.Locks` that `locks.Build` returned.
   </TabItem>
   <TabItem label="Java">
-    Not built yet.
+    ```java
+    if (o.locks()) {
+      module.locks();
+    }
+    ```
+
+    `module` is the `LongRunModule.Builder`. The loop then runs behind the default lock instance of the
+    locks module.
   </TabItem>
 </LangTabs>
 
 ## Starting a run
 
-Start a run inside a use case. `longrun.Start` checks the parameters, makes the run's id and returns
+Start a run inside a use case. `longrun.Start` (Java `runs.start`) checks the parameters, makes the run's id and returns
 a value with **one plan step**; it writes nothing itself. Put the step in the plan, and put the id in
 the use case's event so that the caller can say where the run is.
 
@@ -333,7 +412,26 @@ the use case's event so that the caller can say where the run is.
     ```
   </TabItem>
   <TabItem label="Java">
-    Not built yet.
+    ```java
+    UseCase.named("request-orders-export", RequestExport.class, ExportRequested.class)
+        .validate(
+            (c, cmd) ->
+                cmd.pages() < 1
+                    ? Optional.of(UseCaseError.validation("PAGES_INVALID", "An export has at least one page."))
+                    : Optional.empty())
+        .authorize(Authorize.PUBLIC)
+        .execute(
+            (c, cmd) ->
+                switch (runs.start(c, ORDERS_EXPORT, new ExportParams(cmd.pages()))) {
+                  case Starting.Started s -> s.plan(new ExportRequested(events.metadata(c, EXPORT_REQUESTED, s.runId()), s.id()));
+                  case Starting.Refused r -> Decision.reject(r.error());
+                });
+    ```
+
+    `runs.start` answers the sealed `Starting`: `Started`, whose `plan(event)` is the plan with the
+    start step in it (`addTo(plan, event)` adds it to a plan of your own), or `Refused` when the
+    parameters are larger than `longrun.max-checkpoint-bytes`. (`Authorize.PUBLIC` is the test's; your
+    use case names its permission.)
   </TabItem>
 </LangTabs>
 
@@ -342,7 +440,7 @@ use case fails with `BUSINESS_RULE` / `LONG_RUN_LIMIT` (HTTP 409). The limit is 
 kind, whoever starts the run.
 
 The HTTP answer is your own route: a typed operation with the success status `202` whose handler runs
-the use case and then calls `runs.Accepted`, which sets the `Location` header to the run's read route
+the use case and then calls `runs.Accepted` (Java `runs.accepted`), which sets the `Location` header to the run's read route
 and returns the run's view.
 
 <LangTabs>
@@ -366,7 +464,32 @@ and returns the run's view.
     ```
   </TabItem>
   <TabItem label="Java">
-    Not built yet.
+    ```java
+    /** The application's own route: it answers 202 and where the run is. */
+    static final Operation<io.flowcatalyst.framework.http.NoBody, RunView> START_EXPORT =
+        Operation.post("/api/orders/exports", RunView.class)
+            .id("startOrdersExport")
+            .summary("Export the client's orders")
+            .tag("orders")
+            .query(PAGES)
+            .status(202)
+            .requiresContext()
+            .error(409, "LONG_RUN_LIMIT", "too many exports are already in progress")
+            .build();
+    ```
+
+    ```java
+    OperationHandler<io.flowcatalyst.framework.http.NoBody, RunView> start =
+        request -> {
+          UseCaseResult<ExportRequested> result =
+              self[0].useCases().run(self[0].export(), request.context(), new RequestExport(request.query(PAGES)));
+          return switch (result) {
+            case UseCaseResult.Committed<ExportRequested> c -> runs.accepted(request.context(), c.event().run());
+            case UseCaseResult.Failed<ExportRequested> f -> Outcome.failed(f.error());
+            case UseCaseResult.Unchanged<ExportRequested> u -> Outcome.failed(500, "INTERNAL", "unchanged");
+          };
+        };
+    ```
   </TabItem>
 </LangTabs>
 
@@ -483,7 +606,16 @@ patterns the module gives you:
     ```
   </TabItem>
   <TabItem label="Java">
-    Not built yet.
+    ```java
+    PushModule.builder()
+        .application(new ApplicationCode("orders"))
+        .topic(LongRuns.ownTopicPattern("orders"))
+        .topic(LongRuns.anyTopicPattern("orders"), READ_ALL)
+        .build()
+    ```
+
+    and `pushes()` on the `LongRunModule` builder. In Java the pushes go through the push module's
+    outbox or log, as every push of a Java service does.
   </TabItem>
 </LangTabs>
 
@@ -513,7 +645,24 @@ in the last step and end the run with a reference to it:
     ```
   </TabItem>
   <TabItem label="Java">
-    Not built yet.
+    ```java
+    String key = ResultObject.key(s.run(), "orders.csv");
+    stores.get("reports").put(key, REPORT, "text/csv");
+    return s.doneWithObject(new ReportResult(2), new ResultObject("reports", key, "text/csv", "orders.csv", REPORT.length));
+    ```
+
+    `ResultObject.key` is `longrun.ObjectKey`. The module needs `objectStores()` for the result route,
+    and `signedResults()` beside it for the redirect:
+
+    ```java
+    b -> b.readAll(READ_ALL).cancelAll(CANCEL_ALL).signedResults()
+    ```
+
+    `b` is the `LongRunModule.Builder`; the framework's tests build the module with `objectStores()`
+    as well.
+
+    The expiry is `LongRuns.RESULT_LINK_EXPIRY`; a large result is written with
+    `ObjectStoreCapabilities.write`. Start-up refuses `signedResults()` without `objectStores()`.
   </TabItem>
 </LangTabs>
 
@@ -549,8 +698,8 @@ run ended, and exactly once: a run has one ending, and a job that arrives late f
 and writes nothing. No event is written when a run starts, takes a step, waits for a retry or is
 asked to cancel.
 
-The event's type is `{application}:long-run:run:ended`, which `longrun.EndedType` returns for your
-application's code. Its data is small on purpose:
+The event's type is `{application}:long-run:run:ended`, which `longrun.EndedType` (Java
+`Ended.type`) returns for your application's code. Its data is small on purpose:
 
 <LangTabs>
   <TabItem label="Go">
@@ -578,7 +727,22 @@ application's code. Its data is small on purpose:
     ```
   </TabItem>
   <TabItem label="Java">
-    Not built yet.
+    ```java
+    public record Ended(
+        EventMetadata metadata,
+        String id,
+        String kind,
+        State state,
+        @Nullable String errorCode,
+        @Nullable String startedBy,
+        Instant createdAt,
+        @Nullable Instant startedAt,
+        Instant finishedAt)
+        implements DomainEvent {
+    ```
+
+    `Ended.type(application)` is the type. The JSON is the same as Go's, so a subscriber in either
+    language reads the event of a service in the other.
   </TabItem>
 </LangTabs>
 
@@ -590,8 +754,8 @@ and an event is copied to every subscriber. A handler that needs more reads the 
 
 You subscribe to it like any event type of your own: declare a subscription that names the type,
 and handle it on a [named dispatch endpoint](/framework/flowcatalyst/receivers/) of its own. You do
-not declare the event type: `flowcatalyst.ServeLongRuns` adds it to the definitions that `sync`
-sends.
+not declare the event type: `flowcatalyst.ServeLongRuns` (Java `LongRunReceiverModule`) adds it to
+the definitions that `sync` sends.
 
 <LangTabs>
   <TabItem label="Go">
@@ -620,7 +784,31 @@ sends.
     ```
   </TabItem>
   <TabItem label="Java">
-    Not built yet.
+    The subscription, among your definitions:
+
+    ```java
+    d.subscription(
+        Definition.Subscription.of(
+            "export-ended",
+            "An export ended",
+            "https://orders.example.com/fc/dispatch/" + ENDED_ENDPOINT,
+            "orders:long-run:run:ended"))
+    ```
+
+    The handler, on the named endpoint. This one, from the framework's tests, records what it was
+    given; yours sends the mail or reads the run:
+
+    ```java
+    receivers.onDispatch(
+        ENDED_ENDPOINT,
+        "orders:long-run:run:ended",
+        (cx, d) -> {
+          seen.add(new Handled(cx, d.data().orElseThrow()));
+          return DispatchResult.ack();
+        })
+    ```
+
+    `LongRunReceiverModule` adds the event type to the definitions, so you do not declare it.
   </TabItem>
 </LangTabs>
 
@@ -634,7 +822,7 @@ start and the end of a run can be found together in the logs.
 In production the platform delivers a run's dispatch jobs. A developer who starts the service alone,
 with `flowcatalyst.enabled` false, has nothing that delivers them, so `longrun.Start` fails. For that
 case, and for tests that want a run to complete by itself, the module has a **local driver**: built
-with `longrun.WithLocalDelivery()`, it delivers the runs' jobs itself, inside the same process.
+with `longrun.WithLocalDelivery()` (Java `localDelivery()`), it delivers the runs' jobs itself, inside the same process.
 
 <LangTabs>
   <TabItem label="Go">
@@ -652,7 +840,15 @@ with `longrun.WithLocalDelivery()`, it delivers the runs' jobs itself, inside th
     `test` and the FlowCatalyst module is disabled.
   </TabItem>
   <TabItem label="Java">
-    Not built yet.
+    ```java
+    if (o.local()) {
+      module.localDelivery();
+    }
+    ```
+
+    `module` is the `LongRunModule.Builder`. Decide `o.local()` from your own start-up: for example
+    when `APP_ENV` is `local` or `test` and the FlowCatalyst module is disabled. The application's code
+    in the jobs is the application's name (`App.builder().name(...)`).
   </TabItem>
 </LangTabs>
 
@@ -790,7 +986,7 @@ loop also has the health check `background:long-runs-repair`, and the local driv
 
 ## Testing
 
-`longrun/longruntest` stands in for the platform in a test: it reads the runs' dispatch jobs from
+`longrun/longruntest` (Java `LongRunTestPlatform`, in `framework-longrun`) stands in for the platform in a test: it reads the runs' dispatch jobs from
 the outbox and delivers them to the module in process. A job that is scheduled for later (a retry
 after its backoff, the deadline timer) is delivered once the application's clock has reached its
 time, so a test moves the clock instead of waiting.
@@ -825,7 +1021,30 @@ time, so a test moves the clock instead of waiting.
     ```
   </TabItem>
   <TabItem label="Java">
-    Not built yet.
+    ```java
+    this.platform = LongRunTestPlatform.of(runs, clock);
+    ```
+
+    ```java
+    /** Delivers every due job until none is left; how many deliveries it took. */
+    int deliverAll() throws SQLException {
+      return platform().run();
+    }
+    ```
+
+    A test of a step that fails and is tried again then reads like the behaviour:
+
+    ```java
+    r.clock.advance(Duration.ofSeconds(5));
+    r.deliverAll(); // the second attempt throws: twice the wait
+    run = r.read(ACME_ANN, id);
+    assertThat(run.stepFailures()).isEqualTo(2);
+    assertThat(run.nextAttemptAt()).isEqualTo(T0.plusSeconds(15));
+    assertThat(run.steps()).isEqualTo(1);
+    ```
+
+    `LongRunTestPlatform` reads the module's own database and runs its deliveries as the service
+    principal `svc_longruntest`; `jobs()` and `deliver(job)` give a test the order.
   </TabItem>
 </LangTabs>
 
@@ -833,10 +1052,12 @@ time, so a test moves the clock instead of waiting.
 that needs to control the order: deliver a job twice to see that a duplicate does nothing, or cancel
 between two deliveries. The module's own tests (`go/longrun/longrun_test.go`) cover a delivery that
 dies in the middle of a step, and `go/flowcatalyst/longruns_test.go` delivers signed jobs to the real
-endpoint across a restart of the application.
+endpoint across a restart of the application. In Java the same tests are in `framework-longrun`
+(`LongRunTest`, `EndEventTest`, `RepairTest`, `LocalDriverTest`) and `LongRunReceiverTest` in
+`framework-flowcatalyst`.
 
 To test what happens to a run that nothing delivers, move the clock past its deadline and the grace
-and call `runs.Repair`, which runs one pass of the repair loop now and returns how many runs it
+and call `runs.Repair` (Java `runs.repair()`), which runs one pass of the repair loop now and returns how many runs it
 ended:
 
 <LangTabs>
@@ -860,7 +1081,10 @@ ended:
     ```
   </TabItem>
   <TabItem label="Java">
-    Not built yet.
+    ```java
+    r.clock.advance(Duration.ofMinutes(35));
+    assertThat(r.runs.repair()).as("a pass inside the grace").isZero();
+    ```
   </TabItem>
 </LangTabs>
 
@@ -877,7 +1101,10 @@ as in an end-to-end test of a page; the test then waits for the state it expects
     ```
   </TabItem>
   <TabItem label="Java">
-    Not built yet.
+    ```java
+    String id = r.startExport(ACME_ANN, 3);
+    Rig.eventually("the run to succeed", () -> stateOf(r, id) == State.SUCCEEDED);
+    ```
   </TabItem>
 </LangTabs>
 
@@ -891,8 +1118,7 @@ development binary beside the service.
 
 ## Not built
 
-- **Java.** The module exists in Go only.
-- **A progress component in the UI kit.** Render the view yourself and subscribe to the topic it
+- **A progress component in the UI kits.** Render the view yourself and subscribe to the topic it
   names.
 - **Clean-up of result objects.** When the partition manager drops old runs, their objects stay in
   the store. Use a lifecycle rule of your store on the `long-runs/` prefix.
