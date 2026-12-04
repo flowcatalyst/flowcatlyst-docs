@@ -1,6 +1,6 @@
 ---
 title: "MCP tools for agents"
-description: "Serve some of an application's typed operations to an AI agent as Model Context Protocol tools: when to do it, how a tool call runs the operation's own route, naming and marking tools, signing an agent in through the platform, permissions as scopes, the required rate limit, settings, the committed tool list, common mistakes and testing. Go only so far."
+description: "Serve some of an application's typed operations to an AI agent as Model Context Protocol tools: when to do it, how a tool call runs the operation's own route, naming and marking tools, signing an agent in through the platform, permissions as scopes, the required rate limit, settings, the committed tool list, common mistakes and testing, in Go and Java."
 sources:
   - "fw:docs/contracts/mcp.md"
   - "fw:go/mcp"
@@ -11,6 +11,13 @@ sources:
   - "fw:go/examples/orders-demo/ordersweb/app.go"
   - "fw:go/examples/orders-demo/ordersweb/web_test.go"
   - "fw:go/examples/orders-demo/web/mcp-tools.json"
+  - "fw:framework-mcp"
+  - "fw:framework-mcp/src/test/java/io/flowcatalyst/framework/mcp/McpEndpointTest.java"
+  - "fw:framework-mcp-interop/src/test/java/io/flowcatalyst/framework/mcp/interop/OfficialClientTest.java"
+  - "fw:framework-http/src/main/java/io/flowcatalyst/framework/http/OperationCalls.java"
+  - "fw:examples/orders-demo/src/main/java/io/flowcatalyst/framework/examples/ordersdemo/OrdersWeb.java"
+  - "fw:examples/orders-demo/src/test/java/io/flowcatalyst/framework/examples/ordersdemo/OrdersMcpTest.java"
+  - "fw:examples/orders-demo/web/mcp-tools.json"
 ---
 
 import { TabItem } from '@astrojs/starlight/components';
@@ -31,8 +38,8 @@ its permission check, its validation, its use case and its audit record.
 This page explains when to offer tools, how a call runs, how to name and mark a tool, how an agent
 signs in, and what goes wrong.
 
-:::note[Go only]
-The MCP module is built in Go (`go/mcp`) and is not yet in a release. **Java does not have it yet.**
+:::note[Not yet released]
+The MCP module is built in Go (`go/mcp`) and Java (`framework-mcp`) and is not yet in a release.
 :::
 
 ## When to offer tools, and when not to
@@ -161,7 +168,53 @@ operations, so that the tool list can be printed without configuration or a data
     the server reports (default `0`).
   </TabItem>
   <TabItem label="Java">
-    Not built yet.
+    `McpModule` is a module of its own (add the `framework-mcp` dependency). Its builder takes the
+    application's code, which names the endpoint's permission, and the tools; registering it adds the
+    `mcp.*` settings and the `mcp-tools` command. The schemas come from the operations the other modules
+    declared with `OpenApi.declare`.
+
+    Each tool is `McpTool.of(operation, name, description)`. The example's orders tools, from
+    `OrdersWeb`:
+
+    ```java
+    static McpModule agents() {
+      return McpModule.builder(APPLICATION)
+          .instructions(
+              "orders-demo holds a client's orders. An order has a customer, lines and a status, OPEN or CANCELLED; "
+                  + "only an open order can change. Amounts are in cents.")
+          .tools(
+              McpTool.of(
+                  OrdersApi.LIST,
+                  "list_orders",
+                  "List the client's orders as summaries, in the order they were placed, optionally only those with one status. "
+                      + "When the answer has a nextCursor, pass it as after to read the next page."),
+              McpTool.of(OrdersApi.GET, "get_order", "Read one order with its lines and its total, by the order's id."),
+              McpTool.of(
+                      OrdersApi.PLACE,
+                      "place_order",
+                      "Place a new, empty order for a customer. Returns the order; add its lines with add_order_line.")
+                  .writes(),
+              McpTool.of(
+                      OrdersApi.ADD_LINE,
+                      "add_order_line",
+                      "Add a line to an open order: a SKU, a quantity and a unit price in cents. Returns the order with its new total.")
+                  .writes(),
+              McpTool.of(
+                      OrdersApi.CANCEL,
+                      "cancel_order",
+                      "Cancel an open order, with a reason. A cancelled order cannot be opened again.")
+                  .destructive())
+          .limit(
+              RateLimit.by(
+                      MemoryRateLimiter.create("mcp", new RateLimitPolicy(120, Duration.ofMinutes(1), 30)),
+                      KeyResolvers.principal())
+                  .build())
+          .build();
+    }
+    ```
+
+    `instructions` is the text an agent is given about the server as a whole. `version` sets the version
+    the server reports (default `0`). The markers are `.writes()`, `.destructive()` and `.idempotent()`.
   </TabItem>
 </LangTabs>
 
@@ -211,7 +264,12 @@ your other route tables.
     enabled, so a bad tool fails start-up in every environment.
   </TabItem>
   <TabItem label="Java">
-    Not built yet.
+    The limit is the builder's `.limit(...)`, a route middleware: in the example above, a memory limiter
+    keyed by principal. For a limiter that needs the application's services, such as the Redis one, pass
+    a provider instead (`.limit(lookup -> ...)`), which is called only when the endpoint is enabled.
+
+    With `mcp.enabled` true, start-up refuses an endpoint without a limit. The tools are checked whether
+    or not the endpoint is enabled, so a bad tool fails start-up in every environment.
   </TabItem>
 </LangTabs>
 
@@ -295,27 +353,51 @@ application and only a role of your application grants it. Do not grant
 
 What an agent can do should change only when someone decided it should. The `mcp-tools` command prints
 every tool with its schemas, as an agent holding every permission would be listed them, with no
-configuration and no database:
+configuration and no database. Commit the file and compare it in a test, as you do the OpenAPI
+document.
 
-```sh
-go run ./examples/orders-demo mcp-tools --out examples/orders-demo/web/mcp-tools.json
-```
+<LangTabs>
+  <TabItem label="Go">
+    ```sh
+    go run ./examples/orders-demo mcp-tools --out examples/orders-demo/web/mcp-tools.json
+    ```
 
-Commit the file and compare it in a test, as you do the OpenAPI document. The example's test:
+    The example's test:
 
-```go
-func TestTheCommittedToolListIsCurrent(t *testing.T) {
-	t.Parallel()
-	var out bytes.Buffer
-	app := NewApp(fw.WithEnvironment(map[string]string{}), fw.WithConfigDir(t.TempDir()), fw.WithOutput(&out, io.Discard))
-	if code := app.Launch(t.Context(), []string{"mcp-tools"}, BuildWeb(Declare(app, nil), Deps{})); code != 0 {
-		t.Fatalf("mcp-tools: exit %d", code)
-	}
-	if !bytes.Equal(out.Bytes(), web.MCPTools()) {
-		t.Fatal("web/mcp-tools.json is stale: run `go run ./examples/orders-demo mcp-tools --out examples/orders-demo/web/mcp-tools.json` from go/")
-	}
-}
-```
+    ```go
+    func TestTheCommittedToolListIsCurrent(t *testing.T) {
+    	t.Parallel()
+    	var out bytes.Buffer
+    	app := NewApp(fw.WithEnvironment(map[string]string{}), fw.WithConfigDir(t.TempDir()), fw.WithOutput(&out, io.Discard))
+    	if code := app.Launch(t.Context(), []string{"mcp-tools"}, BuildWeb(Declare(app, nil), Deps{})); code != 0 {
+    		t.Fatalf("mcp-tools: exit %d", code)
+    	}
+    	if !bytes.Equal(out.Bytes(), web.MCPTools()) {
+    		t.Fatal("web/mcp-tools.json is stale: run `go run ./examples/orders-demo mcp-tools --out examples/orders-demo/web/mcp-tools.json` from go/")
+    	}
+    }
+    ```
+  </TabItem>
+  <TabItem label="Java">
+    ```sh
+    java -jar app.jar mcp-tools --out web/mcp-tools.json
+    ```
+
+    `McpTesting.assertCommitted` lists the tools from the application's builder and compares them with
+    the file; run the test with `-Dmcp.update=true` to rewrite it. The example's test also checks that
+    the Java and Go orders demos commit the same bytes:
+
+    ```java
+    @Test
+    void theCommittedToolListIsCurrent() throws Exception {
+      McpTesting.assertCommitted(OrdersWeb.builder(), TOOLS);
+      // the same bytes as the Go orders demo's: one tool list, whichever framework serves it
+      assertThat(Files.readString(TOOLS, StandardCharsets.UTF_8))
+          .isEqualTo(Files.readString(Path.of("../../go/examples/orders-demo/web/mcp-tools.json"), StandardCharsets.UTF_8));
+    }
+    ```
+  </TabItem>
+</LangTabs>
 
 A pull request that adds a tool, or changes a field an agent sends, then shows up as a change to that
 file.
@@ -325,8 +407,10 @@ file.
 The endpoint speaks MCP's Streamable HTTP transport with JSON answers, and serves four revisions of the
 protocol on the one path: **2026-07-28**, which has no handshake and no sessions, and **2025-11-25**,
 **2025-06-18** and **2025-03-26**, which open with `initialize`. A client does not have to be
-configured for either: the module tells the two apart on each request. It is checked against the
-official MCP Go SDK's client in all four.
+configured for either: the module tells the two apart on each request. The Go module is checked
+against the official MCP Go SDK's client in all four. The Java module is checked against the official
+MCP Java SDK's client in the three revisions that client speaks (2025-11-25, 2025-06-18 and
+2025-03-26); its answers in 2026-07-28 are pinned by its tests to the Go module's.
 
 It serves tools only. Resources, prompts, sampling, elicitation, tasks, subscriptions and server-sent
 streams are not served, and the stdio transport is not offered: the endpoint is a network service for
@@ -363,7 +447,7 @@ Each tool call writes one `INFO` line, `tool call`, with `tool`, `operation`, `s
   request, as it would for any client that retries, and its use case returns no change the second time
   (see [the write path](/framework/core/write-path/)).
 - **Calling an operation from a handler through the same mechanism.** The in-process call
-  (`httpfw.CallOperation`) exists for adapters like this one. A handler that needs another operation's
+  (`httpfw.CallOperation`, Java `OperationCalls.call`) exists for adapters like this one. A handler that needs another operation's
   behaviour calls the use case.
 - **Returning very large lists.** A result over `mcp.max-result-bytes` is refused after the operation
   ran. Give list operations a page size and a filter, and say in the description how to read on.
@@ -378,16 +462,33 @@ Each tool call writes one `INFO` line, `tool call`, with `tool`, `operation`, `s
 Test a tool through the endpoint, with a real token from the framework's test identity provider. The
 example signs an agent in with two permissions, lists the tools and calls one:
 
-```go
-agent := "Bearer " + s.provider.AccessToken(map[string]any{
-	"sub": "prn_agent", "tier": "CLIENT", "clients": []any{"clt_demo:demo"},
-	"scope": "orders:order:read orders-demo:admin:mcp:call",
-})
-rpc := func(body string) answer {
-	return s.call(t, "POST", "/mcp", body, "Authorization", agent, "Content-Type", "application/json")
-}
-list := rpc(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
-```
+<LangTabs>
+  <TabItem label="Go">
+    ```go
+    agent := "Bearer " + s.provider.AccessToken(map[string]any{
+    	"sub": "prn_agent", "tier": "CLIENT", "clients": []any{"clt_demo:demo"},
+    	"scope": "orders:order:read orders-demo:admin:mcp:call",
+    })
+    rpc := func(body string) answer {
+    	return s.call(t, "POST", "/mcp", body, "Authorization", agent, "Content-Type", "application/json")
+    }
+    list := rpc(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+    ```
+  </TabItem>
+  <TabItem label="Java">
+    ```java
+    String agent =
+        "Bearer "
+            + provider.accessToken(
+                Map.of(
+                    "sub", "prn_agent",
+                    "tier", "CLIENT",
+                    "clients", List.of("clt_demo:demo"),
+                    "scope", "orders:order:read orders-demo:admin:mcp:call"));
+    TestResponse list = rpc(client, agent, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}");
+    ```
+  </TabItem>
+</LangTabs>
 
 The operations behind the tools are tested as HTTP operations; a tool needs no second set of tests for
 its behaviour. What is worth testing per application is the reach: which tools a role is listed, and
@@ -395,7 +496,6 @@ that a tool outside the role is refused. See [Testing](/framework/testing/testin
 
 ## Not built
 
-- **Java.** The module exists in Go only.
 - **A token for one application's endpoint.** The platform has no resource indicator (RFC 8707) yet;
   see the caution above.
 - **Self-registration of agent applications.** An OAuth client for an agent acting for a person is

@@ -95,7 +95,7 @@ both; the shared Nuxt UI package is the second option. Either is a module an app
   and the one the application calls; a separate internal URL is not supported.
 - **Planned capabilities.** See the roadmap table on [What the framework is](/framework/#what-is-planned):
   durable timers, tracing and logging, the object-store additions and data protection are built in Go
-  and Java; MCP tools for agents and long-running operations are built in Go, with Java under way; the
+  and Java; MCP tools for agents are built in Go and Java; long-running operations are built in Go, with Java under way; the
   framework's halves of metering and outbound mail are built in Go and wait for the platform's halves,
   which have started, as has the client lifecycle's; the application template is not started. The Go
   core module is released as `go/v0.5.0`.
