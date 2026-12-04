@@ -96,8 +96,8 @@ both; the shared Nuxt UI package is the second option. Either is a module an app
 - **Planned capabilities.** See the roadmap table on [What the framework is](/framework/#what-is-planned):
   durable timers, tracing and logging (also in Java), MCP tools for agents, the object-store additions
   and long-running operations are built in Go (unreleased); outbound mail has an approved specification;
-  data protection is built in Go (unreleased); metering and the client lifecycle have written
-  specifications; the application template is not started.
+  data protection is built in Go (unreleased); metering and the client lifecycle have approved
+  specifications and wait for platform work, which has started; the application template is not started.
 - **Cache** is not started.
 
 ## Things to know
