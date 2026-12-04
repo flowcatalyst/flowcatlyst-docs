@@ -94,10 +94,11 @@ both; the shared Nuxt UI package is the second option. Either is a module an app
 - **The platform must be reachable at the issuer URL.** `auth.issuer` is both the browser-facing URL
   and the one the application calls; a separate internal URL is not supported.
 - **Planned capabilities.** See the roadmap table on [What the framework is](/framework/#what-is-planned):
-  durable timers, tracing and logging (also in Java), MCP tools for agents, the object-store additions
-  and long-running operations are built in Go (unreleased); outbound mail has an approved specification;
-  data protection is built in Go (unreleased); metering and the client lifecycle have approved
-  specifications and wait for platform work, which has started; the application template is not started.
+  durable timers, tracing and logging, the object-store additions and data protection are built in Go
+  and Java; MCP tools for agents and long-running operations are built in Go, with Java under way; the
+  framework's halves of metering and outbound mail are built in Go and wait for the platform's halves,
+  which have started, as has the client lifecycle's; the application template is not started. The Go
+  core module is released as `go/v0.5.0`.
 - **Cache** is not started.
 
 ## Things to know

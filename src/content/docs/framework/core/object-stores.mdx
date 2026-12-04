@@ -1,11 +1,13 @@
 ---
 title: "Object stores"
-description: "Named byte values with a content type: stores named in code, the memory, folder and S3 drivers, keys, limits and failures, and in Go signed URLs, streaming, listing and multipart uploads."
+description: "Named byte values with a content type: stores named in code, the memory, folder and S3 drivers, keys, limits and failures, signed URLs, streaming, listing and multipart uploads."
 sources:
   - "fw:docs/contracts/object-stores.md"
   - "fw:conformance/objectstore/keys.json"
   - "fw:framework-objectstore"
   - "fw:framework-objectstore-s3"
+  - "fw:framework-objectstore-routes"
+  - "fw:framework-objectstore/src/test/java/io/flowcatalyst/framework/objectstore/ObjectStoreCapabilityContract.java"
   - "fw:go/objectstore"
   - "fw:go/objectstore/objectstoretest/objectstoretest.go"
   - "fw:go/objectstore/objectstoretest/capabilities.go"
@@ -32,10 +34,10 @@ when things fail, and how to set up stores in Go and Java.
 Whole values stop being enough in three situations. A phone uploads a 50 MiB video: the service should
 not receive the bytes and send them on. A job writes a 2 GiB export: it does not fit in memory. A mail
 tells a customer their invoice is ready: mail carries no attachments, so it needs a link that works
-without signing in. For these the Go framework adds four things beside the whole-value operations, each
+without signing in. For these both frameworks add four things beside the whole-value operations, each
 kept the same way by all three drivers: **signed URLs**, **streaming**, **listing** and **multipart
 uploads**. They are described from [Signed URLs](#signed-urls-a-client-reads-or-writes-one-value-directly)
-on. The Java framework has the whole-value operations only.
+on.
 
 | Operation | Java | Go | Does |
 |---|---|---|---|
@@ -43,32 +45,33 @@ on. The Java framework has the whole-value operations only.
 | get | `get(key)` (`Optional<byte[]>`), `read(key)` (`Optional<StoredObject>`) | `Get` (`[]byte, bool, error`), `GetObject` | the bytes (and content type); absent is not an error |
 | delete | `delete(key)` | `Delete(ctx, key)` | removes the value and its content type; removing one that is not there is not an error |
 
-Beside those, in Go only:
+Beside those:
 
-| Capability | Go | Does |
-|---|---|---|
-| signed URLs | `objectstore.ReadURL`, `objectstore.WriteURL` | a URL a browser, a phone or a mail reader uses to read or write one value directly, until it expires |
-| streaming | `objectstore.Open`, `objectstore.Write` | reads or writes a value of any size without holding it in memory |
-| listing | `objectstore.List` | the keys under a prefix, in order, a page at a time |
-| multipart uploads | `objectstore.StartUpload`, `PartURL`, `WritePart`, `CompleteUpload`, `AbortUpload` | a client uploads a large value in parts and can retry one part |
+| Capability | Java (`ObjectStoreCapabilities.`) | Go | Does |
+|---|---|---|---|
+| signed URLs | `readUrl`, `writeUrl` | `objectstore.ReadURL`, `objectstore.WriteURL` | a URL a browser, a phone or a mail reader uses to read or write one value directly, until it expires |
+| streaming | `open`, `write` | `objectstore.Open`, `objectstore.Write` | reads or writes a value of any size without holding it in memory |
+| listing | `list` | `objectstore.List` | the keys under a prefix, in order, a page at a time |
+| multipart uploads | `startUpload`, `partUrl`, `writePart`, `completeUpload`, `abortUpload` | `objectstore.StartUpload`, `PartURL`, `WritePart`, `CompleteUpload`, `AbortUpload` | a client uploads a large value in parts and can retry one part |
 
-These are functions of the package that take the store, not methods of `Store`: the `Store` interface is
-unchanged, so a driver or a test fake written before them still compiles, and answers an error wrapping
-`objectstore.ErrUnsupported` when asked for something it cannot do.
+These take the store as their first argument and are not methods of the store: the `Store` interface
+(Java `ObjectStore`) is unchanged, so a driver or a test fake written before them still compiles, and
+answers an error wrapping `objectstore.ErrUnsupported` (Java `ObjectStoreUnsupportedException`) when
+asked for something it cannot do.
 
 ## When to use an object store, and when not to
 
 Use an object store for files and documents that your code writes once and reads back by a key it
 already knows: uploaded images and documents, generated reports and exports, archives of processed
 batches. Small and medium values go through put and get; large ones, and ones a client should send or
-fetch itself, go through the Go capabilities below. The [partition manager](/framework/core/partitions/#choosing-the-retention)
+fetch itself, go through the capabilities below. The [partition manager](/framework/core/partitions/#choosing-the-retention)
 uses one in the same way to keep old partitions before it drops them.
 
 It is not the right tool for these:
 
 | You want to | Use instead | Why |
 |---|---|---|
-| Store or serve large files (video, multi-gigabyte exports) in Java | Nothing in the Java framework yet | A value is held in memory whole and is limited to 64 MiB by default. In Go use a stream, a write URL or a multipart upload |
+| Store or serve large files (video, multi-gigabyte exports) with put and get | A stream, a write URL or a multipart upload | Put and get hold a value in memory whole and are limited to 64 MiB by default |
 | Find files by date, customer or status | A database table with the key and those attributes as columns | A listing answers keys and sizes only, by key prefix; the store keeps no metadata other than the content type |
 | Send a file as a mail attachment | A link to a read URL | Outbound mail carries no attachments |
 | Serve the public assets of a web page | The application's static assets, or a CDN | A signed URL expires and is for one value; it is access control, not hosting |
@@ -147,8 +150,7 @@ briefly see mismatched bytes and type.
 ## Setting up
 
 Stores are named **in code**, each with the driver its factory chooses; which stores exist is never
-configuration. In Java there is no `object-stores` configuration at all, and a leftover section fails
-start-up. In Go the component has five settings, all optional, for the
+configuration. The `object-stores` component has five settings, all optional, for the
 [signed routes](#signed-urls-on-memory-and-folder-the-signed-routes) and the
 [clean-up of abandoned uploads](#abandoned-uploads); a misspelt key under `object-stores` fails
 start-up. It is the same pattern as
@@ -217,8 +219,10 @@ Optional<byte[]> back = archive.get("sets/2026-10-21/apply-1.json");
 | `ObjectStoreFactories.folder(directory)` | `folder`: a file per value under an absolute directory, created if missing | `APP_ENV` `local` or `test`; any other value fails start-up |
 | `S3ObjectStores.s3(bucket)` (`framework-objectstore-s3`) | `s3`: AWS SDK for Java 2 (2.59.1 in the BOM) | an existing bucket; credentials and region from the SDK's default chains |
 
-The memory and folder factories take `withMaxBytes(n)`. S3 options are copies from `with...` methods:
-`withPrefix`, `withRegion`, `withEndpoint`, `withMaxBytes` and `withVerifyAtStartup`.
+The memory and folder factories take `withMaxBytes(n)` and `withMaxStreamBytes(n)` (see
+[Keys and limits](#keys-and-limits)). S3 options are copies from `with...` methods: `withPrefix`,
+`withRegion`, `withEndpoint`, `withMaxBytes`, `withMaxStreamBytes`, `withUploadCleanup` and
+`withVerifyAtStartup`.
 
 </TabItem>
 </LangTabs>
@@ -251,8 +255,8 @@ To run the S3 driver locally against LocalStack or MinIO, give it an endpoint.
 | region | otherwise the SDK's chain decides (`AWS_REGION`, profile, role) |
 | endpoint | an S3-compatible service such as LocalStack or MinIO; path-style addressing, request and response checksums only where required |
 | max bytes | largest whole value accepted (default 64 MiB) |
-| max stream bytes (Go) | largest value a stream, a write URL or a multipart upload may store (default 5 GiB, which is also the most S3 takes in one `PUT`) |
-| upload clean-up (Go) | on by default: the clean-up loop aborts this store's abandoned multipart uploads; see [Abandoned uploads](#abandoned-uploads) |
+| max stream bytes | largest value a stream, a write URL or a multipart upload may store (default 5 GiB, which is also the most S3 takes in one `PUT`) |
+| upload clean-up | on by default: the clean-up loop aborts this store's abandoned multipart uploads; see [Abandoned uploads](#abandoned-uploads) |
 | verify at start-up | by default start-up checks the bucket with `HeadBucket`, which needs `s3:ListBucket`; turn it off if the role lacks that |
 
 A bucket that cannot be reached fails start-up naming the store (and, in Go, the bucket). The SDK's own retry policy applies; the
@@ -312,7 +316,22 @@ body of exactly the signed size.
 </TabItem>
 <TabItem label="Java">
 
-Not built in Java yet. The Java framework has put, get and delete only.
+A read URL, here one that downloads under a file name of your choosing:
+
+```java
+SignedUrl u = ObjectStoreCapabilities.readUrl(s, k, ReadUrlOptions.defaults().withDownloadName("invoice-2026-11.pdf"));
+```
+
+A write URL states the content type and the **exact size in bytes** the client will send:
+
+```java
+SignedUrl u = ObjectStoreCapabilities.writeUrl(s, k, WriteUrlOptions.of("image/jpeg", jpeg.length).withExpiry(Duration.ofMinutes(5)));
+```
+
+Both return a `SignedUrl` record: `method()` (`GET` or `PUT`), `url()`, `headers()` (the headers the
+client must send with exactly these values: `Content-Type` for a write) and `expiresAt()`. Hand the
+three to the client; it sends a request with that method to that URL with those headers and, for a
+write, a body of exactly the signed size.
 
 </TabItem>
 </LangTabs>
@@ -326,7 +345,7 @@ What to know before you rely on one:
   other length, or another `Content-Type`, is refused and nothing is stored. S3 enforces both itself,
   because the driver signs the `content-length` and `content-type` headers. The size is at least 1 byte
   and at most the store's stream limit; write an empty value with `Put`.
-- **Expiry** is `Expires`: 1 second to 7 days, 15 minutes when you leave it out. Choose the shortest
+- **Expiry** is `Expires` (Java `withExpiry`): 1 second to 7 days, 15 minutes when you leave it out. Choose the shortest
   the client can work with, because anyone who obtains the URL has the access until then.
 - **On S3 a URL can die sooner than its expiry.** A service normally runs with temporary credentials (a
   role), and a URL signed with them stops working when they expire, usually within 1 to 12 hours. For a
@@ -337,8 +356,8 @@ What to know before you rely on one:
 - **A write URL can be used again** until it expires, replacing the value each time with another of the
   same size and type. Give each upload a key of its own if you must accept one upload only.
 - **A signed URL is a credential.** Never log one and never put one in an event or an audit row. Printed
-  or logged as a whole, a `SignedURL` shows `[signed url]`; the `URL` field is plain text, so do not log
-  that field.
+  or logged as a whole, a `SignedURL` (Java `SignedUrl`) shows `[signed url]`; the URL itself is plain
+  text, so do not log it.
 - **The content type is what the uploader was allowed to claim**, not what the bytes are. Validate an
   upload (size, real type, a virus scan where it matters) before you serve it to other users.
 - **Browsers and S3.** A browser may call an S3 URL only if the bucket's CORS configuration allows your
@@ -358,7 +377,8 @@ rule holds for everything the client then does with it.
 S3 verifies its own URLs. The memory and folder drivers have no such service, so their URLs point at two
 routes **of your application**, `GET` and `PUT` on `/object-stores/{store}`, which verify the signature
 and then read or write the store. Code that uses signed URLs therefore runs unchanged on a developer's
-machine and in tests. Mount the routes by passing one more route table beside your own:
+machine and in tests. Mount the routes: in Go by passing one more route table beside your own, in Java
+by adding one more module.
 
 <LangTabs>
 <TabItem label="Go">
@@ -379,7 +399,22 @@ since every request is then refused.
 </TabItem>
 <TabItem label="Java">
 
-Not built in Java yet.
+```java
+App.builder()
+    .configDirectory(config)
+    .environment(env)
+    .instantSource(clock)
+    .module(ObjectStoresModule.builder().store(store, factory).build())
+    .module(new ObjectRoutesModule())
+    .module(new JettyHttpModule())
+    .start();
+```
+
+`ObjectRoutesModule` is in its own Maven module, `framework-objectstore-routes`, so that
+`framework-objectstore` does not depend on the HTTP layer. Its routes take no session and no bearer
+token: the signature is the only credential. Adding it to an application whose stores are all S3 is
+harmless, since every request is then refused. The settings below are also constants of
+`ObjectStoresModule` (`SIGNED_URLS_KEY`, `SIGNED_URLS_PUBLIC_BASE_URL`, `SIGNED_URLS_PATH`).
 
 </TabItem>
 </LangTabs>
@@ -388,7 +423,7 @@ The settings, all optional and none of them used by an S3 store:
 
 | Key | Default | Meaning |
 |---|---|---|
-| `object-stores.signed-urls.public-base-url` | `auth.public-base-url` when the auth module is declared | Where clients reach the application, for example `https://orders.example.com`. `https`, or `http` when `APP_ENV` is `local` or `test`. Without one, a memory or folder store answers `ErrUnsupported` to a URL request |
+| `object-stores.signed-urls.public-base-url` | `auth.public-base-url` when the auth module is declared | Where clients reach the application, for example `https://orders.example.com`. `https`, or `http` when `APP_ENV` is `local` or `test`. Without one, a memory or folder store answers `ErrUnsupported` (Java `ObjectStoreUnsupportedException`) to a URL request |
 | `object-stores.signed-urls.path` | `/object-stores` | The base path of the two routes |
 | `object-stores.signed-urls.key` | none | A secret: the keys that sign and verify, as `<kid>:<base64url of 32 to 64 random bytes>`, comma-separated, the current key first, then the previous one |
 
@@ -404,8 +439,10 @@ The read route answers with `X-Content-Type-Options: nosniff`, `Content-Security
 default-src 'none'` and `Cache-Control: private, no-store`, because the bytes were uploaded by someone
 and are served from your application's own origin: a stored HTML page must not run as your application.
 A URL that was changed is answered `403 SIGNED_URL_INVALID` without saying which part was wrong, an
-expired one `403 SIGNED_URL_EXPIRED`. The format of the URL and its signature is fixed in the
-[specification](/framework/specs/object-stores/), so that another implementation can verify it.
+expired one `403 SIGNED_URL_EXPIRED`. `HEAD` is answered like `GET` without the body, and `Range` is
+not honoured. The format of the URL and its signature is fixed in the
+[specification](/framework/specs/object-stores/) and is the same in Go and Java, so a Java replica
+verifies what a Go replica signed with the same key.
 
 ## Streaming: values larger than you want in memory
 
@@ -442,17 +479,35 @@ reader `slow{...}` stands for any reader, such as a file or a request body.)
 </TabItem>
 <TabItem label="Java">
 
-Not built in Java yet.
+Write from any `InputStream`:
+
+```java
+ObjectStoreCapabilities.write(s, k, slow(csv), WriteOptions.of("text/csv"));
+```
+
+Open for reading, and close the stream when done:
+
+```java
+Optional<ObjectStream> found = ObjectStoreCapabilities.open(store(), k);
+assertThat(found).as("open %s", k).isPresent();
+try (ObjectStream st = found.get()) {
+  byte[] got = st.body().readAllBytes();
+```
+
+`open` returns an `ObjectStream` record with `body()`, `size()` and `contentType()`; it is
+`AutoCloseable`. A missing key is an empty `Optional`, not an exception. (The snippets are from the
+tests; `slow(...)` stands for any stream, such as a file or a request body.) The stream is not closed
+by `write`.
 
 </TabItem>
 </LangTabs>
 
 - **A streamed write is as atomic as a put**: a reader sees the old value or the new one, and a stream
   that fails half-way leaves the old value in place.
-- **`WriteOptions.Size`** is the exact number of bytes when you know it; a reader that yields more or
+- **`WriteOptions.Size`** (Java `WriteOptions.of(type, size)`) is the exact number of bytes when you know it; a reader that yields more or
   fewer is refused and nothing is stored. Leave it zero when you do not know, and the reader is read to
   its end.
-- **The limit is the stream limit**, `MaxStreamBytes` (5 GiB by default on folder and S3; on memory the
+- **The limit is the stream limit**, `MaxStreamBytes` (Java `withMaxStreamBytes`; 5 GiB by default on folder and S3; on memory the
   store's `MaxBytes`, because memory holds everything in memory). A stream over it is refused and
   nothing is stored. Reading has no limit.
 - **On S3 the stream need not be seekable or of known length.** The driver sends it in parts of 8 MiB,
@@ -493,7 +548,20 @@ stop when it is empty. `Limit` is 1 to 1,000 and defaults to 1,000.
 </TabItem>
 <TabItem label="Java">
 
-Not built in Java yet.
+```java
+while (true) {
+  Page page = ObjectStoreCapabilities.list(s, ListOptions.under(base + "/").withAfter(after).withLimit(2));
+  paged.addAll(keys(page));
+  if (page.next().isEmpty()) {
+    break;
+  }
+  after = page.next();
+}
+```
+
+A `Page` record has `entries()` (each a `Page.Entry` with `key()` and `size()`) and `next()`: pass
+`next()` to `withAfter` to read on, and stop when it is empty. The limit is 1 to 1,000 and defaults to
+1,000.
 
 </TabItem>
 </LangTabs>
@@ -549,7 +617,27 @@ for the rare case where the service produces the parts.
 </TabItem>
 <TabItem label="Java">
 
-Not built in Java yet.
+```java
+Upload up = ObjectStoreCapabilities.startUpload(s, k, "video/mp4");
+```
+
+```java
+SignedUrl u = done(ObjectStoreCapabilities.partUrl(store(), up, number, PartUrlOptions.of(content.length)));
+```
+
+```java
+long size = done(ObjectStoreCapabilities.completeUpload(s, up, List.of(p1, p2, p3)));
+```
+
+`partUrl`, `writePart` and `completeUpload` answer the sealed `UploadResult<T>`: `Done(value)`, or
+`NotFound(store, key)` when the upload does not exist any more, so the caller has to decide what that
+means (in the tests `done(...)` takes the value and fails on `NotFound`; `orElseThrow()` does the same
+in code that treats it as a bug). An `Upload` record (`key()`, `id()`) is plain data: keep it in your
+own table between requests. A `Part` is a number and the `ETag` the client received. Discard an upload
+with `ObjectStoreCapabilities.abortUpload(s, up)`.
+
+`ObjectStoreCapabilities.writePart(s, up, number, stream, size)` writes a part from the application
+itself; the S3 driver holds such a part in memory, so it is at most 2 GiB.
 
 </TabItem>
 </LangTabs>
@@ -561,13 +649,14 @@ The rules, which are S3's and are enforced by every driver, so a test on memory 
 - **Every part except the last is at least 5 MiB** (`objectstore.MinPartBytes`), checked at completion.
 - A part URL states the part's exact size, like a write URL.
 - `CompleteUpload` takes every part in ascending order with its tag. A tag that does not match, a part
-  that was never written or a part that is too small is an error wrapping `ErrInvalidArgument`, and the
+  that was never written or a part that is too small is an error wrapping `ErrInvalidArgument` (Java
+  `IllegalArgumentException`), and the
   upload stays open so the client can send the part again.
 - **The total size is checked at completion.** A total over the stream limit is refused and the upload
   is aborted. On S3 the parts were stored until that moment, so sign part URLs only for uploads you
   decided to allow.
 - An upload that does not exist (never started, completed, aborted) is an error wrapping
-  `objectstore.ErrUploadNotFound`. Aborting one is not an error.
+  `objectstore.ErrUploadNotFound` (Java `UploadResult.NotFound`). Aborting one is not an error.
 - Until completion the key's earlier value, if it has one, is still the value.
 
 ### Abandoned uploads
@@ -590,7 +679,7 @@ nothing and works when the service is down. This is S3 configuration, not a fram
 ```
 
 If the rule is in place and you would rather not grant the listing permission, build the store with
-`s3store.UploadCleanup(false)` and the loop skips it.
+`s3store.UploadCleanup(false)` (Java `withUploadCleanup(false)`) and the loop skips it.
 
 Choose `max-age` longer than the longest upload you allow: an upload older than it is aborted even if a
 client is still sending parts, exactly as S3's own rule does.
@@ -599,9 +688,9 @@ client is still sending parts, exactly as S3's own rule does.
 
 | The value | Comes from | Use |
 |---|---|---|
-| Small or medium (up to the 64 MiB limit), already in memory | your code | `Put` / `PutObject` |
-| Large, or produced piece by piece | your code (a job, an export) | `Write` |
-| Any size up to 5 GiB, one request is acceptable | a browser or a phone | `WriteURL` |
+| Small or medium (up to the 64 MiB limit), already in memory | your code | `Put` / `PutObject` (Java `put`) |
+| Large, or produced piece by piece | your code (a job, an export) | `Write` (Java `write`) |
+| Any size up to 5 GiB, one request is acceptable | a browser or a phone | `WriteURL` (Java `writeUrl`) |
 | Large, on a connection where one request may fail | a browser or a phone | a multipart upload |
 
 For reading: `Get` for a small value your code needs whole, `Open` for a large one your code processes
@@ -623,7 +712,7 @@ and the folder driver reports a store failure.
 A value over the store's limit (64 MiB unless changed) is an argument error on put and a store failure
 on get. Whole values are held in memory, so put and get are for small and medium objects.
 
-In Go a store has a second limit, the **stream limit** (`MaxStreamBytes`): the largest value a streamed
+A store has a second limit, the **stream limit** (Go `MaxStreamBytes`, Java `withMaxStreamBytes`): the largest value a streamed
 write, a write URL or a multipart upload may store. It is 5 GiB by default on the folder and S3 drivers
 and equal to `MaxBytes` on the memory driver. The two are separate because they protect different
 things: the whole-value limit protects the service's memory, the stream limit bounds what a client may
@@ -647,7 +736,9 @@ Go an error wrapping `ErrInvalidArgument`): it is a bug in the calling code, and
 Go has two more outcomes to test for with `errors.Is`. `objectstore.ErrUnsupported` means the store's
 driver cannot do what was asked: a driver without the capability, or a memory or folder store asked for a
 signed URL when no public base URL is set. `objectstore.ErrUploadNotFound` means a multipart upload does
-not exist any more. Neither is retried by anything.
+not exist any more. Neither is retried by anything. In Java the first is
+`ObjectStoreUnsupportedException` (an `UnsupportedOperationException`) and the second is not an
+exception but the `NotFound` case of the sealed `UploadResult`.
 
 Stores are closed with the application (S3 closes its client, the folder driver closes its root). In
 Java, `ObjectStores` closes every store that is `AutoCloseable`; in Go, `Build` registers the closing at
@@ -662,7 +753,7 @@ stores.
   refused. Make the key from an id.
 - **Writing the database row before the object.** If the put then fails, the row refers to nothing. Put
   first, then commit.
-- **Expecting a listing to search.** `List` (Go) answers keys under a prefix and nothing else; to find a
+- **Expecting a listing to search.** A listing answers keys under a prefix and nothing else; to find a
   file by owner, date or status, keep the keys in a table.
 - **Listing a client's files with a prefix that does not end in `/`.** `clients/c1` also matches
   `clients/c10/...`, so one client's listing shows another's keys.
@@ -673,7 +764,8 @@ stores.
   A client that sends another length gets `403` from S3 and `400` from the signed routes.
 - **Expecting a seven-day S3 URL to live seven days.** It ends when the role's temporary credentials do.
 - **Signing a memory or folder URL without mounting the signed routes**, or without a public base URL.
-  The first gives a URL that answers `404`, the second `ErrUnsupported`.
+  The first gives a URL that answers `404`, the second `ErrUnsupported` (Java
+  `ObjectStoreUnsupportedException`).
 - **Uploading to S3 from a browser without CORS on the bucket**, or without exposing `ETag`: the upload
   is blocked by the browser, or a multipart upload cannot be completed because the client never sees
   the tags.
@@ -682,7 +774,7 @@ stores.
   the client is still sending.
 - **Using `folder` for a deployed service.** Start-up fails outside `local` and `test`. Use `s3`.
 - **Storing large media with put.** A whole value is read into memory and limited to 64 MiB by default;
-  raising `MaxBytes` far beyond that trades the limit for memory pressure on every replica. In Go use a
+  raising `MaxBytes` far beyond that trades the limit for memory pressure on every replica. Use a
   stream, a write URL or a multipart upload instead.
 - **Using one key as a value and as a prefix** (`reports/2026` and `reports/2026/q1`). The folder driver
   fails; choose keys that are always leaves.
@@ -723,16 +815,28 @@ objectstoretest.Run(t, objectstoretest.Harness{
 <TabItem label="Java">
 
 Extend the abstract JUnit class `ObjectStoreContract` from the `framework-objectstore` test-jar and
-supply the store.
+supply the store. A driver that also has the four capabilities extends `ObjectStoreCapabilityContract`
+instead, gives its store a stream limit of exactly `REQUIRED_STREAM_LIMIT` (12 MiB), and the suite
+runs eighteen more cases (Go's sixteen, the clean-up case and one that a `SignedUrl` prints as
+`[signed url]`), sending real HTTP requests with the JDK's `HttpClient`. The memory driver is tested this way, with its signed routes on a real server
+(`target` rewrites the signed URL's base to the test server's address):
+
+```java
+app =
+    RoutedStores.start(
+        config, "mem", ObjectStoreFactories.memory().withMaxBytes(4096).withMaxStreamBytes(REQUIRED_STREAM_LIMIT), RoutedStores.env());
+store = app.get(ObjectStores.class).get("mem");
+```
 
 </TabItem>
 </LangTabs>
 
-The S3 tests run against an in-process S3 (in Go a fake on `net/http/httptest` with the real SDK over
-HTTP) and need no Docker. The Go fake verifies the signature of every signed URL with the SDK's own
-signer, so a URL whose key, method, length or content type was changed is refused as S3 refuses it. Set `FW_S3_ENDPOINT` (for example `http://localhost:4566`) to run the same
-contract against LocalStack or another S3-compatible service; the Go test then creates a bucket of its
-own with a unique name and removes it with everything in it.
+The S3 tests run against an in-process S3 (in Go a fake on `net/http/httptest`, in Java one on the
+JDK's `HttpServer`, both with the real SDK over HTTP) and need no Docker. Both fakes verify the
+signature of every signed URL with the SDK's own signer, so a URL whose key, method, length or content type was changed is refused as S3 refuses it. Set `FW_S3_ENDPOINT` (for example `http://localhost:4566`) to run the same
+contract against LocalStack or another S3-compatible service; the test then creates a bucket of its
+own with a unique name and removes it with everything in it. LocalStack must run with
+`S3_SKIP_SIGNATURE_VALIDATION=0`, or it accepts a signed URL that was changed.
 
 In your own tests, build the stores with the memory driver: it keeps the same contract, so what passes
 there passes on S3. For signed URLs, set `OBJECT_STORES_SIGNED_URLS_PUBLIC_BASE_URL` to your test
@@ -740,8 +844,6 @@ server's address and mount the signed routes; the URLs then work against that se
 
 ## Not built
 
-- **Java** has put, get and delete with content types only: signed URLs, streaming, listing and
-  multipart uploads are built in Go and not yet in Java.
 - Form uploads to S3 (a POST policy), which could bound an upload by a size range instead of an exact
   size.
 - `Range` requests on the signed routes of memory and folder. S3 honours them on its own URLs.
