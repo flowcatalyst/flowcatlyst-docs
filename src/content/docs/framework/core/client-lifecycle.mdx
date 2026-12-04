@@ -355,8 +355,8 @@ sequenceDiagram
    result objects of the client's long runs, through their records and then by the prefix
    `long-runs/{client}/` in each store of the long-run module (which finds the objects whose
    records a dropped partition took); the framework's own rows for the client (in `fw_long_runs`,
-   `fw_client_settings`, `fw_feature_flag_overrides` and `fw_idempotency_keys`); the objects under
-   each purge prefix.
+   `fw_client_settings`, `fw_feature_flag_overrides`, `fw_document_links` and
+   `fw_idempotency_keys`); the objects under each purge prefix.
 7. **The proof.** A row in `fw_client_purges`, kept for ever, with the instants, the counts per hook
    and `no_copy_after`: the later of the key's destruction plus 30 days and the purge plus
    `client-lifecycle.backup-retention` (at most 30 days), the date after which no backup can hold
