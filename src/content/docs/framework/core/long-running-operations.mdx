@@ -731,7 +731,7 @@ in the last step and end the run with a reference to it:
   <TabItem label="Go">
     ```go
     content := []byte("order,total\n1,10.00\n2,12.50\n")
-    key := longrun.ObjectKey(s.Run, "orders.csv")
+    key := longrun.ObjectKey(cx.Client(), s.Run, "orders.csv")
     if err := store.PutObject(ctx, key, objectstore.Object{Content: content, ContentType: "text/csv"}); err != nil {
     	return longrun.Outcome[ReportCheckpoint, ReportResult]{}, err
     }
@@ -742,7 +742,7 @@ in the last step and end the run with a reference to it:
   </TabItem>
   <TabItem label="Java">
     ```java
-    String key = ResultObject.key(s.run(), "orders.csv");
+    String key = ResultObject.key(cx.client(), s.run(), "orders.csv");
     stores.get("reports").put(key, REPORT, "text/csv");
     return s.doneWithObject(new ReportResult(2), new ResultObject("reports", key, "text/csv", "orders.csv", REPORT.length));
     ```
@@ -762,8 +762,16 @@ in the last step and end the run with a reference to it:
   </TabItem>
 </LangTabs>
 
-`longrun.ObjectKey` gives `long-runs/{run id}/{file name}`. The key comes from the run's id, so a
-step that is attempted twice writes the same object twice, which is harmless. The view then carries
+`longrun.ObjectKey` gives `long-runs/{client}/{run id}/{file name}`, where the client is the run's
+(the step's `Context`). The key comes from the run's id, so a step that is attempted twice writes
+the same object twice, which is harmless. The client segment is there for the [client
+lifecycle](/framework/core/client-lifecycle/): when a client is purged, the purge deletes its result
+objects by the prefix `long-runs/{client}/` (`longrun.ObjectPrefix`, Java `ResultObject.prefix`),
+even after the run's record was dropped with its partition. Until 2026-12-04 the key was
+`long-runs/{run id}/{file name}` and `ObjectKey` took no client; the record stores the key, so an
+object written under the old key is still served. The key is a proposal: if you choose your own,
+put the client in it as a segment and under one of the lifecycle's purge prefixes, or the purge
+finds it only while the run's record exists. The view then carries
 `resultObject` with the content type, the file name, the size and an `href`, and never the store or
 the key. With `longrun.WithObjectStores`, `GET {base}/long-runs/{id}/result` answers the file under
 the same read rule as the run, as a download.

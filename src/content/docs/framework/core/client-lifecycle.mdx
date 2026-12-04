@@ -1,6 +1,6 @@
 ---
 title: "Client lifecycle"
-description: "Know which clients the application serves and in what state, refuse a suspended client's requests at the edge, run your own code when a client arrives, is suspended, returns or leaves, and hand a leaving client its data and then delete it by the platform's date, with a proof. When to use it, how the platform and the application share the work, set-up, hooks, the export, the purge, the gate, common mistakes and testing. Go."
+description: "Know which clients the application serves and in what state, refuse a suspended client's requests at the edge, run your own code when a client arrives, is suspended, returns or leaves, and hand a leaving client its data and then delete it by the platform's date, with a proof. When to use it, how the platform and the application share the work, set-up, hooks, the export, the purge, the gate, common mistakes and testing. In Go and Java."
 sources:
   - "fw:docs/contracts/tenant-lifecycle.md"
   - "fw:go/clientlifecycle"
@@ -11,6 +11,11 @@ sources:
   - "fw:go/flowcatalyst/clientlifecycle_test.go"
   - "fw:go/auth/gate_test.go"
   - "fw:conformance/client-lifecycle"
+  - "fw:framework-client-lifecycle"
+  - "fw:framework-client-lifecycle/src/test/java/io/flowcatalyst/framework/clientlifecycle/Rig.java"
+  - "fw:framework-client-lifecycle/src/test/java/io/flowcatalyst/framework/clientlifecycle/LifecycleTest.java"
+  - "fw:framework-flowcatalyst/src/main/java/io/flowcatalyst/framework/flowcatalyst/ClientLifecycleReceiverModule.java"
+  - "fw:framework-flowcatalyst/src/test/java/io/flowcatalyst/framework/flowcatalyst/ClientLifecycleReceiverTest.java"
   - "go:internal/platform/clientlifecycle"
 ---
 
@@ -35,7 +40,8 @@ how to write hooks, what the offboarding does and in which order, and how to tes
 
 :::note[Preview]
 The module is built in Go (`go/clientlifecycle`, with the receiving half in `go/flowcatalyst`) and
-is not yet in a release. Java does not have it yet.
+in Java (`framework-client-lifecycle`, with the receiving half `ClientLifecycleReceiverModule` in
+`framework-flowcatalyst`), and is not yet in a release.
 :::
 
 ## When to use it, and when not to
@@ -50,7 +56,7 @@ data.
 | Store a per-client business parameter (a time zone, an SLA) | [Client settings](/framework/core/client-settings/) | The lifecycle is about whether a client is served, not how |
 | Turn a feature on for some clients | [Feature flags](/framework/core/feature-flags/) | A client's state is not a capability toggle |
 | Erase one person's data inside a client | Your own use case, with [data protection](/framework/core/data-protection/) | The purge removes a whole client |
-| Run a scheduled job for each client | `clientlifecycle.Each` (below) | It takes the list from the registry, so a held client is left out |
+| Run a scheduled job for each client | `clientlifecycle.Each`, Java `registry.each` (below) | It takes the list from the registry, so a held client is left out |
 
 ## How it works
 
@@ -95,8 +101,8 @@ subscriber can react, for example by mailing the administrator that the export i
 
 The module needs the [long-run module](/framework/core/long-running-operations/) (hooks run as
 steps of a run), the use-case runner, and with the platform the FlowCatalyst module with its
-receivers. Declare it before `Start`; the export permission is optional (without it only an operator
-fetches an export).
+receivers. Declare it before `Start` (in Java, add the module after the long-run module); the
+export permission is optional (without it only an operator fetches an export).
 
 <LangTabs>
   <TabItem label="Go">
@@ -132,22 +138,47 @@ fetches an export).
     ```
   </TabItem>
   <TabItem label="Java">
-    Java does not have the client lifecycle yet.
+    The module is configured on its builder and takes the object stores, the data protection module
+    and the locks from the application, so add those modules before it:
+
+    ```java
+    ClientLifecycleModule.Builder cl =
+        ClientLifecycleModule.builder().exportPermission(EXPORT_PERM).protector().objectStores();
+    cl.purgePrefix("files", c -> "clients/" + c.value() + "/");
+    cl.exportStore("exports");
+    // ... App.builder() ... .module(LongRunModule.builder().objectStores().build()).module(cl.build())
+    ```
+
+    Then connect the platform and place the gate in both edges. `ClientLifecycleReceiverModule`, from
+    `framework-flowcatalyst`, subscribes the endpoint `client-lifecycle`, handles the module's jobs,
+    declares its event types for the sync and holds deliveries for a client that is not served; add
+    it beside `LongRunReceiverModule`. The gate of requests is framework-auth's seam, which your own
+    module fills in its `boot`:
+
+    ```java
+    .module(new LongRunReceiverModule())
+    .module(new ClientLifecycleReceiverModule())
+    ```
+
+    ```java
+    app.get(AuthContextResolver.class).gateClients(app.get(ClientRegistry.class)::check);
+    ```
   </TabItem>
 </LangTabs>
 
-| Option | When |
-|---|---|
-| `clientlifecycle.WithProtector` | the application has protected fields: the purge destroys the client's data key |
-| `clientlifecycle.ExportStore` | you register an export hook: where the export files go |
-| `clientlifecycle.PurgePrefix` | the application keeps a client's files in an object store: the prefix to delete |
-| `clientlifecycle.WithLocks` | more than one replica: the reconcile runs on one |
-| `clientlifecycle.AdoptExisting` | the first deploy of a service that already has clients: they are written `ACTIVE` at once and their onboarding hooks run behind them |
-| `clientlifecycle.Static` | no platform (`flowcatalyst.enabled` false): the clients named in code are onboarded at start-up and never suspended or offboarded |
-| `clientlifecycle.WithAdmin` | the operators-only admin operations under `/api/admin/clients` |
+| Go option | Java builder | When |
+|---|---|---|
+| `clientlifecycle.WithProtector` | `.protector()` | the application has protected fields: the purge destroys the client's data key |
+| `clientlifecycle.ExportStore` | `.exportStore(name)` | you register an export hook: where the export files go |
+| `clientlifecycle.PurgePrefix` | `.purgePrefix(store, prefix)` | the application keeps a client's files in an object store: the prefix to delete |
+| `clientlifecycle.WithLocks` | `.locks()` | more than one replica: the reconcile runs on one |
+| `clientlifecycle.AdoptExisting` | `.adoptExisting()` | the first deploy of a service that already has clients: they are written `ACTIVE` at once and their onboarding hooks run behind them |
+| `clientlifecycle.Static` | `.staticClients(...)` | no platform (`flowcatalyst.enabled` false): the clients named in code are onboarded at start-up and never suspended or offboarded |
+| `clientlifecycle.WithAdmin` | `.admin(application)` | the operators-only admin operations under `/api/admin/clients` |
 
-A route a held client must still reach is marked with `httpfw.OpenToHeldClients()`. The export
-routes are marked already; mark nothing else unless a held client truly needs it.
+A route a held client must still reach is marked with `httpfw.OpenToHeldClients()` (Java
+`RouteOptions.openToHeldClients()`). The export routes are marked already; mark nothing else unless
+a held client truly needs it.
 
 ### Reading the registry
 
@@ -155,12 +186,15 @@ routes are marked already; mark nothing else unless a held client truly needs it
 clients, and `registry.OnlyActive(ctx, clients)` narrows a list you found yourself (the clients
 with an overdue ticket). For work over every client, `clientlifecycle.Each(ctx, registry, log,
 base, task)` is `Active` followed by `fw.EachClient`, so a scheduled job leaves out every held
-client without further code.
+client without further code. In Java the same are `registry.state(client)`, `registry.active()`,
+`registry.onlyActive(clients)` and `registry.each(base, task)` (`active()` followed by
+`PerClient.each`).
 
 ## Writing hooks
 
 A **hook** is what one of your modules does at one transition, registered in code on the registry
-in the build function, with a name unique at its hook point.
+in the build function (in Java, in a module's `boot`), with a name unique at its hook point. In Java
+a hook also names its checkpoint's class, because the checkpoint is read back from JSON.
 
 | Hook | Runs | Order |
 |---|---|---|
@@ -211,6 +245,49 @@ from the framework's tests:
     return s.Done(int64(n)), nil
     ```
   </TabItem>
+  <TabItem label="Java">
+    ```java
+    r.onOnboard(
+        "welcome-ticket",
+        None.class,
+        (cx, s) -> {
+          String sealed = prot.seal(cx, NOTE, ProtectedValue.of("welcome"));
+          try (PreparedStatement ps =
+              s.tx().connection().prepareStatement("INSERT INTO tickets (client_id, id, note) VALUES (?, 1, ?) ON CONFLICT DO NOTHING")) {
+            ps.setString(1, cx.client().value());
+            ps.setString(2, sealed);
+            ps.executeUpdate();
+          }
+          return s.done(1);
+        });
+
+    r.onPurge(
+        "tickets",
+        None.class,
+        (cx, s) -> {
+          try (PreparedStatement ps = s.tx().connection().prepareStatement("DELETE FROM tickets WHERE client_id = ?")) {
+            ps.setString(1, cx.client().value());
+            return s.done(ps.executeUpdate());
+          }
+        });
+    ```
+
+    An export hook is given the files to write to:
+
+    ```java
+    r.onExport(
+        "tickets",
+        None.class,
+        (cx, s, files) -> {
+          // ... count the client's tickets into n
+          files.write("tickets.csv", "text/csv", new ByteArrayInputStream(("tickets\n" + n + "\n").getBytes(StandardCharsets.UTF_8)));
+          return s.done(n);
+        });
+    ```
+
+    A step answers `s.continueWith(next)`, `s.done(count)` or `s.fail(code, message)`; an
+    exception is retried with the long run's backoff.
+  </TabItem>
 </LangTabs>
 
 **A hook must be safe to repeat.** A step can run twice (a delivery repeated after a commit), and a
@@ -225,7 +302,8 @@ times (5); after that an operator starts it again from the admin operations
 (`POST /api/admin/clients/{client}/retry`).
 
 **Rows the law says to keep.** A purge hook that must keep rows (an invoice) says so with
-`s.Done(n).Kept(count, basis, until)`, and may report what is left with `Remaining(count)`. Both are
+`s.Done(n).Kept(count, basis, until)` (Java `s.done(n).kept(count, basis, until)`), and may report
+what is left with `Remaining(count)`. Both are
 recorded in the proof; a remainder above what was kept fails the run.
 
 ## The offboarding
@@ -274,8 +352,11 @@ sequenceDiagram
 6. **The purge**, one bounded step at a time: the `BeforeErase` hooks; the client's **key is
    destroyed** through the data protection module, which makes every protected value of the client
    unreadable in every replica and every backup at once; the `OnPurge` hooks in reverse; the
-   framework's own rows for the client (in `fw_long_runs`, `fw_client_settings`,
-   `fw_feature_flag_overrides` and `fw_idempotency_keys`); the objects under each purge prefix.
+   result objects of the client's long runs, through their records and then by the prefix
+   `long-runs/{client}/` in each store of the long-run module (which finds the objects whose
+   records a dropped partition took); the framework's own rows for the client (in `fw_long_runs`,
+   `fw_client_settings`, `fw_feature_flag_overrides` and `fw_idempotency_keys`); the objects under
+   each purge prefix.
 7. **The proof.** A row in `fw_client_purges`, kept for ever, with the instants, the counts per hook
    and `no_copy_after`: the later of the key's destruction plus 30 days and the purge plus
    `client-lifecycle.backup-retention` (at most 30 days), the date after which no backup can hold
@@ -286,8 +367,10 @@ deletes the export's files, and leaves the timer to find nothing to do. Nothing 
 nothing is lost.
 
 **Not purged, by design:** framework tables that empty themselves or age out (the outbox, the
-dispatch records, the push log), copies sent elsewhere (mail already sent), long-run result objects
-(their keys carry no client segment), and what the platform holds about the client.
+dispatch records, the push log), copies sent elsewhere (mail already sent), and what the platform
+holds about the client. A long-run result written under a key of your own, outside
+`long-runs/{client}/`, is deleted only while its run's record exists: write results under the key
+the long-run module proposes, or under one of your purge prefixes.
 
 ## Settings
 
@@ -370,6 +453,31 @@ the reconcile; `Unreachable(true)` makes every call to the platform fail.
     claim and report calls, and `fakeplatform.AnnouncementJob` builds the announcement to deliver
     with `fakeplatform.DeliverTo` to the endpoint `client-lifecycle`.
   </TabItem>
+  <TabItem label="Java">
+    `ClientLifecycleTestPlatform.of(registry, runs, dataSource, clock, application)` is the stand-in,
+    with the same methods (`serve`, `suspend`, `offboard`, `announce()`, `run()`, `claims()`).
+    Make it in a test module's `boot`, so that the module's loops find the platform connected:
+
+    ```java
+    r.platform().serve(ACME);
+    r.run();
+    Instant date = T0.plus(DAY.multipliedBy(60));
+    String id = r.platform().offboard(ACME, date);
+    r.run();
+    Client row = r.wantState(ACME, ClientState.OFFBOARDING);
+    // ...
+    r.at(row.purgeAt());
+    r.run();
+    r.wantState(ACME, ClientState.PURGED);
+    assertThat(r.platform().claims()).containsExactly(id);
+    List<PurgeRecord> proofs = r.registry.proofs(ACME);
+    ```
+
+    Over the platform's real wire, `FakeClientLifecycle.on(platform, application, now)` (in the
+    test-jar of `framework-flowcatalyst`) serves the client-state, claim and report calls, and
+    `FakeClientLifecycle.announcementJob(jobId, clientId)` builds the announcement to deliver with
+    `ReceiverTesting.deliver` to the endpoint `client-lifecycle`.
+  </TabItem>
 </LangTabs>
 
 A good test serves a client and asserts the onboarding hook's rows; suspends it and asserts
@@ -378,10 +486,9 @@ objects are gone, another client's are not, the proof exists and the platform ha
 
 ## Not built
 
-- Java.
 - An admin page: the operators' operations exist under `/api/admin/clients`, with no screen.
-- Deleting a purged client's long-run result objects.
 - Running against a real platform has not been verified; the tests run against the framework's fake
-  of the platform's calls. A local service without the platform uses `clientlifecycle.Static`.
+  of the platform's calls. A local service without the platform uses `clientlifecycle.Static`
+  (Java `staticClients`).
 
 The specification is `docs/contracts/tenant-lifecycle.md` in the framework repository.

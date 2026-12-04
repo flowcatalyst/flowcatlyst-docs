@@ -1,6 +1,6 @@
 ---
 title: "Server-rendered pages"
-description: "The framework's default UI: the kit, Datastar and templ (Go) or JTE (Java). One template as a full page or a patch, native form posts, flash messages, failure answers, the page policy, live updates from push and the framework wiring."
+description: "The framework's default UI: the kit, Datastar and templ (Go) or JTE (Java). One template as a full page or a patch, native form posts, flash messages, failure answers, the page policy, the admin pages, live updates from push and the framework wiring."
 sources:
   - "fw:docs/contracts/server-rendered-ui.md"
   - "fw:ui-kit/theme/tokens.json"
@@ -18,6 +18,11 @@ sources:
   - "fw:go/ui/kit/added_test.go"
   - "fw:framework-ui/src/test/java/io/flowcatalyst/framework/ui/kit/DocumentedCallsTest.java"
   - "fw:ui-kit/components/context-menu.md"
+  - "fw:docs/contracts/admin-ui.md"
+  - "fw:go/ui/fwui/adminui/adminui_test.go"
+  - "fw:go/ui/fwui/examples/orders-demo-templ/admin.go"
+  - "fw:framework-ui/src/test/java/io/flowcatalyst/framework/ui/admin/AdminPagesTest.java"
+  - "fw:examples/orders-demo-jte/src/main/java/io/flowcatalyst/framework/examples/ordersjte/OrdersAdminModule.java"
   - "fw:ui-kit/components/command-palette.md"
   - "fw:ui-kit/components/tree.md"
   - "fw:go/ui/ds/ds.go"
@@ -997,6 +1002,116 @@ What the mapping decides, from `fwui/failure.go`:
   cause ("ui: handler failed"). The cause is never shown to the user.
 - On a stream the handler has already opened (the status line is sent), use `mod.FlashFailure(p, r, err)`, which
   appends the error flash as a patch.
+
+## The admin area: the framework's admin pages
+
+:::note[Not released yet]
+This is on the framework's development line and is not in a released version yet.
+:::
+
+A service needs an admin area: who the users are, which roles exist, what the configuration resolved to, which
+events went out and which deliveries failed. The framework already has a typed operation for each of these
+([admin](/framework/web/admin/)). A server-rendered service should not draw those pages itself: every team
+would write the same users page, each a little different, and each would have to repeat the permission checks
+the operations already make. The framework draws them for you, in your application's shell.
+
+**Use them** in any server-rendered service with an admin area. **Do not use them** in an application whose UI
+is the Nuxt package: it has the same pages as Vue components.
+
+### How the pages work
+
+- **The shell is yours.** An admin page is a document in your application's own app shell (the logo, the user
+  menu, sign out), with the navigation replaced, for admin pages only, by the admin sections the viewer may use,
+  in the order they were registered, and a link back to the application.
+- **The data comes from the operations.** Each page calls its section's typed operations in process, with the
+  request's `Context`, as an HTTP request would: the permission check, the operators-only gate, validation, the
+  platform module's confinement to your application and its error mapping all hold. The pages read no platform
+  client and add no second path to the data. Start-up refuses an operation that is declared but not served, so
+  give the pages' routes to the server that serves the admin operations.
+- **Permissions are hidden and checked.** A section the viewer may not use is missing from the navigation, and
+  its page answers `403` without calling anything. An action (invite, resend, revoke; in Java add, edit, delete,
+  reveal) is shown only to a viewer who holds its operation's permission, and its route checks it again.
+- **Datastar does the rest.** Filters and the cursor pager update the list and the address bar; a row opens its
+  record in a drawer (the same address also works as a page of its own, for a link or a new tab). Everything
+  works without JavaScript as plain links and form posts.
+- **Credentials are shown once.** An invitation link and a revealed secret come back in that one answer with
+  `Cache-Control: no-store`, never in a redirect or a list.
+
+The pages are about, configuration, event types, roles, users (with invitations), activity (events and dispatch
+jobs) and, in Java only, platform config (the platform's properties and secrets for your application). A page
+exists only for a section your registry has: the platform's sections need the FlowCatalyst module.
+
+### Mounting them
+
+Build the pages from the UI module (Go) or your `Views` (Java) and the admin registry, then add their routes.
+`BackTo` is where "Back to the application" goes.
+
+<LangTabs>
+  <TabItem label="Go">
+    ```go
+    adminPages, err := adminui.New(mod, adm, adminui.BackTo("/orders"))
+    if err != nil {
+    	return nil, err
+    }
+    srv, err := httpfw.NewServer(b, web,
+    	[]*httpfw.Routes{mod.Routes(), pages, admRoutes, adminPages.Routes(), adminRoutes(adminPages, store)},
+    	httpfw.WithResolver(demoAdministrator{}))
+    ```
+  </TabItem>
+  <TabItem label="Java">
+    ```java
+    AdminPages pages = AdminPages.builder(OrdersUiModule.views(assets), app.get(AdminRegistry.class)).backTo("/orders").build();
+    Routes routes = app.get(Routes.class).forModule(ID);
+    pages.routes(routes);
+    ```
+  </TabItem>
+</LangTabs>
+
+`PageSize` (Java `pageSize`) sets the rows of a list page (1 to 200, default 25). `Without(adminui.Roles)` (Java
+`without(AdminPages.ROLES)`) leaves a standard page to you: no route is mounted for it, the section stays in the
+navigation, and your own page answers at its path. In Java the pages are a package of `framework-ui` that needs
+`framework-admin` on the class path, which an application with an admin area has anyway.
+
+### Your own section in the admin shell
+
+Register your section in the admin registry as usual, then draw its page with the pages' `Page` (Java `page`),
+which puts it in the admin shell with its breadcrumbs and refuses a viewer who may not use the section.
+
+<LangTabs>
+  <TabItem label="Go">
+    ```go
+    var ordersAdmin = admin.NewSection("orders", "Orders", admin.PathPrefix+"/orders", application+":admin:orders:view").
+    	WithIcon("i-lucide-list").WithDescription("How many orders the demo holds, by status.")
+
+    rt.HandleContext("GET "+ordersAdmin.Path, func(w http.ResponseWriter, r *http.Request, cx fw.Context) error {
+    	return pages.Page(w, r, cx, ordersAdmin.ID, "Orders", orderCounts(store))
+    })
+    ```
+  </TabItem>
+  <TabItem label="Java">
+    ```java
+    routes.get(SECTION.path(), r -> pages.page(r, SECTION.id(), "Orders", counts(store)), RouteOptions.requiresContext());
+    ```
+  </TabItem>
+</LangTabs>
+
+A section icon the kit's sprite lacks is drawn as a grid. The words of the pages are in the `admin.` namespace of
+the kit's catalogs, in English and Afrikaans; a language you add needs them too.
+
+### Mistakes with the admin pages
+
+- **Serving the pages from a server that does not serve the admin operations.** Start-up stops with the
+  operation's name. Give both sets of routes to one server.
+- **Copying a standard page to change it.** The copy drifts from the operations and loses the framework's
+  tests. Use `Without` and write your page against the same operations.
+- **Treating a hidden button as the permission check.** The action's route checks again; your own section's
+  actions must too.
+- **Putting a link or a secret where it is stored.** A redirect, a flash cookie, a list or a log line keeps it.
+  Answer it once with `no-store`.
+
+Not built: a platform-config page in Go (Go has no such section), pages for the operators-only `partitions`,
+`flags` and `migrations` sections, and live updates of the lists. The specification is
+`docs/contracts/admin-ui.md` in the framework repository.
 
 ## Live updates from push
 

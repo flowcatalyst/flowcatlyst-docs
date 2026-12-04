@@ -49,6 +49,7 @@ Go only, the skill says so.
 | `flowcatalyst-schema` | changing the database: a migration, a query, a table that only grows |
 | `flowcatalyst-flags-and-settings` | adding a value that changes behaviour, and deciding whether it is configuration, a secret, a client setting or a feature flag |
 | `flowcatalyst-testing` | writing or fixing tests: which test kit, and what a test must assert |
+| `flowcatalyst-admin-pages` | the admin area of a server-rendered application: mounting the framework's admin pages, adding the application's own section |
 
 A skill does not repeat the page for its capability. It gives the decision and the rules, and links
 to the page for the detail.
