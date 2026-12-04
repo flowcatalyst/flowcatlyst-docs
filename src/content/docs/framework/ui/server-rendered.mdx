@@ -963,10 +963,12 @@ itself.
 </TabItem>
 </LangTabs>
 
-Both bridges start watching the topics before they render the first patch (since 2026-12-04), so a change
-made while the page connects is not missed. The watch opens on its own goroutine or thread, so a very short
-gap remains between asking for the watch and its being open; a change in that gap shows on the next push or
-the fallback poll. A run of a [long-running operation](/framework/core/long-running-operations/) has a
+Both bridges start watching the topics before they render the first patch, and wait until the watch says it
+is open before they render (since 2026-12-04; see [watching topics on the server](/framework/web/push/#watching-topics-on-the-server)).
+Your render callback therefore reads the state only once every later push will reach the stream, so a change
+made while the page connects is always rendered, at worst once more than needed. Opening is an in-memory step;
+if the watch has not said it is open within two seconds the bridge renders anyway, and a change made before
+the watch opens shows with the next push. A run of a [long-running operation](/framework/core/long-running-operations/) has a
 ready-made component on top of these bridges: see
 [the progress component](/framework/core/long-running-operations/#on-a-page-the-progress-component).
 

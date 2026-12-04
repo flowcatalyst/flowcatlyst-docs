@@ -569,9 +569,24 @@ handler that calls it has already authorized the request, so check access before
 <LangTabs>
 <TabItem label="Go">
 
-`Pushes.Watch(ctx, cx, topics, onEntry func(push.Entry) error) error` blocks until `ctx` is cancelled, the stream is
-ended or drained (both return `nil`), or `onEntry` returns an error (returned). Over a limit it returns the error the
-hub gives. With `push.driver=platform` it returns `ErrPlatformDriver`, because the hub is the gateway's.
+`Pushes.Watch(ctx, cx, topics, onEntry func(push.Entry) error, opts ...push.WatchOption) error` blocks until `ctx` is
+cancelled, the stream is ended or drained (both return `nil`), or `onEntry` returns an error (returned). Over a limit
+it returns the error the hub gives. With `push.driver=platform` it returns `ErrPlatformDriver`, because the hub is the
+gateway's. `push.OnOpen(fn)` is called once the watch is open. `fwui.Live` uses it like this:
+
+```go
+opened := make(chan struct{})
+go func() {
+	err := pushes.Watch(watchCtx, cx, topics, func(push.Entry) error {
+		select {
+		case dirty <- struct{}{}:
+		default:
+		}
+		return nil
+	}, push.OnOpen(func() { close(opened) }))
+	watchErr <- err
+}()
+```
 
 </TabItem>
 <TabItem label="Java">
@@ -580,8 +595,25 @@ hub gives. With `push.driver=platform` it returns `ErrPlatformDriver`, because t
 drained, or `onEntry` throws (the exception propagates). A watch opened while the hub drains returns at once; over a
 limit it throws `IllegalStateException`. Bad topics throw `IllegalArgumentException`.
 
+The overload `Pushes.watch(context, topics, onEntry, onOpen)` runs the `Runnable` once the watch is open.
+`PushLive` counts a latch down with it (and again when the watch ends, so a watch that cannot open does not hold the
+first render):
+
+```java
+pushes.watch(context, topics, entry -> dirty.offer(true), opened::countDown);
+```
+
 </TabItem>
 </LangTabs>
+
+**Knowing when the watch is open.** A watch has no `Last-Event-ID`: it starts at the hub's position when it opens, so
+a caller that reads the state and then keeps it current must read only after that, or a change made between its read
+and the opening is not seen until the next push. The open signal is that point. It is called once, on the watching
+goroutine or thread, as soon as the stream is in the hub and before the first entry; every push the watch may receive
+whose transaction commits after it is delivered. That holds on every driver, because the hub hands pushes to streams,
+not the driver. It is not called when the watch cannot open (bad topics, a limit, the drain, `ErrPlatformDriver`). The
+UI bridges wait for it before their first render, for at most two seconds; wait for it the same way rather than with a
+sleep, and keep what runs in it short, since the watch delivers nothing until it returns.
 
 ## The log driver interface
 
