@@ -8,7 +8,7 @@ sources:
   - "fw:.github/workflows/publish.yml"
   - "fw:scripts/release-go.sh"
   - "fw:docs/contracts/go-build.md"
-  - "fw: git tags v0.1.0 to v0.2.2, go/v0.1.0 to go/v0.4.4, go/flowcatalyst/v0.1.0 to go/flowcatalyst/v0.3.5, go/ui/v0.1.0 to go/ui/v0.6.0"
+  - "fw: git tags v0.1.0 to v0.3.0, go/v0.1.0 to go/v0.6.0, go/flowcatalyst/v0.1.0 to go/flowcatalyst/v0.4.0, go/ui/v0.1.0 to go/ui/v0.7.0, go/ui/fwui/v0.1.0, go/fwcli/v0.1.0"
 ---
 
 This page summarises the latest released versions of the Go and Java frameworks, which capabilities
@@ -18,10 +18,12 @@ are built in each implementation, and the current known limits.
 
 | Artifact | Latest release | Where it is published |
 |---|---|---|
-| Java framework (`framework-*` modules, `framework-bom`, checked-SQL Maven plugin) | **v0.2.2** | GitHub Packages (`https://maven.pkg.github.com/flowcatalyst/framework`, group `io.flowcatalyst.framework`) |
-| Go core module (`github.com/flowcatalyst/framework/go`) | **go/v0.4.4** | Go module proxy |
-| Go server-rendered UI (`github.com/flowcatalyst/framework/go/ui`) | **go/ui/v0.6.0** | Go module proxy |
-| Go platform integration (`github.com/flowcatalyst/framework/go/flowcatalyst`) | **go/flowcatalyst/v0.3.5** | Go module proxy |
+| Java framework (`framework-*` modules, `framework-bom`, checked-SQL Maven plugin) | **v0.3.0** | GitHub Packages (`https://maven.pkg.github.com/flowcatalyst/framework`, group `io.flowcatalyst.framework`) |
+| Go core module (`github.com/flowcatalyst/framework/go`) | **go/v0.6.0** | Go module proxy |
+| Go server-rendered UI (`github.com/flowcatalyst/framework/go/ui`) | **go/ui/v0.7.0** | Go module proxy |
+| Go platform integration (`github.com/flowcatalyst/framework/go/flowcatalyst`) | **go/flowcatalyst/v0.4.0** | Go module proxy |
+| Go server-rendered UI wiring (`github.com/flowcatalyst/framework/go/ui/fwui`) | **go/ui/fwui/v0.1.0** | Go module proxy |
+| `fw`, the application template (`github.com/flowcatalyst/framework/go/fwcli`) | **go/fwcli/v0.1.0** | Go module proxy |
 
 Use Java `v0.1.1` or later (**do not use `v0.1.0`**: its upload is incomplete). Java and Go are
 tagged separately and are not feature-identical (see below). Java artifacts require a GitHub token

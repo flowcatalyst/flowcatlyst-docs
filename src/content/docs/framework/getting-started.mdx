@@ -103,7 +103,7 @@ instead (a role that may `CREATE DATABASE`). The PostgreSQL binaries are unpacke
 
 The Java framework is published to **GitHub Packages** (`https://maven.pkg.github.com/flowcatalyst/framework`)
 by the `publish` workflow whenever a tag `v<major>.<minor>.<patch>` is pushed. The tag sets the
-version of every module, the BOM included. The latest release is **0.2.2**. Use 0.1.1 or later:
+version of every module, the BOM included. The latest release is **0.3.0**. Use 0.1.1 or later:
 `v0.1.0` is an incomplete upload and must not be used.
 
 GitHub Packages asks for a token with `read:packages` for Maven reads, even for a public package.
@@ -157,7 +157,7 @@ Testcontainers). An application needs no framework parent and no special compile
     <dependency>
       <groupId>io.flowcatalyst.framework</groupId>
       <artifactId>framework-bom</artifactId>
-      <version>0.2.2</version>
+      <version>0.3.0</version>
       <type>pom</type>
       <scope>import</scope>
     </dependency>
@@ -167,7 +167,7 @@ Testcontainers). An application needs no framework parent and no special compile
 
 Then list the modules you use, without versions, and the plugins (a BOM cannot manage plugin
 versions, so give the checked-SQL plugin the framework version yourself, for example
-`<version>0.2.2</version>` or a `framework.version` property you also use for the BOM). The two plugin
+`<version>0.3.0</version>` or a `framework.version` property you also use for the BOM). The two plugin
 versions below are all the build needs: Java 25 and a surefire that runs JUnit 6.
 
 ```xml
@@ -267,12 +267,12 @@ cd framework
 so they need Docker even with `-DskipTests`; leave the examples out with
 `-pl '!examples/locks-demo,!examples/orders-demo,!examples/orders-demo-jte,!examples/tickets-trial'`. The
 poms carry `0.1.0-SNAPSHOT` on every commit **and at every release tag**: the publish workflow sets the
-release version only while it runs. So `./mvnw install` at the `v0.2.2` tag installs `0.1.0-SNAPSHOT`.
+release version only while it runs. So `./mvnw install` at the `v0.3.0` tag installs `0.1.0-SNAPSHOT`.
 To install a release under its own version, set it first as the workflow does:
 
 ```
-git checkout v0.2.2
-./mvnw -B org.codehaus.mojo:versions-maven-plugin:2.19.1:set -DnewVersion=0.2.2 -DprocessAllModules=true -DgenerateBackupPoms=false
+git checkout v0.3.0
+./mvnw -B org.codehaus.mojo:versions-maven-plugin:2.19.1:set -DnewVersion=0.3.0 -DprocessAllModules=true -DgenerateBackupPoms=false
 ./mvnw install -DskipTests
 git checkout -- .          # put the poms back
 ```
