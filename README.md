@@ -28,10 +28,12 @@ it cannot be moved under a sub-path such as `/docs/` without rewriting them.
 
 | Path | Purpose |
 |---|---|
-| `src/site-map.mjs` | The page tree: drives the sidebar (`astro.config.mjs`) and the stub scaffolder |
+| `src/site-map.mjs` | The page tree: every page is an entry here; drives the stub scaffolder |
+| `src/nav.mjs` | The navigation, built from the site map: the header's products, each product's second row and the sidebar of each page |
 | `src/content/docs/` | Pages. Ten top-level sections: `overview`, `start`, `concepts`, `platform`, `guides`, `sdks`, `framework`, `reference`, `operations`, `decisions` |
 | `src/components/` | `LangTabs.astro`, `CloudTabs.astro` (synced tabs), `TsidDecoder.vue` (sample interactive component) |
-| `src/styles/custom.css` | Theme (navy `#102a43`, accent `#0967d2`) |
+| `src/styles/redesign.css` | The look: type, colour (navy `#102a43`, accent `#0967d2`), header, sidebar, page column, code blocks |
+| `src/styles/custom.css` | Diagram and widget styles |
 | `scripts/` | `generate.mjs` + `generate/*.mjs` (generators), `check-*.mjs` (checks), `scaffold-stubs.mjs` |
 | `sources.lock.json` | The platform commit the generated pages were produced from |
 | `public/CNAME` | The custom domain GitHub Pages serves the site on |

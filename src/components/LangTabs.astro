@@ -1,7 +1,17 @@
 ---
 // Site-wide synced language tabs. Children must be <TabItem label="..."> with labels from
 // Go, Java, TypeScript, PHP, Rust, Python (scripts/check-content.mjs enforces this).
+//
+// The wrapper names the languages inside (`data-langs`). On a framework page the reader chooses
+// the language once, in the header, and the stylesheet hides the tab strip of every group that
+// has that language: see `.fc-langtabs` in src/styles/redesign.css.
 import { Tabs } from '@astrojs/starlight/components';
+
+const html = await Astro.slots.render('default');
+const known = ['Go', 'Java', 'TypeScript', 'PHP', 'Rust', 'Python'];
+const langs = [...html.matchAll(/<starlight-tab-item[^>]*\sdata-label="([^"]+)"/g)].map((m) => m[1]).filter((l) => known.includes(l));
 ---
 
-<Tabs syncKey="lang"><slot /></Tabs>
+<div class="fc-langtabs" data-langs={[...new Set(langs)].join(' ')}>
+	<Tabs syncKey="lang"><Fragment set:html={html} /></Tabs>
+</div>

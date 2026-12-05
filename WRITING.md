@@ -44,6 +44,8 @@ The calls above are illustrative, not the real API.
 
 The framework pages use the same `lang` key (Go, Java, Rust), so the choice carries over between SDK pages and framework pages.
 
+On a framework page the reader chooses the language once, in the header, and the tab strip of every Go and Java block is hidden: the page reads as one language. So do not write "select the Java tab" on a framework page, and keep prose outside the tabs true for both languages.
+
 ### Cloud tabs
 
 Operations pages use a second synced family, `CloudTabs` (`syncKey="cloud"`), with labels **AWS, Google Cloud, Generic**.
@@ -151,8 +153,12 @@ components. Use `pnpm`. It only reads the platform and framework repositories, w
 | Path | What it is |
 |---|---|
 | `src/content/docs/` | The pages, in ten sections: `overview`, `start`, `concepts`, `platform`, `guides`, `sdks`, `framework`, `reference`, `operations`, `decisions` |
-| `src/site-map.mjs` | The page tree. It drives the sidebar (`astro.config.mjs`) and the stub scaffolder |
+| `src/site-map.mjs` | The page tree: every page is an entry here. It drives the stub scaffolder and `llms.txt` |
+| `src/nav.mjs` | The navigation, built from the site map: the products in the header (Platform, Ingestion & Functions, Frameworks, SDKs), each product's second row, and the sidebar a page shows. The build fails on a page of the site map that is in no sidebar |
+| `src/routeData.ts` | Keeps only the current sidebar on each page, and the previous and next links inside it |
 | `src/components/` | `LangTabs.astro`, `CloudTabs.astro` (synced tabs) and Vue components such as `TsidDecoder.vue` |
+| `src/components/overrides/` | The site's own header, sidebar, theme switch and page title, in place of Starlight's |
+| `src/styles/redesign.css` | Type, colour, the header, the sidebar, the page column and code blocks. `custom.css` keeps the diagram and widget styles |
 | `scripts/` | `generate.mjs` and `generate/*.mjs` (generators), `check-*.mjs` (checks), `scaffold-stubs.mjs` |
 | `sources.lock.json` | The platform commit the generated pages were produced from |
 

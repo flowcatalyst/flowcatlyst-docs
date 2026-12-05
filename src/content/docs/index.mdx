@@ -15,6 +15,38 @@ hero:
 
 import { CardGrid, LinkCard } from '@astrojs/starlight/components';
 
+<div class="fc-doors not-content">
+  <a class="fc-door" href="/overview/">
+    <span class="fc-door-kicker">The platform</span>
+    <span class="fc-door-title">Platform</span>
+    <span class="fc-door-text">Events, subscriptions and dispatch jobs, identity and permissions, the HTTP API, and how to run fc-server.</span>
+    <span class="fc-door-links">Start · Concepts · Guides · Reference · Operations · Decisions</span>
+  </a>
+  <a class="fc-door" href="/guides/ingestion/first-ingestion/">
+    <span class="fc-door-kicker">Edge services</span>
+    <span class="fc-door-title">Ingestion &amp; Functions</span>
+    <span class="fc-door-text">Bring events in from other systems with the ingestor, and run your own code on the platform as functions.</span>
+    <span class="fc-door-links">Ingestion · Functions</span>
+  </a>
+  <a class="fc-door" href="/framework/">
+    <span class="fc-door-kicker">Go · Java · Rust to come</span>
+    <span class="fc-door-title">Frameworks</span>
+    <span class="fc-door-text">The application framework for a new service: the use-case write path, checked SQL, receivers, auth, push and feature flags.</span>
+    <span class="fc-door-links">Guide · Tutorials · Specifications · Status</span>
+  </a>
+</div>
+
+<div class="fc-sdk-strip not-content">
+  <span class="fc-sdk-label">SDKs</span>
+  <a href="/sdks/go/">Go</a>
+  <a href="/sdks/java/">Java</a>
+  <a href="/sdks/typescript/">TypeScript</a>
+  <a href="/sdks/php/">PHP (Laravel)</a>
+  <a href="/sdks/rust/">Rust</a>
+  <a href="/sdks/python/">Python</a>
+  <a class="fc-sdk-all" href="/sdks/">Compare the SDKs</a>
+</div>
+
 ## Start here
 
 <CardGrid>
@@ -37,51 +69,6 @@ import { CardGrid, LinkCard } from '@astrojs/starlight/components';
     title="Which library do I need?"
     href="/overview/family/"
     description="SDKs, function SDKs, field libraries and the application frameworks, and how to choose between them."
-  />
-</CardGrid>
-
-## By what you are doing
-
-<CardGrid>
-  <LinkCard
-    title="Learning the model"
-    href="/concepts/"
-    description="Events, subscriptions, dispatch jobs, ordering, pools, tenancy, tokens and permissions, each with the reasoning behind it."
-  />
-  <LinkCard
-    title="Building an application"
-    href="/guides/"
-    description="Task guides with code in every SDK language: publish events, receive deliveries, sign users in, declare definitions, schedule jobs."
-  />
-  <LinkCard
-    title="Using an SDK"
-    href="/sdks/"
-    description="Go, Java, TypeScript, PHP (Laravel), Rust and Python, with a feature matrix checked against each SDK's source."
-  />
-  <LinkCard
-    title="Building a new service"
-    href="/framework/"
-    description="The application framework for Java and Go: the use-case write path, checked SQL, receivers, auth, push and feature flags."
-  />
-  <LinkCard
-    title="Running the platform"
-    href="/operations/"
-    description="Topologies, configuration, upgrades, backup, security hardening and runbooks for fc-server."
-  />
-  <LinkCard
-    title="Looking something up"
-    href="/reference/"
-    description="The HTTP API, environment variables, permissions, platform events, metrics, the fcdev CLI and package versions."
-  />
-  <LinkCard
-    title="How the platform works inside"
-    href="/platform/"
-    description="The stream processor, dispatch scheduler, router, outbox processor, function runtime and security model."
-  />
-  <LinkCard
-    title="Why it is built this way"
-    href="/decisions/"
-    description="Decision records: the context, the choice, its consequences and the alternatives that were turned down."
   />
 </CardGrid>
 

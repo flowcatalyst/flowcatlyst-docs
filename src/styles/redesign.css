@@ -1,0 +1,858 @@
+/*
+ * The look of the site: type, colour, the two-row header, the sidebar, the page column and code.
+ * Loaded after custom.css. The navigation it styles is src/nav.mjs and src/components/overrides/.
+ */
+
+/* ---- Type ---------------------------------------------------------------------------------- */
+
+:root {
+	--sl-font: 'Hanken Grotesk Variable', system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+	--sl-font-mono: 'JetBrains Mono Variable', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+	--fc-font-heading: 'Space Grotesk Variable', var(--sl-font);
+
+	--sl-text-h1: 2.5rem;
+	--sl-text-h2: 1.5rem;
+	--sl-text-h3: 1.125rem;
+	--sl-text-h4: 1rem;
+	--sl-text-h5: 1rem;
+	--sl-line-height: 1.75;
+	--sl-line-height-headings: 1.25;
+
+	--sl-content-width: 45.5rem;
+	--sl-sidebar-width: 18rem;
+	--fc-toc-width: 16rem;
+	--fc-bar-height: 3.75rem;
+	--fc-subnav-height: 2.75rem;
+	--sl-nav-height: var(--fc-bar-height);
+
+	/* The header bar and code blocks are navy in both themes. */
+	--fc-bar: #102a43;
+	--fc-bar-fg: #ffffff;
+	--fc-bar-muted: #b3c5d7;
+	--fc-bar-line: #2c4f73;
+	--fc-code-bg: #0f2439;
+	--fc-code-line: #27486a;
+	--fc-code-muted: #9db3c9;
+}
+:root:has(.fc-subnav) {
+	--sl-nav-height: calc(var(--fc-bar-height) + var(--fc-subnav-height));
+}
+
+/* ---- Colour -------------------------------------------------------------------------------- */
+
+:root[data-theme='light'] {
+	--sl-color-white: #102a43; /* headings */
+	--sl-color-gray-1: #243b53;
+	--sl-color-gray-2: #334e68; /* body text */
+	--sl-color-gray-3: #54708c; /* secondary text */
+	--sl-color-gray-4: #829ab1;
+	--sl-color-gray-5: #c5d2df;
+	--sl-color-gray-6: #eaf0f6;
+	--sl-color-gray-7: #f5f8fb;
+	--sl-color-black: #ffffff;
+	--sl-color-bg-sidebar: #ffffff;
+	--sl-color-hairline: #dde5ed;
+	--sl-color-hairline-light: #dde5ed;
+	--sl-color-hairline-shade: #dde5ed;
+	--sl-color-text-accent: #0967d2;
+	--fc-tint: #e8f2ff;
+	--fc-tint-line: #a9cdf5;
+	--fc-chip: #eaf0f6;
+}
+:root[data-theme='dark'] {
+	--sl-color-white: #f0f4f8;
+	--sl-color-gray-1: #dfe7ef;
+	--sl-color-gray-2: #c5d2df;
+	--sl-color-gray-3: #9fb3c8;
+	--sl-color-gray-4: #6f8aa5;
+	--sl-color-gray-5: #2c4f73;
+	--sl-color-gray-6: #16304a;
+	--sl-color-gray-7: #0e2237;
+	--sl-color-black: #0b1a2a;
+	--sl-color-bg: #0b1a2a;
+	--sl-color-bg-sidebar: #0b1a2a;
+	--sl-color-hairline: #1b3a58;
+	--sl-color-hairline-light: #1b3a58;
+	--sl-color-hairline-shade: #1b3a58;
+	--sl-color-text-accent: #8cc8ff;
+	--sl-color-accent: #5ba3f0;
+	--fc-tint: #12365e;
+	--fc-tint-line: #2c5d92;
+	--fc-chip: #16304a;
+	--fc-code-bg: #081421;
+}
+
+/* ---- Header: products, then the current product's sections --------------------------------- */
+
+header.header {
+	display: flex;
+	flex-direction: column;
+	padding: 0;
+	border-bottom: 1px solid var(--sl-color-hairline);
+	background: var(--sl-color-black);
+}
+.fc-bar {
+	flex: none;
+	display: flex;
+	align-items: center;
+	gap: 1.75rem;
+	height: var(--fc-bar-height);
+	padding-inline: 1rem calc(1rem + var(--sl-menu-button-size) + 0.75rem);
+	background: var(--fc-bar);
+	color: var(--fc-bar-muted);
+	font-size: 0.875rem;
+}
+.fc-brand {
+	display: flex;
+	align-items: center;
+	gap: 0.625rem;
+	color: var(--fc-bar-fg);
+	text-decoration: none;
+}
+.fc-wordmark {
+	font-size: 1rem;
+	font-weight: 700;
+	letter-spacing: -0.01em;
+}
+.fc-wordmark span {
+	color: #8cc8ff;
+}
+.fc-docs {
+	color: var(--fc-bar-muted);
+	font-size: 0.8125rem;
+}
+.fc-products {
+	display: none;
+	align-self: stretch;
+	align-items: stretch;
+	gap: 0.25rem;
+}
+.fc-product {
+	display: flex;
+	align-items: center;
+	gap: 0.375rem;
+	padding-inline: 0.75rem;
+	color: var(--fc-bar-muted);
+	text-decoration: none;
+	cursor: pointer;
+	list-style: none;
+	white-space: nowrap;
+}
+.fc-product::-webkit-details-marker {
+	display: none;
+}
+.fc-product:hover,
+.fc-product.on {
+	color: var(--fc-bar-fg);
+}
+.fc-product.on {
+	font-weight: 600;
+	box-shadow: inset 0 -3px 0 #5ba3f0;
+}
+.fc-menu {
+	position: relative;
+	display: flex;
+}
+.fc-menu-panel {
+	position: absolute;
+	top: calc(100% + 0.375rem);
+	inset-inline-start: 0;
+	z-index: 5;
+	display: flex;
+	flex-direction: column;
+	gap: 0.125rem;
+	width: 20rem;
+	padding: 0.375rem;
+	border: 1px solid var(--sl-color-hairline);
+	border-radius: 0.625rem;
+	background: var(--sl-color-black);
+	box-shadow: 0 12px 32px rgba(0, 0, 0, 0.18);
+}
+.fc-menu-item {
+	display: flex;
+	flex-direction: column;
+	gap: 0.125rem;
+	padding: 0.625rem 0.75rem;
+	border-radius: 0.375rem;
+	text-decoration: none;
+}
+a.fc-menu-item:hover {
+	background: var(--fc-chip);
+}
+.fc-menu-title {
+	font-weight: 600;
+	color: var(--sl-color-white);
+}
+.fc-menu-blurb {
+	font-size: 0.8125rem;
+	color: var(--sl-color-gray-3);
+}
+.fc-soon {
+	margin-inline-start: 0.375rem;
+	border: 1px solid var(--sl-color-hairline);
+	border-radius: 0.25rem;
+	padding: 0.0625rem 0.3125rem;
+	font-family: var(--sl-font-mono);
+	font-size: 0.6875rem;
+	font-weight: 400;
+	color: var(--sl-color-gray-3);
+}
+.fc-tools {
+	display: flex;
+	align-items: center;
+	gap: 0.75rem;
+	margin-inline-start: auto;
+}
+.fc-desktop {
+	display: none;
+}
+.fc-social {
+	gap: 0.75rem;
+	align-items: center;
+	--sl-color-text-accent: var(--fc-bar-muted);
+	--sl-color-white: var(--fc-bar-fg);
+}
+.fc-social a {
+	color: var(--fc-bar-muted);
+}
+.fc-social a:hover {
+	color: var(--fc-bar-fg);
+	opacity: 1;
+}
+
+/* The search button sits on the navy bar; its dialog keeps the page's colours. */
+.fc-bar site-search > button[data-open-modal] {
+	border-color: var(--fc-bar-line);
+	background: rgba(255, 255, 255, 0.06);
+	color: var(--fc-bar-muted);
+}
+.fc-bar site-search > button[data-open-modal]:hover {
+	border-color: var(--fc-bar-muted);
+	color: var(--fc-bar-fg);
+}
+.fc-bar site-search > button[data-open-modal] kbd {
+	background: rgba(255, 255, 255, 0.1);
+	color: var(--fc-bar-muted);
+}
+
+.fc-theme {
+	display: flex;
+	gap: 0.125rem;
+	padding: 0.1875rem;
+	border-radius: 0.5rem;
+	background: rgba(255, 255, 255, 0.08);
+}
+.fc-theme button {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 2rem;
+	height: 1.875rem;
+	border: 0;
+	border-radius: 0.375rem;
+	background: none;
+	color: var(--fc-bar-muted);
+	cursor: pointer;
+}
+.fc-theme button:hover {
+	color: var(--fc-bar-fg);
+}
+.fc-theme button[aria-pressed='true'] {
+	background: rgba(255, 255, 255, 0.18);
+	color: var(--fc-bar-fg);
+}
+/* In the phone menu the switch sits on the page, not on the bar. */
+.mobile-preferences .fc-theme {
+	background: var(--fc-chip);
+}
+.mobile-preferences .fc-theme button {
+	color: var(--sl-color-gray-3);
+}
+.mobile-preferences .fc-theme button[aria-pressed='true'] {
+	background: var(--sl-color-black);
+	color: var(--sl-color-white);
+	box-shadow: 0 0 0 1px var(--sl-color-hairline);
+}
+
+.fc-subnav {
+	flex: none;
+	display: flex;
+	align-items: stretch;
+	gap: 1.25rem;
+	height: var(--fc-subnav-height);
+	padding-inline: 1rem;
+	overflow-x: auto;
+	scrollbar-width: none;
+	font-size: 0.875rem;
+	white-space: nowrap;
+}
+.fc-langs,
+.fc-tabs {
+	display: flex;
+	align-items: stretch;
+	gap: 0.25rem;
+}
+.fc-langs {
+	padding-inline-end: 1.25rem;
+	border-inline-end: 1px solid var(--sl-color-hairline);
+	margin-block: 0.75rem;
+}
+.fc-langs > * {
+	margin-block: -0.75rem;
+}
+.fc-lang,
+.fc-tab {
+	display: flex;
+	align-items: center;
+	padding-inline: 0.625rem;
+	border: 0;
+	background: none;
+	color: var(--sl-color-gray-3);
+	font: inherit;
+	text-decoration: none;
+	cursor: pointer;
+}
+.fc-lang.soon {
+	cursor: default;
+}
+.fc-lang:not(.soon):hover,
+.fc-tab:hover {
+	color: var(--sl-color-white);
+}
+.fc-lang[aria-pressed='true'],
+.fc-tab.on {
+	color: var(--sl-color-white);
+	font-weight: 600;
+	box-shadow: inset 0 -2px 0 var(--sl-color-accent);
+}
+
+/* The phone menu button belongs to the first row. */
+button.sl-menu-button {
+	top: calc((var(--fc-bar-height) - var(--sl-menu-button-size)) / 2);
+	border: 1px solid var(--fc-bar-line);
+	background: rgba(255, 255, 255, 0.06);
+	box-shadow: none;
+	color: var(--fc-bar-fg);
+}
+button.sl-menu-button:has(~ :popover-open) {
+	border-color: var(--fc-bar-muted);
+	background: rgba(255, 255, 255, 0.18);
+	box-shadow: none;
+}
+
+@media (min-width: 50rem) {
+	.fc-bar {
+		padding-inline: 1.75rem;
+	}
+	.fc-subnav {
+		padding-inline: 1.75rem;
+	}
+	.fc-products,
+	.fc-desktop {
+		display: flex;
+	}
+}
+
+/* ---- Sidebar ------------------------------------------------------------------------------- */
+
+.fc-mobile-products {
+	display: none;
+	flex-wrap: wrap;
+	gap: 0.5rem;
+	padding-bottom: 1rem;
+	border-bottom: 1px solid var(--sl-color-hairline);
+}
+.fc-mobile-products a {
+	border: 1px solid var(--sl-color-hairline);
+	border-radius: 999px;
+	padding: 0.375rem 0.875rem;
+	color: var(--sl-color-gray-2);
+	font-size: 0.875rem;
+	text-decoration: none;
+}
+.fc-mobile-products a.on {
+	border-color: var(--sl-color-accent);
+	background: var(--fc-tint);
+	color: var(--sl-color-text-accent);
+	font-weight: 600;
+}
+
+@media (max-width: 49.99rem) {
+	.fc-mobile-products {
+		display: flex;
+	}
+}
+.sidebar-pane {
+	scrollbar-width: thin;
+	scrollbar-color: var(--sl-color-gray-5) transparent;
+}
+.sidebar-content {
+	padding-top: 1.5rem;
+	font-size: 0.875rem;
+}
+.sidebar-content ul.top-level > li {
+	margin-top: 0;
+}
+.sidebar-content ul.top-level > li + li {
+	margin-top: 0.25rem;
+}
+/* A section of the sidebar: a bold heading, its pages under a rule. */
+.sidebar-content ul.top-level > li > details {
+	margin-bottom: 1rem;
+}
+.sidebar-content ul.top-level > li > details > summary {
+	padding-block: 0.375rem;
+}
+.sidebar-content ul.top-level > li > details > summary .large,
+.sidebar-content ul.top-level > li > a.large {
+	font-family: var(--fc-font-heading);
+	font-size: 0.9375rem;
+	font-weight: 700;
+	letter-spacing: 0;
+	color: var(--sl-color-white);
+}
+.sidebar-content details details > summary .large {
+	font-size: 0.875rem;
+	font-weight: 600;
+	color: var(--sl-color-gray-1);
+}
+.sidebar-content ul ul li {
+	margin-inline-start: 0.5rem;
+	border-inline-start: 2px solid var(--sl-color-hairline);
+	padding-inline-start: 0;
+}
+.sidebar-content ul ul li:has(> a[aria-current='page']) {
+	border-inline-start-color: var(--sl-color-accent);
+}
+.sidebar-content a {
+	border-radius: 0 0.375rem 0.375rem 0;
+	padding: 0.3125rem 0.75rem;
+	font-size: 0.875rem;
+	line-height: 1.45;
+	color: var(--sl-color-gray-3);
+}
+.sidebar-content ul.top-level > li > a {
+	border-radius: 0.375rem;
+	padding-inline: 0.5rem;
+}
+.sidebar-content a:hover,
+.sidebar-content a:focus-visible {
+	color: var(--sl-color-white);
+}
+.sidebar-content a[aria-current='page'],
+.sidebar-content a[aria-current='page']:hover,
+.sidebar-content a[aria-current='page']:focus {
+	background: var(--fc-tint);
+	color: var(--sl-color-text-accent);
+	font-weight: 600;
+}
+.sidebar-content ul.top-level > li > a[aria-current='page'].large {
+	color: var(--sl-color-text-accent);
+}
+
+/* ---- Page column: centred between the sidebar and the table of contents -------------------- */
+
+.content-panel {
+	padding-block: 1.5rem;
+}
+.content-panel:first-of-type {
+	padding-top: 3rem;
+}
+.content-panel + .content-panel {
+	border-top: 0;
+	padding-top: 0.5rem;
+}
+@media (min-width: 72rem) {
+	:root[data-has-sidebar][data-has-toc] .main-pane {
+		--sl-content-margin-inline: auto;
+		width: calc(100% - var(--fc-toc-width));
+	}
+	.right-sidebar-container {
+		width: var(--fc-toc-width);
+	}
+	.right-sidebar {
+		border-inline-start: 0;
+		width: var(--fc-toc-width);
+	}
+	.right-sidebar-panel .sl-container {
+		width: auto;
+	}
+}
+
+.fc-eyebrow {
+	margin: 0 0 0.5rem;
+	font-family: var(--sl-font-mono);
+	font-size: 0.75rem;
+	font-weight: 600;
+	letter-spacing: 0.08em;
+	text-transform: uppercase;
+	color: var(--sl-color-text-accent);
+}
+h1#_top {
+	margin-top: 0;
+	font-family: var(--fc-font-heading);
+	font-size: var(--sl-text-h1);
+	line-height: 1.1;
+	font-weight: 600;
+	letter-spacing: -0.02em;
+	color: var(--sl-color-white);
+}
+.fc-lede {
+	margin: 1rem 0 0;
+	font-size: 1.125rem;
+	line-height: 1.6;
+	color: var(--sl-color-gray-2);
+}
+.fc-showing {
+	display: none;
+	margin: 1.25rem 0 0;
+	font-size: 0.8125rem;
+	color: var(--sl-color-gray-3);
+}
+.fc-showing > span {
+	display: none;
+	align-items: center;
+	gap: 0.625rem;
+}
+.fc-showing-chip {
+	border-radius: 999px;
+	padding: 0.25rem 0.75rem;
+	background: var(--fc-tint);
+	color: var(--sl-color-text-accent);
+}
+:root[data-product='frameworks']:has(.sl-markdown-content .fc-langtabs[data-langs~='Go'][data-langs~='Java']) .fc-showing {
+	display: block;
+}
+:root[data-lang='Go'] .fc-showing > [data-for-lang='Go'],
+:root[data-lang='Java'] .fc-showing > [data-for-lang='Java'] {
+	display: flex;
+}
+
+/* ---- Prose --------------------------------------------------------------------------------- */
+
+.sl-markdown-content :is(h1, h2, h3, h4, h5, h6) {
+	font-family: var(--fc-font-heading);
+	font-weight: 600;
+	letter-spacing: -0.01em;
+}
+/* A section starts under a rule, with room above it. */
+.sl-markdown-content .sl-heading-wrapper.level-h2 {
+	margin-top: 3.5rem;
+	border-top: 1px solid var(--sl-color-hairline);
+	padding-top: 2.5rem;
+}
+.sl-markdown-content > .sl-heading-wrapper.level-h2:first-child {
+	margin-top: 0;
+	border-top: 0;
+	padding-top: 0;
+}
+.sl-markdown-content .sl-heading-wrapper.level-h3 {
+	margin-top: 2.5rem;
+}
+.sl-markdown-content .sl-heading-wrapper + * {
+	margin-top: 1.25rem;
+}
+.sl-markdown-content :is(p, li) {
+	color: var(--sl-color-gray-2);
+}
+.sl-markdown-content strong {
+	color: var(--sl-color-white);
+	font-weight: 600;
+}
+.sl-markdown-content a:not(:where(.not-content *)) {
+	color: var(--sl-color-text-accent);
+	font-weight: 500;
+	text-decoration-color: var(--fc-tint-line);
+	text-underline-offset: 3px;
+}
+.sl-markdown-content a:not(:where(.not-content *)):hover {
+	text-decoration-color: currentColor;
+}
+.sl-markdown-content :not(pre) > code:not(:where(.not-content *)) {
+	border-radius: 0.25rem;
+	padding: 0.0625rem 0.3125rem;
+	background: var(--fc-chip);
+	color: var(--sl-color-white);
+	font-size: 0.86em;
+}
+.sl-markdown-content table:not(:where(.not-content *)) {
+	font-size: 0.9375rem;
+	line-height: 1.6;
+}
+.sl-markdown-content th:not(:where(.not-content *)) {
+	border-bottom: 1px solid var(--sl-color-hairline);
+	font-family: var(--sl-font-mono);
+	font-size: 0.6875rem;
+	font-weight: 600;
+	letter-spacing: 0.08em;
+	text-transform: uppercase;
+	color: var(--sl-color-gray-3);
+}
+.sl-markdown-content td:not(:where(.not-content *)) {
+	border-bottom: 1px solid var(--sl-color-hairline);
+	padding-block: 0.875rem;
+	vertical-align: top;
+}
+.sl-markdown-content tr:nth-child(2n):not(:where(.not-content *)) {
+	background: transparent;
+}
+
+/* A note is a tinted box, not a bar down the side. */
+.starlight-aside {
+	border: 1px solid var(--sl-color-hairline);
+	border-radius: 0.625rem;
+	padding: 1rem 1.125rem;
+}
+.starlight-aside--note,
+.starlight-aside--tip {
+	border-color: var(--fc-tint-line);
+	border-inline-start-width: 1px;
+	background: var(--fc-tint);
+}
+
+/* ---- Go/Java tabs on a framework page: the language is chosen in the header ----------------- */
+
+:root[data-product='frameworks'][data-lang='Go'] .fc-langtabs[data-langs~='Go'] .tablist-wrapper,
+:root[data-product='frameworks'][data-lang='Java'] .fc-langtabs[data-langs~='Java'] .tablist-wrapper {
+	display: none;
+}
+:root[data-product='frameworks'] .fc-langtabs[data-langs~='Go'][data-langs~='Java'] [role='tabpanel'] {
+	margin-top: 0;
+}
+
+/* ---- Code blocks --------------------------------------------------------------------------- */
+
+.expressive-code {
+	margin-block: 1.25rem;
+}
+.expressive-code .frame {
+	--header-border-radius: 0.625rem;
+	box-shadow: none;
+}
+/* A block without a title of its own is headed by its language (the names are listed below). */
+.expressive-code .frame:not(.has-title):not(.is-terminal) > figcaption.header:has(+ pre:not([data-language='text'], [data-language='plaintext'])) {
+	display: flex;
+	align-items: center;
+	gap: 0.5rem;
+	border: 1px solid var(--fc-code-line);
+	border-bottom: 0;
+	border-radius: 0.625rem 0.625rem 0 0;
+	padding: 0.5625rem 1.25rem;
+	background: var(--fc-code-bg);
+	font-family: var(--sl-font-mono);
+	font-size: 0.75rem;
+	line-height: 1.4;
+	color: var(--fc-code-muted);
+}
+.expressive-code .frame:not(.has-title):not(.is-terminal) > figcaption.header:has(+ pre:not([data-language='text'], [data-language='plaintext']))::before {
+	content: 'Code';
+}
+.expressive-code .frame:not(.has-title):not(.is-terminal) > figcaption.header:has(+ pre:not([data-language='text'], [data-language='plaintext'])) + pre {
+	border-top-color: var(--fc-code-line);
+	border-start-start-radius: 0;
+	border-start-end-radius: 0;
+}
+.expressive-code .frame:not(.has-title):not(.is-terminal) > figcaption.header:has(+ pre[data-language='go'])::before {
+	content: 'Go';
+}
+.expressive-code .frame:not(.has-title):not(.is-terminal) > figcaption.header:has(+ pre[data-language='java'])::before {
+	content: 'Java';
+}
+.expressive-code .frame:not(.has-title):not(.is-terminal) > figcaption.header:has(+ pre[data-language='ts'])::before {
+	content: 'TypeScript';
+}
+.expressive-code .frame:not(.has-title):not(.is-terminal) > figcaption.header:has(+ pre[data-language='typescript'])::before {
+	content: 'TypeScript';
+}
+.expressive-code .frame:not(.has-title):not(.is-terminal) > figcaption.header:has(+ pre[data-language='tsx'])::before {
+	content: 'TypeScript';
+}
+.expressive-code .frame:not(.has-title):not(.is-terminal) > figcaption.header:has(+ pre[data-language='js'])::before {
+	content: 'JavaScript';
+}
+.expressive-code .frame:not(.has-title):not(.is-terminal) > figcaption.header:has(+ pre[data-language='javascript'])::before {
+	content: 'JavaScript';
+}
+.expressive-code .frame:not(.has-title):not(.is-terminal) > figcaption.header:has(+ pre[data-language='php'])::before {
+	content: 'PHP';
+}
+.expressive-code .frame:not(.has-title):not(.is-terminal) > figcaption.header:has(+ pre[data-language='blade'])::before {
+	content: 'Blade';
+}
+.expressive-code .frame:not(.has-title):not(.is-terminal) > figcaption.header:has(+ pre[data-language='json'])::before {
+	content: 'JSON';
+}
+.expressive-code .frame:not(.has-title):not(.is-terminal) > figcaption.header:has(+ pre[data-language='jsonc'])::before {
+	content: 'JSON';
+}
+.expressive-code .frame:not(.has-title):not(.is-terminal) > figcaption.header:has(+ pre[data-language='yaml'])::before {
+	content: 'YAML';
+}
+.expressive-code .frame:not(.has-title):not(.is-terminal) > figcaption.header:has(+ pre[data-language='toml'])::before {
+	content: 'TOML';
+}
+.expressive-code .frame:not(.has-title):not(.is-terminal) > figcaption.header:has(+ pre[data-language='sql'])::before {
+	content: 'SQL';
+}
+.expressive-code .frame:not(.has-title):not(.is-terminal) > figcaption.header:has(+ pre[data-language='rust'])::before {
+	content: 'Rust';
+}
+.expressive-code .frame:not(.has-title):not(.is-terminal) > figcaption.header:has(+ pre[data-language='xml'])::before {
+	content: 'XML';
+}
+.expressive-code .frame:not(.has-title):not(.is-terminal) > figcaption.header:has(+ pre[data-language='kotlin'])::before {
+	content: 'Kotlin';
+}
+.expressive-code .frame:not(.has-title):not(.is-terminal) > figcaption.header:has(+ pre[data-language='swift'])::before {
+	content: 'Swift';
+}
+.expressive-code .frame:not(.has-title):not(.is-terminal) > figcaption.header:has(+ pre[data-language='python'])::before {
+	content: 'Python';
+}
+.expressive-code .frame:not(.has-title):not(.is-terminal) > figcaption.header:has(+ pre[data-language='http'])::before {
+	content: 'HTTP';
+}
+.expressive-code .frame:not(.has-title):not(.is-terminal) > figcaption.header:has(+ pre[data-language='env'])::before {
+	content: 'Environment';
+}
+.expressive-code .frame:not(.has-title):not(.is-terminal) > figcaption.header:has(+ pre[data-language='templ'])::before {
+	content: 'templ';
+}
+.expressive-code .frame:not(.has-title):not(.is-terminal) > figcaption.header:has(+ pre[data-language='vue'])::before {
+	content: 'Vue';
+}
+.expressive-code .frame:not(.has-title):not(.is-terminal) > figcaption.header:has(+ pre[data-language='css'])::before {
+	content: 'CSS';
+}
+.expressive-code .frame:not(.has-title):not(.is-terminal) > figcaption.header:has(+ pre[data-language='html'])::before {
+	content: 'HTML';
+}
+.expressive-code pre > code {
+	padding-block: 1rem;
+}
+.expressive-code .frame:not(.has-title):not(.is-terminal) .copy {
+	inset-block-start: 0.1875rem;
+}
+.expressive-code .copy button {
+	opacity: 0.7;
+}
+
+/* ---- Table of contents and the links at the foot of a page ---------------------------------- */
+
+.right-sidebar-panel h2 {
+	font-family: var(--sl-font-mono);
+	font-size: 0.6875rem;
+	font-weight: 600;
+	letter-spacing: 0.08em;
+	text-transform: uppercase;
+	color: var(--sl-color-gray-3);
+}
+.pagination-links a {
+	border-color: var(--sl-color-hairline);
+	box-shadow: none;
+}
+.pagination-links a:hover {
+	border-color: var(--sl-color-accent);
+}
+.pagination-links .link-title {
+	font-size: 1rem;
+	font-weight: 600;
+	color: var(--sl-color-text-accent);
+}
+
+/* ---- Home: a door for each product, then the SDKs ----------------------------------------------- */
+
+.hero {
+	padding-block: 3.5rem 2.5rem;
+}
+.hero h1 {
+	font-family: var(--fc-font-heading);
+	font-size: clamp(2.25rem, 4vw, 3.25rem);
+	font-weight: 600;
+	letter-spacing: -0.025em;
+}
+.hero .tagline {
+	max-width: 44rem;
+	font-size: 1.125rem;
+	line-height: 1.6;
+	color: var(--sl-color-gray-2);
+}
+.fc-doors {
+	display: grid;
+	gap: 1rem;
+	grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+}
+.fc-door {
+	display: flex;
+	flex-direction: column;
+	gap: 0.5rem;
+	border: 1px solid var(--sl-color-hairline);
+	border-radius: 0.75rem;
+	padding: 1.5rem;
+	background: var(--sl-color-gray-7);
+	text-decoration: none;
+	transition: border-color 0.15s;
+}
+.fc-door:hover {
+	border-color: var(--sl-color-accent);
+}
+.fc-door-kicker,
+.fc-sdk-label {
+	font-family: var(--sl-font-mono);
+	font-size: 0.6875rem;
+	font-weight: 600;
+	letter-spacing: 0.08em;
+	text-transform: uppercase;
+	color: var(--sl-color-text-accent);
+}
+.fc-door-title {
+	font-family: var(--fc-font-heading);
+	font-size: 1.375rem;
+	font-weight: 600;
+	letter-spacing: -0.01em;
+	color: var(--sl-color-white);
+}
+.fc-door-text {
+	flex: 1;
+	font-size: 0.9375rem;
+	line-height: 1.6;
+	color: var(--sl-color-gray-2);
+}
+.fc-door-links {
+	margin-top: 0.5rem;
+	border-top: 1px solid var(--sl-color-hairline);
+	padding-top: 0.875rem;
+	font-size: 0.8125rem;
+	color: var(--sl-color-gray-3);
+}
+.fc-sdk-strip {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.5rem;
+	margin-top: 1rem;
+	border: 1px solid var(--sl-color-hairline);
+	border-radius: 0.75rem;
+	padding: 0.875rem 1.5rem;
+}
+.fc-sdk-label {
+	margin-inline-end: 0.75rem;
+}
+.fc-sdk-strip a {
+	border-radius: 999px;
+	padding: 0.25rem 0.875rem;
+	background: var(--fc-chip);
+	color: var(--sl-color-white);
+	font-size: 0.875rem;
+	font-weight: 500;
+	text-decoration: none;
+}
+.fc-sdk-strip a:hover {
+	background: var(--fc-tint);
+	color: var(--sl-color-text-accent);
+}
+.fc-sdk-strip a.fc-sdk-all {
+	margin-inline-start: auto;
+	background: none;
+	color: var(--sl-color-text-accent);
+}

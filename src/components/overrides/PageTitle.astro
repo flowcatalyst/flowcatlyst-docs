@@ -1,0 +1,54 @@
+---
+// The top of a page: where it sits (the sidebar group it is in), its title, its description as a
+// lead sentence, and on a framework page with Go/Java tabs, which language is showing.
+import type { StarlightRouteData } from '@astrojs/starlight/route-data';
+import { locate } from '../../nav.mjs';
+
+type Entry = StarlightRouteData['sidebar'][number];
+
+// Starlight's id for the page title: the table of contents and the skip link point at it.
+const PAGE_TITLE_ID = '_top';
+const route = Astro.locals.starlightRoute;
+const { title, description } = route.entry.data;
+const place = locate(route.id);
+
+// The innermost sidebar group holding this page; the section's name when it is in none.
+function groupOf(entries: Entry[], inside?: string): string | undefined {
+	for (const e of entries) {
+		if (e.type === 'link') {
+			if (e.isCurrent) return inside;
+		} else {
+			const found = groupOf(e.entries, e.label);
+			if (found) return found;
+		}
+	}
+	return undefined;
+}
+const eyebrow = place ? (groupOf(route.sidebar) ?? place.tab.label) : undefined;
+const languages = place?.product.languages?.filter((l) => !l.soon) ?? [];
+---
+
+{eyebrow && <p class="fc-eyebrow">{eyebrow}</p>}
+<h1 id={PAGE_TITLE_ID}>{title}</h1>
+{description && <p class="fc-lede">{description}</p>}
+{
+	languages.length > 1 && (
+		<p class="fc-showing">
+			{languages.map((l) => (
+				<span data-for-lang={l.label}>
+					<span class="fc-showing-chip">
+						Showing <strong>{l.label}</strong>
+					</span>
+					<span class="fc-showing-also">
+						Also in{' '}
+						{languages
+							.filter((o) => o !== l)
+							.map((o) => o.label)
+							.join(', ')}
+						: switch in the header
+					</span>
+				</span>
+			))}
+		</p>
+	)
+}

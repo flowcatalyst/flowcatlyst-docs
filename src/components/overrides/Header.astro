@@ -1,0 +1,166 @@
+---
+// The site header: the products in the first row, the current product's sections in the second.
+// The data is src/nav.mjs. A framework page also gets the language switch, which is the same
+// choice as the synced Go/Java tabs (one localStorage key), so it follows the reader everywhere.
+import Search from 'virtual:starlight/components/Search';
+import SocialIcons from 'virtual:starlight/components/SocialIcons';
+import ThemeSelect from 'virtual:starlight/components/ThemeSelect';
+import { products, locate } from '../../nav.mjs';
+
+const place = locate(Astro.locals.starlightRoute.id);
+const current = place?.product;
+const languages = current?.languages;
+const frameworks = products.find((p) => p.languages);
+---
+
+<div class="fc-bar">
+	<a class="fc-brand" href="/" aria-label="FlowCatalyst documentation, home">
+		<svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true">
+			<rect width="24" height="24" rx="6" fill="#0967d2"></rect>
+			<path d="M6.5 7.5h11M6.5 12h7.5M6.5 16.5h4" stroke="#fff" stroke-width="2.2" stroke-linecap="round" fill="none"></path>
+		</svg>
+		<span class="fc-wordmark">Flow<span>Catalyst</span></span>
+		<span class="fc-docs">Docs</span>
+	</a>
+
+	<nav class="fc-products print:hidden" aria-label="Products">
+		{
+			products.map((p) =>
+				p.languages ? (
+					<details class="fc-menu">
+						<summary class:list={['fc-product', { on: p === current }]} aria-current={p === current ? 'true' : undefined}>
+							{p.label}
+							<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+								<path d="M2.5 4.5 6 8l3.5-3.5" stroke="currentColor" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-linejoin="round" />
+							</svg>
+						</summary>
+						<div class="fc-menu-panel">
+							{p.languages.map((l) =>
+								l.soon ? (
+									<div class="fc-menu-item">
+										<span class="fc-menu-title">
+											{l.label} <span class="fc-soon">docs to come</span>
+										</span>
+										<span class="fc-menu-blurb">{l.blurb}</span>
+									</div>
+								) : (
+									<a class="fc-menu-item" href={p.href} data-fc-lang={l.label}>
+										<span class="fc-menu-title">{l.label}</span>
+										<span class="fc-menu-blurb">{l.blurb}</span>
+									</a>
+								),
+							)}
+						</div>
+					</details>
+				) : (
+					<a class:list={['fc-product', { on: p === current }]} href={p.href} aria-current={p === current ? 'true' : undefined}>
+						{p.label}
+					</a>
+				),
+			)
+		}
+	</nav>
+
+	<div class="fc-tools print:hidden">
+		<Search />
+		<div class="fc-desktop"><ThemeSelect /></div>
+		<div class="fc-desktop fc-social"><SocialIcons /></div>
+	</div>
+</div>
+
+{
+	current && (
+		<div class="fc-subnav print:hidden">
+			{languages && (
+				<div class="fc-langs" role="group" aria-label="Framework language">
+					{languages.map((l) =>
+						l.soon ? (
+							<span class="fc-lang soon" title="Documentation to come">
+								{l.label}
+							</span>
+						) : (
+							<button class="fc-lang" type="button" data-fc-lang={l.label} aria-pressed="false">
+								{l.label}
+							</button>
+						),
+					)}
+				</div>
+			)}
+			<nav class="fc-tabs" aria-label={`${current.label} sections`}>
+				{current.tabs.map((t) => (
+					<a class:list={['fc-tab', { on: t === place.tab }]} href={t.href} aria-current={t === place.tab ? 'true' : undefined}>
+						{t.label}
+					</a>
+				))}
+			</nav>
+		</div>
+	)
+}
+
+{/* Before the page paints: which product this is, and the language the reader chose. */}
+<script is:inline define:vars={{ product: current?.id ?? '', langs: (frameworks?.languages ?? []).filter((l) => !l.soon).map((l) => l.label) }}>
+	(() => {
+		const key = 'starlight-synced-tabs__lang';
+		const root = document.documentElement;
+		let stored = null;
+		try {
+			stored = localStorage.getItem(key);
+		} catch {}
+		const lang = langs.includes(stored) ? stored : langs[0];
+		root.dataset.product = product;
+		root.dataset.lang = lang;
+		document.querySelectorAll('button[data-fc-lang]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.fcLang === lang)));
+	})();
+</script>
+
+<script>
+	const key = 'starlight-synced-tabs__lang';
+	const root = document.documentElement;
+
+	function show(lang: string) {
+		root.dataset.lang = lang;
+		document.querySelectorAll<HTMLElement>('button[data-fc-lang]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.fcLang === lang)));
+	}
+
+	function choose(lang: string) {
+		try {
+			localStorage.setItem(key, lang);
+		} catch {}
+		show(lang);
+		// One click on a synced tab moves every tab group on the page (Starlight does the rest).
+		const tab = [...document.querySelectorAll<HTMLElement>('starlight-tabs[data-sync-key="lang"] [role="tab"]')].find(
+			(t) => t.textContent?.trim() === lang && t.getAttribute('aria-selected') !== 'true',
+		);
+		if (tab) {
+			const y = window.scrollY;
+			tab.click();
+			tab.blur();
+			window.scrollTo({ top: y, behavior: 'instant' });
+		}
+	}
+
+	document.querySelectorAll<HTMLElement>('[data-fc-lang]').forEach((el) => {
+		el.addEventListener('click', () => choose(el.dataset.fcLang!));
+	});
+
+	// A tab clicked in the page is the same choice: keep the header in step.
+	document.addEventListener('click', (e) => {
+		const tab = (e.target as HTMLElement).closest?.('starlight-tabs[data-sync-key="lang"] [role="tab"]');
+		const label = tab?.textContent?.trim();
+		if (label && document.querySelector(`button[data-fc-lang="${label}"]`)) show(label);
+	});
+
+	// The Frameworks menu closes on a click outside it and on Escape.
+	const menus = [...document.querySelectorAll<HTMLDetailsElement>('details.fc-menu')];
+	document.addEventListener('click', (e) => {
+		for (const m of menus) if (m.open && !m.contains(e.target as Node)) m.open = false;
+	});
+	document.addEventListener('keydown', (e) => {
+		if (e.key !== 'Escape') return;
+		for (const m of menus) {
+			if (!m.open) continue;
+			m.open = false;
+			m.querySelector('summary')?.focus();
+		}
+	});
+</script>

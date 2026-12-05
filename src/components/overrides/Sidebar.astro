@@ -1,0 +1,20 @@
+---
+// Starlight's sidebar, with the products on top in the phone menu (the header has no room for
+// them there). The pages listed are already only the current section's: see src/routeData.ts.
+import Default from '@astrojs/starlight/components/Sidebar.astro';
+import { products, locate } from '../../nav.mjs';
+
+const current = locate(Astro.locals.starlightRoute.id)?.product;
+---
+
+<nav class="fc-mobile-products md:sl-hidden" aria-label="Products">
+	{
+		products.map((p) => (
+			<a class:list={{ on: p === current }} href={p.href} aria-current={p === current ? 'true' : undefined}>
+				{p.label}
+			</a>
+		))
+	}
+</nav>
+
+<Default><slot /></Default>
