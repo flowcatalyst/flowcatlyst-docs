@@ -45,6 +45,7 @@ export default defineConfig({
 				Sidebar: './src/components/overrides/Sidebar.astro',
 				ThemeSelect: './src/components/overrides/ThemeSelect.astro',
 				PageTitle: './src/components/overrides/PageTitle.astro',
+				MarkdownContent: './src/components/overrides/MarkdownContent.astro',
 			},
 			// Code blocks are navy in both themes, with one highlighting theme.
 			expressiveCode: {

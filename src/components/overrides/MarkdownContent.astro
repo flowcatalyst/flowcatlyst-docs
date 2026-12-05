@@ -1,0 +1,22 @@
+---
+// Starlight's page body, plus one script: a long name in code inside a table cell (an environment
+// variable, a path) may wrap after "_", "/", "." or ":", so it does not set the width of its
+// column. Without the script the stylesheet lets such a name break anywhere (redesign.css).
+import Default from '@astrojs/starlight/components/MarkdownContent.astro';
+---
+
+<Default><slot /></Default>
+
+<script>
+	for (const code of document.querySelectorAll('.sl-markdown-content td code')) {
+		const text = code.textContent ?? '';
+		if (code.children.length > 0 || text.length < 16) continue;
+		const parts = text.split(/(?<=[_/.:])/);
+		if (parts.length < 2) continue;
+		code.textContent = '';
+		parts.forEach((part, i) => {
+			if (i > 0) code.append(document.createElement('wbr'));
+			code.append(part);
+		});
+	}
+</script>
