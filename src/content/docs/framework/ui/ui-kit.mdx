@@ -150,9 +150,10 @@ its templates. Tailwind runs as a standalone CLI, so no Node is needed in the ap
 
 Theming follows Nuxt UI. Three layers:
 
-- **Colour aliases.** `nuxtUiOptions()` maps Nuxt UI's aliases to Tailwind palettes: `primary` emerald,
+- **Colour aliases.** `nuxtUiOptions()` maps Nuxt UI's aliases to Tailwind palettes: `primary` blue,
   `secondary` blue, `success` green, `info` sky, `warning` orange, `error` red, `neutral` slate. Change them
-  with `nuxtUiOptions({ colors: { primary: "blue" } })`. `icons: [...]` adds icons that are named only at
+  with `nuxtUiOptions({ colors: { primary: "indigo" } })`. The alias's own colour (`--ui-primary` and the
+  others) is set by `theme.css` to the kit's value, the brand's blue; the palette gives the numbered shades. `icons: [...]` adds icons that are named only at
   run time.
 - **Tokens.** `@flowcatalyst/ui/theme.css` sets Nuxt UI's own `--ui-*` variables (text, background, border,
   radius, and the aliases for light and dark), the IBM Plex Sans font, and the navy palette

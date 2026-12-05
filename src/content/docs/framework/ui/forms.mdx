@@ -388,8 +388,8 @@ const body: IngestionBody = exactOutput(zIngestionBody.parse(form));
 ## Badge colours and contrast
 
 `FwStatusBadge` is solid by default and every solid colour passes WCAG AA. The `soft` and `subtle`
-variants put the colour's text on its own 10 % tint. For success and warning that is slightly under 4.5:1
-(4.38 and 4.48), so the package's theme (`fcComponentTheme.badge`) draws those two variants' text one shade darker
+variants put the colour's text on its own 10 % tint. For success and warning that is under 4.5:1
+(4.35 and 4.03), so the package's theme (`fcComponentTheme.badge`) draws those two variants' text one shade darker
 in the light theme (green-800 and orange-800, both above 7:1). The dark theme keeps the alias. A test pins the
 ratios.
 

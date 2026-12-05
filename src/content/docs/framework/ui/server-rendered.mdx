@@ -758,6 +758,13 @@ the defaults for light and dark. That list is a stable contract. The kit's class
 in its templates are not: they move to semantic `fc-*` classes before 1.0, so a theme that targets classes would
 break, and one that sets tokens will not.
 
+The defaults are the kit's own look: the brand's blue as the primary colour and navy text in both modes, a 14px
+root with controls and table text at 13px, 6px controls and 12px cards, and a status (a tag, a badge) drawn as a
+tint with a darker text of its hue. White on every solid colour reads 4.5:1 or better in the light mode, and a
+form control's border 3:1. The default values may still be refined before 1.0; the names will not change. (Until
+framework commit `6a7a1c8a` the defaults were an emerald primary on a 12.6px root; an application's theme written
+then keeps working.)
+
 Choose by how far the look must change:
 
 - **The application's colours, fonts and radii:** an application theme, one CSS file of token values.
@@ -773,14 +780,21 @@ kit's example is `ui-kit/theme/example-theme.css`:
 
 ```css
 :root {
-  --fc-radius-control: 6px;
-  --radius-md: 6px;
+  --fc-radius-control: 3px;
+  --radius-md: 3px;
   --primary: #4f46e5;
   --primary-hover: #4338ca;
   --primary-foreground: #ffffff;
   --ring: #6366f1;
+  --fc-primary-tint: #eef2ff;
+  --fc-tag-primary-bg: #eef2ff;
+  --fc-tag-primary-fg: #4338ca;
 }
 ```
+
+A theme that changes `--primary` sets its companions with it, as the example does: the hover colour, the
+foreground, the ring, the tint, and the primary tag's pair (`--fc-tag-primary-bg`, `--fc-tag-primary-fg`). Without
+the pair, a primary badge keeps the kit's blue while the buttons take yours.
 
 <LangTabs>
 <TabItem label="Go">
@@ -1310,8 +1324,8 @@ jar of JTE template sources for calling kit templates with `@template` (call `Ki
 instead), and kit templates are not hot-reloaded, because the build compiles them. The platform's own `/ui` console
 is built on this module (`go/ui`), including its brand theming.
 
-Known accessibility findings come from the kit's spec and theme, not from either module: axe reports an
-`aria-label` on the disabled paginator's `<span>` elements, and colour contrast for white on the primary colour
-(3.35:1), the success and info badges (and the destructive badge in dark mode), the page subtitle and the outline
-Filters button. The browser check pins them as a ratchet: a new rule broken, or more elements breaking one, fails
-the check. Fixing them means changing the kit's tokens or specs and fixtures together.
+One known accessibility finding comes from the kit's spec, not from either module: axe reports an `aria-label`
+on the disabled paginator's `<span>` elements. The browser check pins it as a ratchet: a new rule broken, or more
+elements breaking one, fails the check. The colour-contrast findings of the earlier default look (white on the
+primary colour at 3.35:1, the status badges, the page subtitle, the outline Filters button) are gone with the
+kit's own look: the check allows none.
