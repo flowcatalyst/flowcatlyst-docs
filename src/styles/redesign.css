@@ -878,3 +878,143 @@ h1#_top {
 	background: none;
 	color: var(--sl-color-text-accent);
 }
+
+/* ---- Diagrams: a button opens one in a dialog the size of the window ------------------------ */
+/* The frame, the button and the dialog are made by the script in overrides/MarkdownContent.astro. */
+
+.fc-diagram {
+	position: relative;
+	margin-block: 2rem;
+}
+.fc-diagram > pre.mermaid {
+	margin: 0;
+	cursor: zoom-in;
+}
+.sl-markdown-content .fc-diagram-open {
+	/* Across the top edge: the part inside the frame is the diagram's own padding, so the button
+	   never covers a node. */
+	position: absolute;
+	top: -0.75rem;
+	right: 0.5rem;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 1.75rem;
+	height: 1.75rem;
+	margin: 0;
+	border: 1px solid var(--sl-color-hairline);
+	border-radius: 0.4375rem;
+	background: var(--sl-color-black);
+	color: var(--sl-color-gray-3);
+	cursor: pointer;
+}
+.fc-diagram:hover .fc-diagram-open,
+.fc-diagram-open:focus-visible {
+	color: var(--sl-color-text-accent);
+	border-color: var(--fc-tint-line);
+}
+/* No button until the diagram is drawn. */
+.fc-diagram:not(:has(> pre[data-processed])) .fc-diagram-open {
+	display: none;
+}
+
+dialog.fc-zoom {
+	position: fixed;
+	inset: 0;
+	width: 100vw;
+	height: 100dvh;
+	max-width: none;
+	max-height: none;
+	margin: 0;
+	padding: 0;
+	border: 0;
+	background: var(--sl-color-black);
+	color: var(--sl-color-gray-2);
+}
+dialog.fc-zoom[open] {
+	display: flex;
+	flex-direction: column;
+}
+:root:has(dialog.fc-zoom[open]) {
+	overflow: hidden;
+}
+.fc-zoom-bar {
+	display: flex;
+	align-items: center;
+	justify-content: flex-end;
+	gap: 0.25rem;
+	padding: 0.625rem 1rem;
+	border-bottom: 1px solid var(--sl-color-hairline);
+}
+.fc-zoom-hint {
+	margin-inline-end: auto;
+	color: var(--sl-color-gray-3);
+	font-size: 0.8125rem;
+}
+.fc-zoom-bar button {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	min-width: 2.25rem;
+	height: 2.25rem;
+	border: 1px solid var(--sl-color-hairline);
+	border-radius: 0.5rem;
+	background: none;
+	color: var(--sl-color-gray-2);
+	font: 500 0.8125rem var(--sl-font);
+	cursor: pointer;
+}
+.fc-zoom-bar button:hover {
+	border-color: var(--fc-tint-line);
+	background: var(--fc-tint);
+	color: var(--sl-color-text-accent);
+}
+.fc-zoom-bar .fc-zoom-readout {
+	min-width: 4rem;
+	font-variant-numeric: tabular-nums;
+}
+.fc-zoom-bar .fc-zoom-close {
+	margin-inline-start: 0.75rem;
+}
+.fc-zoom-stage {
+	flex: 1;
+	display: flex;
+	min-height: 0;
+	padding: 1.5rem;
+	overflow: auto;
+	cursor: grab;
+	user-select: none;
+}
+.fc-zoom-stage:focus {
+	outline: none;
+}
+.fc-zoom-stage.dragging {
+	cursor: grabbing;
+}
+/* Auto margins centre the diagram and, unlike centring the flex line, leave every edge reachable
+   by scrolling once it is larger than the window. */
+dialog.fc-zoom .fc-zoom-stage > pre.mermaid {
+	flex: none;
+	display: block;
+	margin: auto;
+	padding: 0;
+	overflow: visible;
+	background: none;
+	cursor: inherit;
+}
+dialog.fc-zoom .fc-zoom-stage > pre.mermaid svg {
+	display: block;
+	width: var(--fc-zoom-width) !important;
+	max-width: none !important;
+	height: auto !important;
+}
+@media (max-width: 40rem) {
+	.fc-zoom-hint {
+		display: none;
+	}
+}
+@media print {
+	.fc-diagram-open {
+		display: none;
+	}
+}

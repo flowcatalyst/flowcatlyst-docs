@@ -91,6 +91,10 @@ flowchart LR
 
 Keep diagrams small. Say in the text what the diagram shows, because search does not index diagram text.
 
+Every diagram gets a button (top right, or a click on the diagram) that opens it in a dialog the size of the
+window, where the reader can zoom and drag it. That helps with a diagram the column makes small; it is not a
+reason to draw a large one.
+
 ## Interactive components
 
 Vue components live in `src/components/`. Use them only where they add real value, mount them with `client:visible`, and always give the page a static fallback (a table or code block) so it works without JavaScript and stays searchable. The TSID decoder on `reference/identifiers` is the reference example.
