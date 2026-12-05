@@ -155,8 +155,8 @@ export const products = [
 		// The languages of the framework. One without pages yet is shown, not linked.
 		languages: [
 			{ label: 'Go', blurb: 'The standard library is most of the framework' },
-			{ label: 'Java', blurb: 'Java 25, modules wired in code, no reflection' },
-			{ label: 'Rust', blurb: 'A second implementation of the same contracts', soon: true },
+			{ label: 'Java', blurb: 'Java 25, linear Declare -> Build, no reflection' },
+			{ label: 'Rust', blurb: 'Peer implementation of the same contracts (core, data, locks, object stores, write path)' },
 		],
 		tabs: [
 			{ label: 'Guide', sidebar: 'frameworks-guide' },

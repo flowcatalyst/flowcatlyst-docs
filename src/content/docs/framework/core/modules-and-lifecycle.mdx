@@ -1,19 +1,22 @@
 ---
 title: "Modules and lifecycle"
-description: "How an application is assembled and started: modules and services in Java, declare and build in Go, the start-up and shutdown order, health checks, commands and migrations."
+description: "How an application is assembled and started: linear Declare -> Build across Go, Java and Rust, the start-up and shutdown order, health checks, commands and migrations."
 sources:
   - "fw:framework-core/src/main/java/io/flowcatalyst/framework/core/Health.java"
   - "fw:framework-core/src/main/java/io/flowcatalyst/framework/config/EnvironmentVariables.java"
   - "fw:docs/contracts/core.md"
-  - "fw:framework-core/src/main/java/io/flowcatalyst/framework/core/AppBuilder.java"
-  - "fw:framework-core/src/main/java/io/flowcatalyst/framework/core/Launch.java"
+  - "fw:framework-core/src/main/java/io/flowcatalyst/framework/core/App.java"
+  - "fw:framework-core/src/main/java/io/flowcatalyst/framework/core/AppOptions.java"
+  - "fw:framework-core/src/main/java/io/flowcatalyst/framework/core/Declarer.java"
+  - "fw:framework-core/src/main/java/io/flowcatalyst/framework/core/Boot.java"
+  - "fw:framework-core/src/main/java/io/flowcatalyst/framework/core/Running.java"
   - "fw:go/fw/app.go"
   - "fw:go/fw/boot.go"
   - "fw:go/fw/launch.go"
   - "fw:go/fw/health.go"
   - "fw:go/fw/tsid.go"
   - "fw:go/database/migrations.go"
-  - "fw:docs/framework-plumbing.md"
+  - "fw:rust/crates/fw-core/src/lib.rs"
   - "fw:examples/locks-demo"
   - "fw:go/examples/locks-demo"
 ---
@@ -28,82 +31,78 @@ noticed at the first request that reads it, hours after the deployment looked he
 before anyone checked the URL it was given; at shutdown the database closes while a background loop
 is still using it; and a test cannot swap one service without rebuilding everything.
 
-The framework assembles an application in one fixed sequence instead. Every part says up front what
-it needs, every setting is checked before anything connects, every problem is reported at once, and
-shutdown runs the start-up order backwards. The aim is that a service which starts is correctly
-wired, and one that is not refuses to start and says why. There is no service container, no
+The framework assembles an application in one fixed **Declare -> Build** sequence instead. Every part
+declares up front what it needs, every setting is checked before anything connects, every problem is
+reported at once, and shutdown runs the start-up order backwards. There is no service container, no
 annotation scanning and no reflection: what a piece of code uses arrives through its constructor or
-its arguments, so you can read the wiring in the source.
+its arguments, so you can read the wiring straight down in the source.
 
-This page explains the sequence, how to write a module (Java) or a build function (Go), how start-up
-and shutdown behave when something fails, and the health checks, commands and migrations that hang
-off the lifecycle.
+This page explains the sequence, how to write declare and build code in Go, Java and Rust, how
+start-up and shutdown behave when something fails, and the health checks, commands and migrations
+that hang off the lifecycle.
 
-Both implementations follow the same specification ([Core contract](/framework/specs/core/)) and the
-same start-up and shutdown sequence, but the shape of the code differs because the languages do.
+All three implementations follow the same specification ([Core contract](/framework/specs/core/)) and
+the same linear Declare -> Build sequence:
 
-|  | Java | Go |
-|---|---|---|
-| Unit of assembly | a `Module`, listed in code on `App.builder()` | a capability package with a `Declare` function, called on an `fw.App` |
-| How services find each other | typed lookup (`app.get(Locks.class)`), with providers run in dependency order | none; you build services in one function and pass each its dependencies, so a missing one is a compile error |
-| Configuration problems | all reported together | all reported together |
-| Problems while building (a database that does not answer) | collected where possible | stop at the first failing component |
-| Replacing a service in a test | `AppBuilder.override(type, instance)` when `APP_ENV=test` | the build function takes the collaborators a test replaces as parameters |
+| | Go | Java | Rust |
+|---|---|---|---|
+| Entry point | `fw.New(name, opts...)` -> `app.Launch` / `app.Start` | `App.create(name, options)` -> `app.launch` / `app.start` | `AppBuilder::new(AppName::of(...))` -> `launch(app, args, build)` |
+| Declaring capabilities | `pkg.Declare(app)` or `app.Module(id)` | `Capability.declare(app)` or `app.module(id)` | `app.module(ModuleImpl)` |
+| Building services | One `build(ctx, *fw.Boot) (fw.Serve, error)` function passing explicit dependencies | One `build(Boot) -> Services` function passing explicit dependencies | One `async \|boot: &mut Boot\|` closure passing explicit dependencies |
+| Configuration problems | All reported together | All reported together | All reported together |
+| Replacing a collaborator in tests | Pass it as a parameter to your build function | Pass it as a parameter to your build function (or `AppOptions`) | Pass it as a parameter to your build closure |
 
 ## Where your code goes in the lifecycle
 
-Every application has this structure: the framework's own capabilities are modules (Java) or packages
-with a `Declare` function (Go), and your application's own code takes the same shape. Most of what you add fits one of
-these places:
+Every application has the same shape: capabilities declare their settings, migrations and commands on
+the `App`, and your build function constructs services in order from `Boot`. Most of what you add fits
+one of these places:
 
 | You want to | Put it in | Why there |
 |---|---|---|
-| Add a setting, a migration set or a configuration component of your own | Java `register`; Go the package's `Declare` function | Configuration is loaded and checked once, after everything is declared, so every problem is reported together |
-| Construct a service (a repository, a use-case class, a client) | Java a provider in `register`; Go the build function | Services are built before any hook runs, in dependency order, and a missing dependency fails start-up (Java) or does not compile (Go) |
-| Register routes, health checks and [background loops](/framework/core/background-and-metrics/) | Java `boot`; Go the build function (`Boot.Health`, `Boot.Loop`) | Loops start only after every module is ready, and stop first at shutdown |
-| Do something that needs every other module booted | Java `started`; Go `Boot.OnStarted` | Runs after all of `boot`, so module order does not matter for it |
-| Release something you started | Java `shutdown` (or make the service `AutoCloseable`); Go `Boot.OnShutdown` | Runs in reverse order, each step bounded by `app.shutdown.drain` |
-| Offer a one-off task (`sync`, `migrate`, a data fix) | A [command](#commands) | It runs with configuration and services but no server, then exits with a code |
+| Add a setting, a migration set, a definition or a configuration component of your own | **Declare** (`app.Module(id)` in Go, `app.module(id)` in Java, `Module::declare` in Rust) | Configuration is loaded and checked once, after everything is declared, so every problem is reported together |
+| Construct a service (a repository, a use-case class, a client) | **Build** (`build(ctx, b)` / `build(Boot)`) | Every dependency is an explicit argument, so a missing one is a compile error |
+| Register routes, health checks and [background loops](/framework/core/background-and-metrics/) | **Build** (`b.Health`, `b.Loop`, `boot.health()`, `boot.background()`) | Loops start only after start-up succeeds, and stop first at shutdown |
+| Do something after every service is built | `b.OnStarted` (Go), `boot.onStarted` / `boot.onServe` (Java), `boot.on_started` (Rust) | Runs after the build function finishes, before traffic is served |
+| Release something you started | `b.OnShutdown` (Go), `boot.onShutdown` / `boot.onClose` (Java), `boot.on_shutdown` (Rust) | Runs in reverse registration order, each step bounded by `app.shutdown.drain` |
+| Offer a one-off task (`sync`, `migrate`, a data fix) | A [command](#commands) | Runs with configuration and services but no server, then exits with a code |
 
 Some things look as if they belong here and do not:
 
 | You want to | Use instead | Why |
 |---|---|---|
 | Choose a driver or a store with a configuration key | Name it in code ([Drivers and named instances](#drivers-and-named-instances)) | No configuration key chooses a driver; the set of stores, clients and limiters is a fact of the code |
-| Run something on a timetable across replicas | A scheduled job delivered by the platform ([Receivers](/framework/flowcatalyst/receivers/)), or a background loop behind the [lock gate](/framework/core/background-and-metrics/#one-replica-at-a-time-the-lock-gate) | A `started` hook runs once per replica at start-up, not on a schedule |
-| Look a service up from anywhere ("a service locator") | Pass it in: Java providers ask the `Lookup`, Go builds services in one function | Nothing a function uses is hidden; every dependency shows in a constructor or a signature |
-| Swap a service for a test by providing it twice | Java `override` under `APP_ENV=test`; Go a parameter of the build function | A second provider for a type fails start-up, by design |
+| Run something on a timetable across replicas | A scheduled job delivered by the platform ([Receivers](/framework/flowcatalyst/receivers/)), or a background loop behind the [lock gate](/framework/core/background-and-metrics/#one-replica-at-a-time-the-lock-gate) | A started hook runs once per replica at start-up, not on a schedule |
+| Look a service up from anywhere ("a service locator") | Pass it in as a constructor or function parameter | Nothing a function uses is hidden; every dependency shows in its signature |
 
 ## The sequence
 
-The diagram shows the order an application goes through. A command leaves the sequence after the
-services are built and never reaches boot; everything else runs until it is signalled and then shuts
-down in reverse.
+The diagram shows the order an application goes through. A declaration-phase command (`openapi`,
+`list`, `routes`, `config-schema`) stops after step 1; a boot-phase command (`sync`, a data fix)
+stops after step 3; everything else runs until it is signalled and then shuts down in reverse.
 
 ```mermaid
 flowchart LR
-  D[Declare] --> C[Configure]
+  D[Declare] -->|declaration command| DX[Run, exit]
+  D --> C[Configure]
   C --> B[Build services]
-  B -->|a command| X[Run the command, close, exit]
-  B --> Bo[Boot]
-  Bo --> S[Started]
+  B -->|boot command| X[Run, close, exit]
+  B --> S[Started & Serve]
   S --> R[Run]
   R --> Sh[Shutdown in reverse]
 ```
 
-1. **Declare.** Every module or package says what it needs: settings, instance sections, migration
-   sets, commands, the configuration components it claims.
+1. **Declare.** Every capability and application module says what it needs: settings, instance
+   sections, migration sets, definitions, commands, and the configuration components it claims.
 2. **Configure.** Configuration is loaded and every declared setting is validated. Every problem is
    reported at once, naming the key.
-3. **Build.** Services are constructed.
-4. **Boot.** Each module reads its configuration, registers health checks, routes and background
-   loops.
-5. **Started.** Work that needs every module booted (the HTTP server compiles its route table and
-   starts listening).
-6. **Run** until the process is signalled or the server returns.
-7. **Shutdown**, in the reverse of start-up.
-
-A command (`sync`, `openapi`, `migrate`) stops after step 3: no boot, no routes, no server.
+3. **Build.** Your build function constructs the services in order, registers health checks, routes,
+   background loops, and shutdown hooks.
+4. **Started & Serve.** Started hooks run, background loops start, and the HTTP server compiles its
+   route table and opens the listening port.
+5. **Run** until the process is signalled or the server returns.
+6. **Shutdown**, in the reverse of start-up: not ready, drain HTTP (`onStopServing`), stop background
+   loops, run shutdown hooks and close resources in reverse order.
 
 ### When start-up fails
 
@@ -113,17 +112,12 @@ Start-up is designed to fail early and completely rather than half-way and quiet
   parse, a misspelt key under a claimed component and a removed key all appear in one failure, each
   naming the key and where the value came from ([Configuration](/framework/core/config/#errors)). You
   fix them in one round instead of one restart per problem.
-- **Nothing connects before configuration is valid.** Services are built only after step 2 passed, and
-  the database and Redis range checks (a pool size out of range, a Redis URL that is not `redis://` or
-  `rediss://`) are reported before any connection opens.
-- **A failure while building cleans up after itself.** In Java the services already built are closed
-  in reverse order before `StartupException` is thrown; in Go the shutdown actions registered so far
-  run.
-- **A failed `boot` stops the rest.** If any module's `boot` failed, no `started` hook runs, so the
-  server never starts listening on a half-booted application.
-
-One difference between the languages is during building: Java collects problems where it can,
-Go stops at the first failing component (a database that does not answer).
+- **Nothing connects before configuration is valid.** The build function runs only after step 2
+  passes, and database/Redis range checks are reported before any connection opens.
+- **A failure while building cleans up after itself.** Resources and shutdown hooks registered so far
+  run in reverse order before `StartupError` / `StartupException` is returned or thrown.
+- **A failed build never serves traffic.** Started hooks, loops and the HTTP listener only run if the
+  build function returned cleanly.
 
 <LangTabs>
 <TabItem label="Go">
@@ -187,9 +181,7 @@ Within a package, `Declarer` gives you `DeclareSetting`, `Instances(path, capabi
 
 `Boot.Ids` is the application's id generator. It makes **TSIDs**: 13 Crockford base-32 characters
 over a 64-bit value whose top 42 bits are the milliseconds since the Unix epoch, then a 12-bit
-sequence and 10 random bits, the same layout as Java's `Ids`, so ids sort by creation time in both
-languages. It is monotonic: when the clock stands still or goes backwards it continues from the last
-value instead of repeating, and more than 4096 ids in one millisecond borrow the next one.
+sequence and 10 random bits, the same layout across Go, Java and Rust, so ids sort by creation time.
 `Generate()` returns a bare id; `Prefixed(prefix)` adds a typed prefix (`ord_0ABCDEFGHJKMN`), with
 the prefix from `fw.ParseIDPrefix` (`[a-z][a-z0-9]*`).
 
@@ -202,148 +194,153 @@ started action, a command or serve is recovered and treated as a failure. Declar
 </TabItem>
 <TabItem label="Java">
 
-### The `Module` interface
+### Linear Declare -> Build (`App`, `Declarer`, `Boot`, `Running<T>`)
 
-A module is a small class with an id and up to four hooks. You write one for each part of your
-application that declares settings, provides services or registers routes; the framework's own
-capabilities are modules of the same shape.
+From `v0.4.0`, Java uses the same linear **Declare -> Build** architecture as Go and Rust (there is
+no DI container, no `Module` interface, and no type-map lookup).
 
-```java
-public interface Module {
-  String id();
-  default void register(AppBuilder app) throws Exception {}
-  default void boot(App app) throws Exception {}
-  default void started(App app) throws Exception {}
-  default void shutdown(App app) throws Exception {}
-}
-```
-
-The id matches `[a-z][a-z0-9-]*` and must be unique. `core` is taken by the framework's own module,
-which is added for you.
-
-| Hook | Use it to | Do not |
-|---|---|---|
-| `register(AppBuilder)` | declare settings, provide services, claim configuration components, contribute migrations and definitions, claim commands | build services, read config values, start threads |
-| `boot(App)` | read config, look up services, add health checks, register routes and background loops (loops start only after every `started` hook has run) | provide new services |
-| `started(App)` | work that needs every module booted | provide new services |
-| `shutdown(App)` | stop what you started | |
-
-`App.builder().module(a).module(b)...start()` does this, in order:
-
-1. Calls every module's `register`, in the order listed.
-2. Loads and validates configuration. Any problem fails here.
-3. Builds every provided service, eagerly. A provider asks for what it needs and that is built first.
-4. Calls every module's `boot`, in order.
-5. Calls every module's `started`, in order, after **every** `boot` finished. If any `boot` failed,
-   no `started` runs.
-6. Returns the running `App`.
-
-Failures are thrown from `start()` as `StartupException`, collected so one start reports every
-problem: a duplicate module id, two providers for one type, a lookup of a type nobody provides, a
-dependency cycle, any config error, an unknown driver, an exception from a provider or hook. Services
-already built are closed before it is thrown; `StartupException.problems()` lists them.
-
-### Services
-
-A module provides a service by type during `register`. The lambda is a `Provider<T>`
-(`T create(Lookup lookup) throws Exception`); `Lookup` offers `get(Class)`, `contributions(Class)`
-and `moduleId()`.
+1. Create an `App` with `App.create(name)` or `App.create(name, AppOptions)`.
+2. Declare capabilities (`Databases.declare(app)`, `UseCases.declare(app)`, `Http.declare(app)`,
+   `Auth.declare(app)`, `FlowCatalyst.declare(app)`) and your own modules via `Declarer d = app.module("orders")`
+   (for settings, migrations, definitions, component claims, and declaration commands).
+3. Start the application with `Running<Services> running = app.start(boot -> build(boot))`, or run
+   the CLI entry point with `app.launch(args, boot -> build(boot))`.
 
 ```java
-app.provide(
-    OrderUseCases.class,
-    lookup ->
-        new OrderUseCases(
-            new OrderRepository(),
-            lookup.get(Databases.class).defaultInstance(),
-            lookup.get(Events.class),
-            lookup.get(Ids.class),
-            OrderUseCases.Policies.defaults()));
+App app = App.create("orders-demo", AppOptions.builder().shutdownHook(true).build());
+Databases.declare(app);
+UseCases.declare(app);
+
+Declarer orders = app.module("orders");
+MigrationSet.contribute(orders, OrdersDemo.class, "db/migration/orders");
+
+Running<Services> running =
+    app.start(
+        boot -> {
+          Databases databases = Databases.build(boot);
+          Database db = databases.defaultInstance();
+          UseCases useCases = UseCases.build(boot, db);
+          Events events = Events.create(boot);
+          OrderUseCases useCaseDefs =
+              new OrderUseCases(new OrderRepository(), db, events, boot.ids());
+          return new Services(databases, db, useCases, useCaseDefs);
+        });
 ```
 
-- **One provider per type.** A second `provide` for a type fails start-up, naming both modules.
-- Providers run once, at start-up, in dependency order. A provider that asks for a type nobody
-  provides fails start-up and names the asking module.
-- The framework provides `Config`, `InstantSource`, `Ids`, `MonotonicClock`, `Health` and
-  `EnvironmentVariables`, plus `Metrics` and `Background`; a module cannot provide these.
-  `Ids.generate("ord")` gives `ord_` plus 13 characters. Use the injected `InstantSource`, not
-  `Instant.now()`, so tests can fix the clock. `EnvironmentVariables.get(name)` reads one variable by
-  its exact name from the environment the application was built with (`AppBuilder.environment` in a
-  test, otherwise the process environment); there is deliberately no way to list them, so code asks only
-  for the names it derives.
-- A service that is `AutoCloseable` is closed at shutdown.
+`app.start(boot -> ...)` runs in order:
 
-After start-up, `App` is a typed map: `app.get(Locks.class)` throws `IllegalArgumentException` if
-absent, `app.find(ContextResolver.class)` returns an `Optional`. `App` also has `config()`,
-`health()`, `moduleIds()`, `buildOrder()` and `shutdownDrain()`.
+1. **Configure:** loads and validates every declared setting and instance section; any problem throws
+   `StartupException` with every problem listed in `StartupException.problems()`.
+2. **Build:** invokes your build function with `Boot`. Your build function creates services in order,
+   passes explicit dependencies through constructors, and registers lifecycle hooks on `Boot`.
+3. **Started -> Loops -> Serve:** runs `boot.onStarted(...)` hooks, starts registered background
+   loops, and runs `boot.onServe(...)` hooks (which compiles the HTTP route table and opens the
+   Vert.x 5 listener).
+4. Returns `Running<T>`, holding `running.services()`, `running.config()`, `running.health()`, and
+   `running.close()`.
 
-### Contributions
+### `Declarer` and `Boot`
 
-A module can hand a value to another module that collects them. This is how migrations work:
+`app.module(id)` returns a `Declarer` for a unique module id matching `[a-z][a-z0-9-]*` (`core` is
+reserved):
 
-```java
-MigrationSet.contribute(app, OrdersModule.class, "db/migration/orders");
-```
+- `d.setting(Setting)` — declare a typed configuration setting.
+- `d.claim(String component)` — claim a top-level configuration section so typos fail start-up.
+- `d.contribute(Class<T>, T)` — contribute a value (used by `MigrationSet.contribute(d, ...)` and `Definitions.in(d)`).
+- `d.command(DeclarationCommand)` — register a declaration-phase command.
 
-The class passed is used only for its class loader: it says which jar holds the SQL directory. Call
-it from `register`, because the contributing module's id is taken from the module being registered.
-The raw form is `app.contribute(Class<T>, T)`. The FlowCatalyst module's `Definitions.in(app)` uses
-the same mechanism.
+`Boot` provides everything built by `framework-core` plus lifecycle registration:
 
-### Builder options
+- Core services: `boot.appName()`, `boot.config()`, `boot.environment()`, `boot.clock()`
+  (`InstantSource`), `boot.monotonicClock()`, `boot.ids()` (`Ids.generate("ord")`), `boot.metrics()`,
+  `boot.tracer()`, `boot.health()`, `boot.background()`, `boot.unavailability()`,
+  `boot.declarations()`, `boot.contributions(Class<T>)`.
+- Lifecycle hooks: `boot.onStarted(name, action)`, `boot.onServe(name, action)`,
+  `boot.onStopServing(name, action)`, `boot.onShutdown(name, action)`, `boot.onClose(name, closeable)`.
+- Boot-phase commands: `boot.command(BootCommand)`.
+- Recording start-up problems: `boot.problem(module, key, message)`.
+
+### `AppOptions`
 
 | Method | Meaning |
 |---|---|
-| `module(Module)` | add a module; order matters (register, boot, started, migrations) |
 | `configDirectory(Path)` | where `application.yaml` lives; default `config` under the working directory |
 | `environment(Map<String,String>)` | the environment to read instead of `System.getenv()`; tests use this |
 | `instantSource(InstantSource)` | the wall clock |
 | `monotonicClock(MonotonicClock)` | the clock used by locks and timeouts |
 | `shutdownHook(boolean)` | close from a JVM shutdown hook; default off |
-| `override(Class<T>, T)` | replace a provided service; only when `APP_ENV` is `test`, otherwise start-up fails |
+| `output(PrintStream)` | output stream for declaration/boot commands (`openapi`, `list`, `routes`, `config-schema`) |
+| `traceExporter(Exporter)` | override the trace exporter (tests) |
 
-A builder starts once; reusing it throws `IllegalStateException`.
-
-### A complete small module
-
-This module shows every part together: two settings declared, a service provided from configuration
-in `register`, and a health check added in `boot` once the service exists.
+### A complete small capability in Java
 
 ```java
-static final class MailModule implements Module {
+static final class Mailer {
   static final Setting<String> HOST =
       Setting.string("mail.host").asRequired().describedAs("SMTP host.");
   static final Setting<Secret> PASSWORD = Setting.secret("mail.password");
 
-  @Override
-  public String id() { return "mail"; }
+  final String host;
+  final Secret password;
 
-  @Override
-  public void register(AppBuilder app) {
-    app.declare(HOST);
-    app.declare(PASSWORD);
-    app.provide(
-        Mailer.class,
-        lookup -> {
-          Config config = lookup.get(Config.class);
-          return new Mailer(config.get(HOST), config.find(PASSWORD).orElse(Secret.of("")));
-        });
+  Mailer(String host, Secret password) {
+    this.host = host;
+    this.password = password;
   }
 
-  @Override
-  public void boot(App app) {
-    app.health().add("mail", () -> {
-      if (app.get(Mailer.class).host.isEmpty()) {
+  static void declare(App app) {
+    Declarer d = app.module("mail");
+    d.setting(HOST);
+    d.setting(PASSWORD);
+  }
+
+  static Mailer build(Boot boot) {
+    Config config = boot.config();
+    Mailer mailer = new Mailer(config.get(HOST), config.find(PASSWORD).orElse(Secret.of("")));
+    boot.health().add("mail", () -> {
+      if (mailer.host.isEmpty()) {
         throw new IllegalStateException("no host");
       }
     });
+    return mailer;
   }
 }
 ```
 
-The `Mailer` only illustrates the shape of a module. Outbound mail is planned as a platform
-capability ([the framework overview](/framework/)), so do not take this as a template for an
-application's own mail sender.
+(This only illustrates the `declare` / `build` shape; for real outbound email use `Mails` / `PlatformMail`.)
+
+</TabItem>
+<TabItem label="Rust">
+
+### Declare, then build (`fw-core`)
+
+`fw-core` uses the same two-phase pattern: modules declare settings, instance sections, and
+migrations on `AppBuilder` and return typed handles; `launch` loads and validates configuration, then
+passes `&mut Boot` to your async build closure:
+
+```rust
+use std::process::ExitCode;
+use fw_core::{AppBuilder, AppName, Boot, StartupError, launch};
+use fw_db::{DatabaseModule, Databases};
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    let mut app = AppBuilder::new(AppName::of("orders-demo"));
+    let db_decl = app.module(DatabaseModule);
+
+    launch(app, std::env::args(), async move |boot: &mut Boot| -> Result<(), StartupError> {
+        let _dbs = Databases::build(boot, db_decl).await?;
+        let _ids = boot.ids().clone();
+        Ok(())
+    })
+    .await
+}
+```
+
+`Boot` provides `clock()` (`jiff::Timestamp`), `ids()` (TSID generator with the same byte layout as
+Go and Java), `health()`, `background()`, `metrics()`, `config()`, `on_started`, and `on_shutdown`.
+For custom modules, implement `fw_core::Module` with `id() -> ModuleId` and
+`declare(self, d: &mut Declarations<'_>) -> Self::Declared`.
 
 </TabItem>
 </LangTabs>
@@ -354,12 +351,11 @@ Shutdown exists so that a replica being replaced stops taking work, finishes or 
 doing within a bounded time, and releases what it holds, in an order where nothing is closed while
 something else still uses it.
 
-Shutdown is idempotent and runs in a fixed order: not ready first, then the
-[background loops](/framework/core/background-and-metrics/) stop, then each module's shutdown work
-runs in reverse order, then built services are closed in reverse build order. A failure in one step
-is logged and does not stop the rest. Each step gets `app.shutdown.drain` (default `10s`). A step
-still running after that is logged as an overrun, interrupted (Java) or abandoned (Go), and shutdown
-moves on without waiting, so write shutdown work that stops promptly.
+Shutdown is idempotent and runs in a fixed order: not ready first, then traffic stops (`onStopServing`
+/ serve cancellation), background loops stop, then shutdown actions and `AutoCloseable` resources run
+in reverse registration order. A failure in one step is logged and does not stop the rest. Each step
+gets `app.shutdown.drain` (default `10s`). A step still running after that is logged as an overrun,
+interrupted (Java) or abandoned (Go/Rust), and shutdown moves on without waiting.
 
 <LangTabs>
 <TabItem label="Go">
@@ -370,9 +366,17 @@ registration order. An overrun is logged and abandoned.
 </TabItem>
 <TabItem label="Java">
 
-`App.close()` is idempotent and `AutoCloseable`, so use try-with-resources in tests.
-`builder.shutdownHook(true)` also closes the app from a JVM shutdown hook; the default is off so tests
-leave no hooks behind. The steps run on virtual threads.
+`Running.close()` is idempotent and `AutoCloseable`, so use try-with-resources in tests.
+`AppOptions.builder().shutdownHook(true)` also closes the running application from a JVM shutdown
+hook; the default is off so tests leave no hooks behind. `boot.onStopServing` runs first (draining
+Vert.x HTTP traffic before pools close), then background loops stop, then `boot.onShutdown` and
+`boot.onClose` resources run in reverse order on virtual threads.
+
+</TabItem>
+<TabItem label="Rust">
+
+`ShutdownHandle` triggers graceful shutdown on SIGTERM/SIGINT or programmatic stop. Loops stop, then
+registered shutdown actions run in reverse registration order within `app.shutdown.drain`.
 
 </TabItem>
 </LangTabs>
@@ -387,19 +391,19 @@ Redis](/framework/core/database-and-redis/) for the keys.
 Migrations are plain SQL files, forward only, named `V<version>__<description>.sql` with a positive
 integer version (for example `V0001__create_orders.sql`). Each module contributes at most one set (a
 module id plus a location), and your application contributes its own the same way. Sets are applied
-to the **default** database instance, in module registration order and by version within a set, only
+to the **default** database instance, in module declaration order and by version within a set, only
 when that instance's `migrate` is true (the default). Each file runs in its own transaction together
 with its row in `fw_schema_history`, under a PostgreSQL advisory lock so instances starting together
 apply each file once. A changed checksum of an applied file, a missing applied file or a skipped lower
 version fails start-up.
 
-Registration order is migration order: list the module whose tables you depend on (the outbox module,
-for example) before your own.
+Declaration order is migration order: declare the module whose tables you depend on (`UseCases` /
+`UseCases.declare(app)` / `usecase.Declare(app)` / `fw_usecase::OutboxModule`, for example) before your own domain migrations.
 
-In Go, declaring a migration set does not apply it. The build function applies the declared sets by
-calling `database.Migrate(ctx, b, dbs)` after `database.Connect` and before building anything that
-needs the tables, as the `locks-demo` snippet above does; in Java the database module applies them
-at start-up.
+In Go, declaring a migration set does not apply it: the build function calls
+`database.Migrate(ctx, b, dbs)` after `database.Connect`. In Java (`Databases.build(boot)`) and Rust
+(`Databases::build(boot, db_decl)`), migrations apply automatically on the default instance when
+`migrate: true`.
 
 ## Health checks
 
@@ -428,19 +432,30 @@ loop's `Options.Critical` is set.
 <TabItem label="Java">
 
 ```java
-app.health().add("mail", () -> {
-  if (app.get(Mailer.class).host.isEmpty()) {
+boot.health().add("mail", () -> {
+  if (mailer.host.isEmpty()) {
     throw new IllegalStateException("no host");
   }
 });
 // a dependency you can serve requests without
-app.health().add("flowcatalyst", client::verifyCredentials, Criticality.INFORMATIONAL);
+boot.health().add("flowcatalyst", client::verifyCredentials, Criticality.INFORMATIONAL);
 ```
 
-`app.health().check()` runs the checks in parallel on virtual threads and returns a `HealthReport`:
-`isUp()` is true when every check is up, `isReady()` when every critical one is, `criticality(name)`
-says how a check ran. `app.health().criticality(name)` gives the same for a registered check without
-running it, and `null` for a name nothing registered.
+`running.health().check()` runs the checks in parallel on virtual threads and returns a `HealthReport`:
+`isUp()` is true when every check is up, `isReady()` when every critical one is, and
+`criticality(name)` says how a check ran.
+
+</TabItem>
+<TabItem label="Rust">
+
+```rust
+boot.health().add("mail", fw_core::health::Criticality::Informational, || async {
+    Ok(())
+});
+```
+
+`Health::check()` runs registered checks concurrently, each bounded by `app.health.timeout`, returning
+`CheckResult::Up`, `Down`, or `TimedOut`.
 
 </TabItem>
 </LangTabs>
@@ -474,19 +489,14 @@ component, so a misspelt key under it (`app.helth.critical`) fails start-up as u
 
 A command is a one-off task that runs with the application's configuration and services but without
 serving traffic, such as syncing definitions to the platform or a data repair. (Writing the OpenAPI
-document is a lighter kind, a declaration-phase command, below.) Making it a command, rather than a flag the server checks at start-up, means it shares the same
-checked configuration and wiring as the server, never opens a port, and exits with a code your
-deployment pipeline can act on.
+document is a lighter kind, a declaration-phase command, below.) Making it a command, rather than a
+flag the server checks at start-up, means it shares the same checked configuration and wiring as the
+server, never opens a port, and exits with a code your deployment pipeline can act on.
 
-A module can claim a command name, which is how `java -jar app.jar sync` or `app sync` works.
-Command names match `[a-z][a-z0-9-]*`; two claims for one name fail start-up. A command runs after
-configuration and building and **before** boot, so it has no routes, no health checks and no server.
-Starting with no arguments (or with `serve`) starts the server normally. An unknown command name
-(such as a typo like `app snyc`) prints the available commands to standard error, closes built
-services, and exits with code `2` rather than starting the server.
-
-Claiming a command takes one call. The handler gets the arguments after the command name and a
-stream for its output, and returns the exit code.
+Command names match `[a-z][a-z0-9-]*`; two claims for one name fail start-up. A boot-phase command
+runs after configuration and build, with no started hooks, loops, or server. Starting with no
+arguments (or with `serve`) starts the server normally. An unknown command name (such as `app snyc`)
+prints the available commands to standard error, closes built services, and exits with code `2`.
 
 <LangTabs>
 <TabItem label="Go">
@@ -505,117 +515,135 @@ exit code. A panic in a command is recovered and treated as a failure.
 <TabItem label="Java">
 
 ```java
-app.command(
-    new Command() {
+boot.command(
+    new BootCommand() {
       @Override public String name() { return "mail-test"; }
-      @Override public int run(App app, List<String> args, PrintStream out) {
-        out.println("host " + app.get(Mailer.class).host);
+      @Override public int run(List<String> args, PrintStream out) {
+        out.println("host " + mailer.host);
         return 0;
       }
     });
 ```
 
-`AppBuilder.launch(String... args)` returns `Launch.Ran(exitCode)` when a command ran (the
-application is closed first) or `Launch.Started(app)`:
+`app.launch(args, boot -> build(boot))` returns `App.LaunchResult.Ran<?>(exitCode)` when a command
+ran (after closing the application) or `App.LaunchResult.Started<T>(running)`:
 
 ```java
-switch (App.builder().module(/* ... */).launch(args)) {
-  case Launch.Ran ran -> System.exit(ran.exitCode());
-  case Launch.Started started -> { }   // running; the server threads keep the JVM alive
+switch (app.launch(args, boot -> build(boot))) {
+  case App.LaunchResult.Ran<?> ran -> System.exit(ran.exitCode());
+  case App.LaunchResult.Started<?> started -> { }   // running; server threads keep the JVM alive
 }
 ```
 
-Anything thrown out of a command, an `Error` included, is logged and `launch` returns
-`Launch.Ran(1)` after closing the application, so non-daemon threads end and the JVM exits. An
-`Error` from a provider, `boot` or `started` closes the services built so far and propagates.
+Anything thrown out of a command is logged and `launch` returns `Ran(1)` after closing the
+application so non-daemon threads end and the JVM exits cleanly.
+
+</TabItem>
+<TabItem label="Rust">
+
+Register boot-phase commands via `boot.command(Command::new("mail-test", ...))`. `launch(app, args, build)`
+dispatches a matching first argument, shuts down built resources, and returns the `ExitCode`.
 
 </TabItem>
 </LangTabs>
 
-**Declaration-phase commands** need only what modules declared, not configuration or services. Writing
-the OpenAPI document is the first (`app openapi`, see [Typed operations and
-OpenAPI](/framework/web/typed-operations-and-openapi/)). They run after declaration and stop there:
-no configuration file is read, no provider runs, nothing connects, so they work in a build without a
-database. In Java a module claims one with the `app.command(DeclarationCommand)` overload (its
-`run(Declarations, args, out)` gets a read-only view with `moduleIds()`, `settings()` and
-`contributions(Type.class)`); in Go with `Declarer.DeclarationCommand`. Declaration-phase commands
-share one namespace with ordinary commands, and a problem found while declaring (two Java modules with
-one id) still fails them. In Java, tests and build tools get the same read-only view without a command
-from `builder.declarations()`; the builder is used up afterwards.
+**Declaration-phase commands** need only what was declared, not configuration or services. Writing
+the OpenAPI document (`app openapi`) and the built-in introspection commands below run after
+declaration and stop there: no configuration file is read, nothing connects, so they work in a build
+without a database. Register one with `Declarer.DeclarationCommand` (Go) or
+`Declarer.command(DeclarationCommand)` (Java). In Java, tests and build tools can also inspect
+declarations directly via `app.declarations()`.
 
 ## Drivers and named instances
 
 Things an application can have many of are **code**: lock stores, secret stores, HTTP clients and
-rate limiters are named in a builder with a factory that names the driver, for example
-`LocksModule.builder().store("main", DatabaseLockStores.database())`. No configuration key chooses a
-driver ([Configuration](/framework/core/config/#configuration-or-code)).
+rate limiters are named and wired in your build function (for example
+`Locks.builder().store("main", DatabaseLockStores.store(db, boot))` in Java or
+`locks.WithStore("main", dblock.Store(dbs))` in Go). No configuration key chooses a driver
+([Configuration](/framework/core/config/#configuration-or-code)).
 
 **Connections are named instances in configuration.** Database and Redis build every instance under
-`<section>.instances`. A key that an instance factory did not read fails start-up as unknown, so a
-typo cannot pass silently; with exactly one instance `default` may be omitted, with several it must
-name one; a capability with no configured instances is valid.
-
-<LangTabs>
-<TabItem label="Go">
-
-A capability declares the keys of its instances once with `Declarer.Instances` (there is no driver
-registry: one schema for every instance), so unknown or malformed keys are reported with the other
-configuration problems at configure time. An instance exists only when a file names it; its values may
-then come from the environment (`DATABASE_INSTANCES_MAIN_URL`).
-
-</TabItem>
-<TabItem label="Java">
-
-An `InstanceFactory<T>` receives the instance name, its `InstanceConfig` section, a `Lookup` and the
-instances built so far, and reads its keys through typed getters (`string`, `integer`, `bool`,
-`duration`, `secret`, `findString`, `section`). `Instances.build(Database.class, "database", lookup,
-factory)` returns a registry with `get(name)`, `defaultInstance()`, `names()` and `all()`. The shipped
-registries (`Locks`, `Databases`, `RedisConnections`) have package-private constructors; a capability
-of your own writes a registry around `Instances`.
-
-</TabItem>
-</LangTabs>
+`<section>.instances`. A key that is not declared fails start-up as unknown, so a typo cannot pass
+silently; with exactly one instance `default` may be omitted, with several it must name one; a
+capability with no configured instances is valid.
 
 ## Common mistakes
 
-- **Doing work in the wrong hook (Java).** `register` only declares: settings cannot be read there
-  (read them in a provider, `boot` or later), and it must not build services or start threads. A new
-  service cannot be provided from `boot` or `started`. Work that depends on what another module did in
-  `boot` belongs in `started`, otherwise it works or fails depending on the order modules are listed.
-- **Listing modules in the wrong order.** Registration order is migration order. If your migration
-  refers to a table another module creates (the outbox's, for example), list that module first, or
-  your migration fails at start-up.
+- **Declaring late.** Every `declare` call must happen before `launch` or `start`; calling `declare`
+  inside the build function fails immediately (panic in Go, `IllegalStateException` in Java).
+- **Declaring migrations in the wrong order.** Declaration order is migration order. If your migration
+  refers to a table another capability creates (`UseCases.declare(app)` / `fw_usecase::OutboxModule`, for example), declare
+  that capability first.
 - **Forgetting to apply migrations in Go.** `Declare` only registers a migration set; nothing is
   created until the build function calls `database.Migrate`.
-- **Declaring late in Go.** Every `Declare` call must happen before `Launch` or `Start`; declaring
-  after either began panics.
-- **Two providers for one type (Java).** The second `provide` fails start-up, naming both modules. To
-  replace a service in a test, use `override`, which only works when `APP_ENV` is `test`. Overriding a
-  type that no module provides (an implementation class instead of the interface modules look up)
-  also fails start-up, because it would otherwise change nothing.
-- **Reusing an `AppBuilder`.** A builder starts once; a second start throws `IllegalStateException`.
+- **Reusing an `App` instance.** An `App` starts or launches once.
 - **Shutdown work that does not stop.** Each shutdown step has `app.shutdown.drain` (default `10s`).
-  A step that ignores interruption (Java) or cancellation (Go) is logged as an overrun and left
-  running while shutdown moves on, so whatever it was doing may not complete.
+  A step that ignores interruption (Java) or cancellation (Go/Rust) is logged as an overrun and left
+  running while shutdown moves on.
 - **A critical check on an optional dependency.** It takes the replica out of rotation whenever that
   dependency is down. Make it informational, or list it under `app.health.informational`.
-- **Reading the wall clock directly.** Use the injected `InstantSource` (Java) or `Boot.Clock` (Go),
-  not `Instant.now()` or `time.Now()`, so a test can fix the time.
+- **Reading the wall clock directly.** Use the injected clock (`Boot.Clock` in Go, `boot.clock()` in
+  Java, `boot.clock()` in Rust), not `time.Now()` or `Instant.now()`, so tests can control time.
 
 ## Testing
 
 Tests start the real application with a test environment, so the same wiring, checks and lifecycle
-run as in production.
+run as in production. Because Go, Java and Rust all construct services in a plain build function,
+replacing a collaborator in a test is just passing it as a parameter (or customizer callback) to your
+build function:
 
-- **Go:** `App.Start(ctx, build)` returns a `*fw.Running` (`Health`, `Ready`, `Done`, `Shutdown`).
-  Pass the collaborators a test replaces to the build function as parameters, and give the
-  application its environment with `fw.WithEnvironment` and its clock with `fw.WithClock`.
-- **Java:** start with `builder.environment(Map)` so the test never reads the real environment, set
-  `APP_ENV` to `test` there to allow `override(type, instance)`, and close the `App` with
-  try-with-resources. `instantSource(...)` fixes the clock.
+- **Go:** `App.Start(ctx, build)` returns a `*fw.Running`. Pass test environment and clock via
+  `fw.WithEnvironment` and `fw.WithClock`.
+- **Java:** `app.start(boot -> build(boot))` returns a `Running<Services>` (`AutoCloseable`, use
+  try-with-resources). Pass test environment and clock via `AppOptions.builder().environment(...)`
+  and `.instantSource(...)`.
+- **Rust:** `AppBuilder::new(...)` with test env/clock + `fw_test::postgres()`.
 
-[Testing](/framework/testing/testing/#replacing-a-service) has worked examples of replacing a
-service.
+[Testing](/framework/testing/testing/) has worked examples.
+
+## Built-in introspection commands
+
+Every Go and Java application binary provides three built-in declaration-phase commands that run
+after declaration and before any database or network connection is opened:
+
+- `list`: prints every declared and boot-phase command with its description.
+- `routes`: prints every declared typed operation and route (method, path, operation ID, permission,
+  operators-only flag).
+- `config-schema`: prints every declared configuration setting with its type, default, required, and
+  secret flags.
+
+## API at a glance
+
+<LangTabs>
+<TabItem label="Go">
+
+| Group | Symbol | Purpose |
+|---|---|---|
+| Declare | `fw.New(name, opts...)`, `app.Module(id)` (`.Settings`, `.Migrations`, `.Claim`), `app.Command(cmd)` | Declare modules, settings, migrations, and CLI commands before config loads |
+| Run & Lifecycle | `app.Launch(ctx, args, build)`, `app.Start(ctx, build)`, `b.Health(name, crit, fn)`, `b.OnStarted(fn)`, `b.OnShutdown(fn)` | Boot, register health checks and lifecycle hooks, serve, and drain gracefully |
+| Introspection | `<app> list`, `<app> routes`, `<app> config-schema`, `<app> openapi` | Declaration-phase CLI commands with no external dependencies |
+
+</TabItem>
+<TabItem label="Java">
+
+| Group | Symbol | Purpose |
+|---|---|---|
+| Declare | `App.create(name[, AppOptions])`, `app.module(id)` (`Declarer`: `.setting`, `.claim`, `.contribute`, `.command`) | Declare settings, migrations, definitions, and commands before config loads |
+| Build & Run | `app.start(boot -> ...)`, `app.launch(args, boot -> ...)`, `Running<T>` (`.services()`, `.health()`, `.close()`) | Validate config, construct explicit services on `Boot`, serve, and drain gracefully |
+| Boot hooks | `boot.health()`, `boot.background()`, `boot.onStarted`, `boot.onServe`, `boot.onStopServing`, `boot.onShutdown`, `boot.onClose`, `boot.command` | Register health checks, loops, lifecycle hooks, auto-closed resources, and CLI commands |
+| Introspection | `list`, `routes`, `config-schema`, `openapi` (`AppOptions.builder().output(PrintStream)`) | Declaration-phase CLI commands with no external dependencies |
+
+</TabItem>
+<TabItem label="Rust">
+
+| Group | Symbol | Purpose |
+|---|---|---|
+| Declare | `AppBuilder::new(AppName::of(...))`, `app.module(ModuleImpl)`, `Declarations` | Declare settings, instance sections, and migrations before config loads |
+| Build & Run | `launch(app, args, async \|boot: &mut Boot\| ...)`, `Running`, `ShutdownHandle` | Validate config, build services explicitly on `Boot`, serve, and shut down cleanly |
+| Core types | `Boot::ids`, `Boot::clock`, `Boot::health`, `Boot::background`, `Boot::metrics`, `StartupError` | Shared TSID, `jiff::Timestamp`, health, background loops, and metrics |
+
+</TabItem>
+</LangTabs>
 
 The specification is the [Core contract](/framework/specs/core/). Configuration is covered next in
 [Configuration](/framework/core/config/).

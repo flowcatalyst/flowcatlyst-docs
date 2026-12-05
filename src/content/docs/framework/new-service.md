@@ -1,10 +1,11 @@
 ---
 title: "Start a service with fw new"
-description: "The fw command writes a new Go service the way the framework says a service should look: one aggregate, pages, an API, the platform, tests, CI and the agent skills."
+description: "The fw command writes a new Go or Java service the way the framework says a service should look: one aggregate, an API, the platform, tests, CI and the agent skills."
 sources:
   - "fw:docs/contracts/application-template.md"
   - "fw:go/fwcli"
   - "fw:go/fwcli/_template/go-service"
+  - "fw:go/fwcli/_template/java-service"
   - "fw:skills/flowcatalyst-application-layout/SKILL.md"
 ---
 
@@ -13,14 +14,10 @@ port of a Java demo, a fake platform, parity checks. Working out which half of e
 framework's advice takes days, and the result drifts. The agent skills get copied by hand, from
 whichever version was at hand.
 
-`fw new` writes a new Go service the way the framework says a service should look. It builds, passes
-its own checks and runs on the day it is written. After that the code is yours: `fw` never edits it
-again. The only thing it replaces later is the framework's skills.
-
-:::note[Go only]
-`fw new` writes Go services. A Java template and a phone app for field workers are planned and not
-built.
-:::
+`fw new` writes a new **Go** (default) or **Java** (`--lang java`) service the way the framework says
+a service should look. It builds, passes its own checks and runs on the day it is written. After that
+the code is yours: `fw` never edits it again. The only thing it replaces later is the framework's
+skills.
 
 ## When to use it, and when not
 
@@ -36,32 +33,20 @@ second one is a copy of a pattern you can already see working.
 
 ## What you get
 
-One aggregate with three use cases:
+Both templates wire one aggregate end to end with use cases, checked SQL, typed HTTP operations with
+a committed OpenAPI document, admin overview, roles, the `sync` command, tests against embedded
+PostgreSQL 18 (zero Docker), `AGENTS.md`, `CLAUDE.md`, and every framework skill:
 
-- **Open** creates a record and sets a durable timer: a dispatch job to the service's own named
-  endpoint `<plural>-review`, scheduled seven days ahead with an idempotency key. It commits with the
-  record.
-- **Close** loads the record and closes it. Closing a closed record is "no change", not an error.
-- **Flag** is what the timer runs. It loads the record and decides from the state it finds, because a
-  timer cannot be taken back.
+### Go service (`--lang go`, default)
 
-Around them:
-
-- checked SQL (sqlc);
-- the receiver on the named endpoint;
-- two typed JSON operations (list and open) with the committed OpenAPI document;
-- server-rendered pages: list, open form, detail, close;
-- an `i18n/en.json` catalog;
-- the admin area with the platform's sections and one of the service's own;
-- roles;
-- the `sync` command;
-- tests against an embedded PostgreSQL;
-- a GitHub Actions workflow;
-- `AGENTS.md` and `CLAUDE.md`;
-- every framework skill.
+One aggregate with three use cases (**Open** with a 7-day durable timer, **Close** with idempotent no
+change, and **Flag** driven by the timer receiver), checked SQL (`sqlc`), typed JSON operations with
+`web/openapi.json`, server-rendered pages (`templ` + Datastar), `i18n/en.json`, the admin area with
+platform sections and one of the service's own, roles, `sync`, embedded-PG tests, a GitHub Actions
+workflow, `fwvet` + NilAway lint, and all framework skills.
 
 ```
-main.go            the commands: serve, sync, openapi
+main.go            the commands: serve, sync, openapi, list, routes, config-schema
 app/               declaration, the one build function, roles, tests through HTTP and deliveries
 <aggregate>/       record, events, commands, use cases, repository, receiver, API, pages, admin
 sql/, internal/dbq/, .fw/schema/   checked queries and their generated code
@@ -69,54 +54,113 @@ config/            settings; secrets.local.example.yaml lists the secret keys
 web/openapi.json   the API document, compared in a test
 ```
 
-The service requires the framework's four Go modules by version, with the `go.sum` the framework
-tested against those versions.
+The service requires the framework's Go modules (`go/v0.7.0`, `go/ui/v0.8.0`, `go/flowcatalyst/v0.5.0`,
+`go/ui/fwui/v0.2.0`), with the `go.sum` the framework tested against those versions.
+
+### Java service (`--lang java`)
+
+A Java 25 Maven service inheriting `io.flowcatalyst.framework:framework-app-parent:0.4.3` (which wires
+`framework-bom`, Error Prone, NullAway, all five `framework-errorprone` guardrails, Surefire, and
+`framework-sql-maven-plugin`), with Maven wrapper (`./mvnw`) and `.mvn/jvm.config`:
+
+- One aggregate with **Open** and **Close** use cases (idempotent no-change on closing twice),
+  optimistic locking, and transactional outbox events;
+- Checked SQL (`src/main/sql/` -> committed `src/main/java-generated/`, verified with embedded
+  PostgreSQL 18 — zero Docker);
+- Typed JSON operations (`LIST`, `GET`, `OPEN`, `CLOSE`, and an admin overview) with a committed
+  `web/openapi.json` checked by `OpenApiTesting.assertCommitted`;
+- Linear `Application.java` (`App.create` -> `declareAll` -> `Boot` -> `Running<Services>`);
+- End-to-end integration tests (`ApplicationTest.java`) using `framework-testing` (`PostgresFixture`,
+  `TestClient`, `AuthTesting`, `OutboxTesting`);
+- `Makefile`, `config/`, `AGENTS.md`, `CLAUDE.md`, and every framework skill.
+
+```
+pom.xml            inherits framework-app-parent:0.4.3; depends on framework-flowcatalyst + framework-testing
+.mvn/jvm.config    JDK 25 flags for Error Prone and NullAway
+src/main/java/     Application.java, aggregate, events, repository, use cases, typed API
+src/main/sql/      checked SQL queries (generated into src/main/java-generated/)
+src/main/resources/db/migration/   Flyway-style SQL migrations
+src/test/java/     ApplicationTest.java against embedded PostgreSQL 18
+config/            application.yaml, application-local.yaml, secrets.local.example.yaml
+web/openapi.json   the committed OpenAPI document, checked in ./mvnw verify
+```
 
 ## Writing a service
 
 `fw` is the module `github.com/flowcatalyst/framework/go/fwcli`, released with tags
 `go/fwcli/vX.Y.Z`. Run the version you want with `go run`; nothing needs installing:
 
+**Go service (default):**
+
 ```sh
-go run github.com/flowcatalyst/framework/go/fwcli/cmd/fw@v0.1.0 new ~/src/work-orders \
+go run github.com/flowcatalyst/framework/go/fwcli/cmd/fw@v0.3.2 new ~/src/work-orders \
   --module example.com/acme/work-orders --app work-orders --title "Work Orders" \
+  --aggregate work-order --plural work-orders
+```
+
+**Java service (`--lang java`):**
+
+```sh
+go run github.com/flowcatalyst/framework/go/fwcli/cmd/fw@v0.3.2 new ~/src/work-orders \
+  --lang java --group com.acme.workorders --app work-orders --title "Work Orders" \
   --aggregate work-order --plural work-orders
 ```
 
 The answers:
 
-- `--module` is the Go module path. Its first element is a domain.
+- `--lang` selects the language: `go` (default) or `java`.
+- `--module` is the Go module path (for `--lang go`). Its first element is a domain.
+- `--group` is the Maven `groupId` and Java package prefix (for `--lang java`; optional, defaults to
+  `com.example.<app>`).
 - `--app` is the application code on the platform (`[a-z][a-z0-9-]*`).
 - `--title` is the name people read.
 - `--aggregate` and `--plural` name the aggregate in kebab case. The plural is asked, never guessed.
 - `--subdomain` is the event types' second segment. It defaults to the plural.
-- `--port` is the local HTTP port. It defaults to 8091; 8080 and 15432 are refused because they
-  belong to `fcdev`.
+- `--port` is the local HTTP port. It defaults to **8092** (avoiding `fcdev`'s ingestor on 8091); 8080
+  and 15432 are refused because they belong to `fcdev`.
 
 `fw new` writes only into a new or empty directory, needs no network and runs no `git` command. It
 prints the next steps.
 
-`fw version` prints the framework module versions its template requires.
+`fw version` prints the framework module versions (both Go and Java) its templates require.
 
 ## Running it locally
+
+**Go service:**
 
 ```sh
 git init && git add . && git commit -m "fw new"
 make check
 fcdev start
-fcdev init --framework --code work-orders --name "Work Orders" --app-url http://localhost:8091
+fcdev init --framework --code work-orders --name "Work Orders" --app-url http://localhost:8092
 make run
 go run . sync
 ```
 
-`make check` runs what CI runs: formatting, lint with the framework's profile, `go vet` with the
-framework's analyzers, NilAway, the tests, the checked SQL, templ's output and the `CLAUDE.md` copy.
-It needs `sqlc` 1.31.1 on `PATH`, but no Docker and no platform.
+`make check` runs what CI runs: formatting, lint with the framework's profile, `go vet` with `fwvet`'s
+analyzers, NilAway, the tests, the checked SQL, templ's output and the `CLAUDE.md` copy. It needs
+`sqlc` 1.31.1 on `PATH`, but no Docker and no platform.
 
-`fcdev init --framework` does the platform side of a local run:
+**Java service:**
+
+```sh
+git init && git add . && git commit -m "fw new"
+./mvnw verify
+fcdev start
+fcdev init --framework --code work-orders --name "Work Orders" --app-url http://localhost:8092
+make run
+make sync
+```
+
+`./mvnw verify` runs what CI runs: JDK 25 compile with Error Prone, NullAway, and
+`framework-errorprone`, all integration tests against embedded PostgreSQL 18, OpenAPI drift check,
+and checked-SQL verification — with no Docker and no platform. Make sure `~/.m2/settings.xml` has your
+`github` server token with `read:packages` for GitHub Packages.
+
+`fcdev init --framework` does the platform side of a local run for either language:
 
 - creates the application, its service account and a public login client for
-  `http://localhost:8091/auth/callback`;
+  `http://localhost:8092/auth/callback`;
 - creates a database of the application's own in fcdev's PostgreSQL;
 - writes every value the service needs to the git-ignored `config/secrets.local.yaml`.
 
@@ -132,9 +176,9 @@ deploy runs `<app> sync`. The list and the setting each value fills are in
 
 ## Keeping the skills current
 
-The skills in `.agents/skills/` and `.claude/skills/` describe the framework version in `go.mod`.
-After moving to a new version, run the matching `fw`'s `fw skills update`
-(`go run github.com/flowcatalyst/framework/go/fwcli/cmd/fw@vX.Y.Z skills update`). It:
+The skills in `.agents/skills/` and `.claude/skills/` describe the framework version in `go.mod` or
+`pom.xml`. After moving to a new version, run the matching `fw`'s `fw skills update`
+(`go run github.com/flowcatalyst/framework/go/fwcli/cmd/fw@v0.3.2 skills update`). It:
 
 - replaces every `flowcatalyst-*` folder;
 - removes the ones that version no longer has;
@@ -147,21 +191,20 @@ framework skills yet.
 ## Common mistakes
 
 - **Editing a `flowcatalyst-*` skill.** The next update overwrites it. Put your rules in the
-  "This application's rules" section of `AGENTS.md` (and copy it to `CLAUDE.md`, which `make check`
-  compares), or in a skill with another prefix.
-- **Editing generated files.** `*_templ.go`, `internal/dbq/`, `.fw/schema/` and `web/openapi.json`
-  are regenerated by `make generate`; `make check` fails when they are stale.
-- **Port 8091 and fcdev's ingestor.** fcdev's ingestor runtime also listens on 8091 by default when
-  it runs. Start fcdev with `--ingestor-port`, or generate the service with `--port`.
+  "This application's rules" section of `AGENTS.md` (and copy it to `CLAUDE.md`, which CI compares),
+  or in a skill with another prefix.
+- **Editing generated files.** `*_templ.go`, `internal/dbq/`, `.fw/schema/` (Go),
+  `src/main/java-generated/` (Java), and `web/openapi.json` are regenerated by `make generate`; CI
+  fails when they are stale.
+- **Port 8091 and fcdev's ingestor.** fcdev's ingestor runtime listens on 8091 by default, which is
+  why `fw new` defaults to 8092. If you pass `--port 8091`, start fcdev with `--ingestor-port`.
 - **An old fcdev.** `fcdev init --framework` is newer than fcdev 0.37.0.
 
 ## Not built
 
-- A Java template.
-- The phone app type.
+- The phone app type (`--phone-app`).
 - A browser test in the generated service.
-- A server-rendered sign-out helper (the template posts to `/auth/logout` from a form).
-- A tagged release of `fw`.
+- A server-rendered sign-out helper (the Go template posts to `/auth/logout` from a form).
 
 The specification is the
 [application template contract](https://github.com/flowcatalyst/framework/blob/main/docs/contracts/application-template.md).

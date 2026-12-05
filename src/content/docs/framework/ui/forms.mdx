@@ -28,6 +28,7 @@ sources:
 
 import { TabItem } from '@astrojs/starlight/components';
 import LangTabs from '../../../../components/LangTabs.astro';
+import KitDemo from '../../../../components/KitDemo.astro';
 
 Forms are where most of a business application's mistakes surface: a field the server rejects, a rule
 that belongs to no field, a double click that submits twice, an edit dialog closed with unsaved changes, a
@@ -129,6 +130,14 @@ The control keeps no selection of its own: render it again from the request on e
 order given, and the search box filters them in the browser; while the search text matches none of them the list
 shows "No matches" (the catalogue key `kit.search_select.no_matches`). Without Datastar every option is still
 visible and works as a link or a radio.
+
+<KitDemo
+	title="Search select (form mode)"
+	caption="Interactive — open the picker, type to filter options, or select a different value."
+	fixtures={['search-select/form-selected']}
+	minHeight={230}
+	gallerySection="forms"
+/>
 
 In form mode, choosing with the pointer closes the list, while the arrow keys move through the options without
 closing it, as native radios do. A `Selected` value that is not among the options counts as no choice. Inside

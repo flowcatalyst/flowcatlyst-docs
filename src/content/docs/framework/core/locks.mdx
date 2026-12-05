@@ -4,7 +4,9 @@ description: "Leases with fencing tokens: stores named in code, the memory, data
 sources:
   - "fw:docs/contracts/locks.md"
   - "fw:docs/contracts/resilience.md"
-  - "fw:framework-locks/src/main/java/io/flowcatalyst/framework/locks"
+  - "fw:framework-core/src/main/java/io/flowcatalyst/framework/locks"
+  - "fw:framework-data/src/main/java/io/flowcatalyst/framework/locks"
+  - "fw:rust/crates/fw-locks/src/lib.rs"
   - "fw:go/locks/funnel.go"
   - "fw:examples/locks-demo"
   - "fw:go/examples/locks-demo"
@@ -142,31 +144,31 @@ database instance other than the default is checked for `fw_lock` at start-up. U
 <TabItem label="Java">
 
 ```java
-App.builder()
-    // the database and Redis instances, pools included, are configuration
-    .module(new DatabaseModule())
-    .module(new RedisModule())
-    // lock stores can be many, so they are code: one per driver, the driver chosen here
-    .module(
-        LocksModule.builder()
-            .store("main", DatabaseLockStores.database())
-            .store("shared", RedisLockStores.redis("default", "fw:lock:"))
-            .store("local", LockStores.memory())
-            .defaultStore("main")
-            .build())
-    // the fw_lock migration the database store needs
-    .module(new LocksDatabaseModule());
+// declare:
+Databases.declare(app);
+RedisConnections.declare(app);
+Locks.declare(app);
+DatabaseLockStores.declare(app);   // the fw_lock migration
+
+// build(Boot boot):
+Databases dbs = Databases.build(boot);
+RedisConnections redis = RedisConnections.build(boot);
+Locks locks = Locks.builder()
+    .store("main", DatabaseLockStores.store(dbs.defaultInstance(), boot))
+    .store("shared", RedisLockStores.store(redis.get("default"), "fw:lock:", boot))
+    .store("local", Locks.memory(boot))
+    .defaultStore("main")
+    .build();
 ```
 
-| Factory | Driver | Needs |
+| Factory | Driver | Artifact |
 |---|---|---|
-| `LockStores.memory()` (`framework-locks`) | `memory`: one JVM only | nothing |
-| `DatabaseLockStores.database()`, `database(instance)` (`framework-locks-database`) | `database` on the default (or a named) database instance | `DatabaseModule`, and `LocksDatabaseModule` for the `fw_lock` migration; on another instance the table must exist, start-up checks |
-| `RedisLockStores.redis()`, `redis(connection)`, `redis(connection, prefix)` (`framework-locks-redis`) | `redis` on the default (or a named) connection, keys under `fw:lock:` (or your prefix: not blank, at most 100 characters) | `RedisModule` |
+| `Locks.memory(boot)` | `memory`: one JVM only | `framework-core` |
+| `DatabaseLockStores.store(db, boot)` (with `DatabaseLockStores.declare(app)` for `fw_lock`) | `database` on a PostgreSQL `Database` | `framework-data` |
+| `RedisLockStores.store(conn, boot)` / `store(conn, prefix, boot)` | `redis` on a `RedisConnection`, keys under `fw:lock:` (or your prefix: not blank, at most 100 characters) | `framework-data` |
 
-`app.get(Locks.class)` is the registry: `get(name)`, `defaultInstance()`, `names()`. A factory is a
-`LockStoreFactory` (`create(name, lookup)`), so you can write your own and read your own settings from
-the lookup's `Config`. A factory that fails fails start-up, naming the store.
+`Locks` is the registry (`get(name)`, `defaultInstance()`, `names()`), and `LockStore` methods carry
+`@CheckReturnValue`.
 
 </TabItem>
 </LangTabs>
@@ -437,10 +439,8 @@ lockstest.Run(t, lockstest.Harness{New: func(t *testing.T) lockstest.Env {
 </TabItem>
 <TabItem label="Java">
 
-`MemoryLockDriver` takes a clock supplier, so a test can move time without sleeping. The
-`framework-locks` test-jar publishes `LockStoreContract`, an abstract JUnit class every driver's test
-extends, and `AdjustableClock`. Tests of your own code can configure a `memory` store and use
-`builder.monotonicClock(...)`.
+`MemoryLockDriver` takes a clock supplier, so a test can move time without sleeping. Tests of your own
+code can configure `Locks.memory(boot)` and use `AppOptions.builder().monotonicClock(...)`.
 
 </TabItem>
 </LangTabs>
@@ -469,5 +469,36 @@ See [Testing](/framework/testing/testing/).
 There is no purge job for idle `fw_lock` rows (tokens come from one sequence, so rows could be deleted
 later without breaking the guarantees). Wrapper drivers (failover, metered) are not implemented, though
 the driver factory receives the instances already built so that they can be.
+
+## API at a glance
+
+<LangTabs>
+<TabItem label="Go">
+
+| Group | Symbol | Purpose |
+|---|---|---|
+| Declare & Build | `locks.Declare(app)` / `locks.Build(ctx, b, d, opts...)`, `dblock.Store(dbs)`, `redislock.Store(reds)` | Declare lock migrations and build database/Redis/memory stores |
+| Acquire & Use | `lk.TryAcquire(ctx, key, ttl)`, `lk.Acquire(ctx, key, ttl, opts...)`, `lk.WithLock(ctx, key, ttl, fn)` | Acquire a lease (`Lease.FencingToken()`, `Lease.Lost()`, `Lease.Release(ctx)`) or run inside an auto-refreshed lock |
+| Scoped keys | `locks.ServiceKey(name)`, `locks.ClientKey(cx, name)` | Construct validated service or client-scoped lock keys |
+
+</TabItem>
+<TabItem label="Java">
+
+| Group | Symbol | Purpose |
+|---|---|---|
+| Declare & Build | `Locks.declare(app)`, `DatabaseLockStores.declare(app)`, `Locks.builder().store(...).build()` (`framework-core` / `framework-data`) | Declare migrations and build database/Redis/memory lock stores |
+| Acquire & Use | `store.tryAcquire(key, ttl)`, `store.acquire(key, ttl, wait)`, `store.withLock(key, ttl, wait, fn)` (`@CheckReturnValue`) | Acquire a lease (`Lease.fencingToken()`) or run inside an auto-refreshed lock |
+| Scoped keys | `LockKey.service(name)`, `LockKey.forClient(cx, name)` | Construct validated service or client-scoped lock keys |
+
+</TabItem>
+<TabItem label="Rust">
+
+| Group | Symbol | Purpose |
+|---|---|---|
+| Declare & Build | `fw_locks::LocksModule`, `Locks`, `MemoryLockStore`, `postgres`, `redis_store` | Memory, PostgreSQL (`fw_lock`), and Redis lock stores sharing exact SQL/Lua vectors |
+| Acquire & Use | `lock.with_lock(&key, lease, max_wait, fn)`, `LockGate`, `WithLock` | Fencing-token leases and auto-refreshed `with_lock` |
+
+</TabItem>
+</LangTabs>
 
 Specification: [Locks](/framework/specs/locks/).

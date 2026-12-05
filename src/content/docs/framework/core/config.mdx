@@ -3,7 +3,7 @@ title: "Configuration"
 description: "Declaring and reading settings, sources and their order, environment variable names, named instances, what is configuration and what is code, removed keys, and secrets."
 sources:
   - "fw:framework-core/src/main/java/io/flowcatalyst/framework/config/Setting.java"
-  - "fw:framework-httpclient-module/src/main/java/io/flowcatalyst/framework/httpclient/module/HttpClientModule.java"
+  - "fw:framework-http/src/main/java/io/flowcatalyst/framework/httpclient/module/ServiceClients.java"
   - "fw:docs/contracts/config-and-code.md"
   - "fw:docs/contracts/core.md"
   - "fw:go/config/api.go"
@@ -97,7 +97,7 @@ when valid).
 </TabItem>
 <TabItem label="Java">
 
-Declare in `register`, keep the `Setting` in a constant, read it after start-up through `Config`:
+Declare on a `Declarer`, keep the `Setting` in a constant, and read it in `build(Boot)` through `boot.config()`:
 
 ```java
 static final Setting<String> HOST =
@@ -106,17 +106,17 @@ static final Setting<Duration> TIMEOUT =
     Setting.duration("mail.timeout").withDefault(Duration.ofSeconds(10));
 static final Setting<Secret> PASSWORD = Setting.secret("mail.password");
 
-@Override
-public void register(AppBuilder app) {
-  app.declare(HOST);
-  app.declare(TIMEOUT);
-  app.declare(PASSWORD);
-  app.provide(
-      Mailer.class,
-      lookup -> {
-        Config config = lookup.get(Config.class);
-        return new Mailer(config.get(HOST), config.find(PASSWORD).orElse(Secret.of("")));
-      });
+static void declare(App app) {
+  Declarer d = app.module("mail");
+  d.claim("mail");
+  d.setting(HOST);
+  d.setting(TIMEOUT);
+  d.setting(PASSWORD);
+}
+
+static Mailer build(Boot boot) {
+  Config config = boot.config();
+  return new Mailer(config.get(HOST), config.find(PASSWORD).orElse(Secret.of("")));
 }
 ```
 
@@ -128,9 +128,9 @@ Settings are values, not annotations: `Setting.string`, `integer`, `longValue`, 
 - `config.get(setting)` throws `IllegalStateException` for an optional setting nobody set, so use
   `config.find(setting)` (an `Optional`) for those. Passing a setting that was not declared, or that
   was declared differently, is `IllegalArgumentException`.
-- Settings are **not readable in `register`**; read them in a provider, `boot` or later.
+- Settings are **not readable during declaration**; read them from `boot.config()` during `build` or later.
 - The framework's own settings are declared the same way and many are public constants you can read
-  too, for example `JettyHttpModule.PORT`. `setting.envName()` returns the environment variable that
+  too, for example `HttpSettings.PORT`. `setting.envName()` returns the environment variable that
   overrides a setting.
 
 </TabItem>
@@ -275,14 +275,13 @@ Locks, secrets and HTTP clients declare no setting: their stores and clients are
 
 Service settings need nothing; they are configuration already. For a thing defined in code that must
 differ per deployment, declare a setting of your own in your own component and read it where the
-thing is built. In Java, store factories receive the `Lookup`, a loop or limiter is built in `boot`
-with `app.config()`, and a named HTTP client takes a function of `Config`:
+thing is built. In Java, read `boot.config().get(TIMEOUT)` right inside `build(Boot)`:
 
 ```java
-HttpClientModule.builder()
+ServiceClients clients = ServiceClients.builder(boot)
     .client(
         "billing",
-        config -> HttpClientOptions.defaults().withRequestTimeout(config.get(TIMEOUT)))
+        HttpClientOptions.defaults().withRequestTimeout(boot.config().get(TIMEOUT)))
     .build();
 ```
 
@@ -298,21 +297,21 @@ variable named after the key; a `*` is replaced by each instance name your files
 of one segment (`locks`) are not looked up in the environment. The problem says where the thing is defined now, for example:
 
 ```text
-key 'http-clients.default' (from environment variable HTTP_CLIENTS_DEFAULT): moved to code: nothing: clients are named in code, HttpClientModule.builder().client(name, options)
+key 'http-clients.default' (from environment variable HTTP_CLIENTS_DEFAULT): moved to code: nothing: clients are named in code, ServiceClients.builder(boot).client(name, options)
 ```
 
-The list applies whatever modules you list, so a leftover section of a module you dropped still
+The list applies whatever capabilities you declare, so a leftover section of something you dropped still
 fails. A key that some module **declares** is never treated as removed. In a file pattern, a `*`
 stands for any instance name. The full table of removed keys is section 8 of the
 [config and code specification](/framework/specs/config-and-code/).
 
 **Claimed components.** A module claims a component (the first key segment) so that a typo does not
 pass silently: every key under it in your files must be declared by some module, or start-up fails
-naming the keys the component has. Java: `app.claimComponent("mail")` in `register`; Go:
+naming the keys the component has. Java: `app.module("mail").claim("mail")`; Go:
 `Declarer.ClaimComponent`. In both languages the framework claims `app`, `http`, `http-client`,
-`locks`, `secrets`, `flowcatalyst`, `auth`, `object-stores`, `push` and `flags`; Java also claims
-`idempotency`, and Go also claims `tracing`. Two claims of one component fail start-up. Environment
-variables are not checked for unknown keys, because they are never listed.
+`locks`, `secrets`, `flowcatalyst`, `auth`, `object-stores`, `push`, `flags` and `tracing`; Java also
+claims `idempotency`. Two claims of one component fail start-up. Environment variables are not checked
+for unknown keys, because they are never listed.
 
 A key under a component that **nobody** claims is not checked at all: if your files say `mail.hots`
 and no module claimed `mail`, the misspelt key is ignored and `mail.host` keeps its default. Claim the
@@ -325,11 +324,11 @@ limiters in YAML. Those keys now fail start-up, because these things are defined
 [Configuration or code](#configuration-or-code)). If you upgrade an application written that way, this
 is what each old key becomes:
 
-| Old configuration | Now |
+| Old configuration | Now (Java `v0.4+`) |
 |---|---|
-| `locks.*` (store with `driver`, `database`, `connection`, `prefix`, `locks.default`) | `LocksModule.builder().store(name, DatabaseLockStores.database(..) / RedisLockStores.redis(..) / LockStores.memory())` and `.defaultStore(..)` ([Locks](/framework/core/locks/)) |
-| `secrets.*` (stores, `cache-ttl`, `cache-max`, `default`) | `SecretsModule.builder().store(name, SecretStores.env(..) / SecretStores.file(..) / PlatformSecrets.store())` (`SecretStores.platform()` is only a placeholder that fails start-up naming `PlatformSecrets.store()`), `.withCache(CachePolicy.of(..))`, `.defaultStore(..)` ([Secrets](/framework/core/secrets/)) |
-| an `http-clients` instance's retry, timeouts, `auth.type` | `HttpClientModule.builder().client(name, HttpClientOptions...)`; the section keeps `base-url` and credentials ([HTTP client](/framework/web/http-client/)) |
+| `locks.*` (store with `driver`, `database`, `connection`, `prefix`, `locks.default`) | `Locks.builder().store(name, DatabaseLockStores.store(db, boot) / RedisLockStores.store(conn, boot) / Locks.memory(boot))` and `.defaultStore(..)` ([Locks](/framework/core/locks/)) |
+| `secrets.*` (stores, `cache-ttl`, `cache-max`, `default`) | `SecretResolver.builder(boot).store(name, SecretStores.env(..) / SecretStores.file(..) / PlatformSecrets.store())`, `.withCache(CachePolicy.of(..))`, `.defaultStore(..)` ([Secrets](/framework/core/secrets/)) |
+| an `http-clients` instance's retry, timeouts, `auth.type` | `ServiceClients.builder(boot).client(name, HttpClientOptions...)`; the section keeps `base-url` and credentials ([HTTP client](/framework/web/http-client/)) |
 | `rate-limits.*` | `MemoryRateLimiter.create(..)` or `RedisRateLimiter.create(..)` ([Rate limiting](/framework/web/rate-limiting/)) |
 | `driver:` in database or Redis instances | delete it (one driver each) |
 
@@ -341,50 +340,29 @@ must differ per deployment, declare a setting of your own and read it where the 
 still configuration: `app.*`, `http.*`, `flowcatalyst.*` (receivers included), `auth.*` and the
 database and Redis instances with their pools and `migrate`.
 
-The rest of this section is the Java detail, key by key.
-
-**Code that no longer compiles.**
-
-| Gone | Instead |
-|---|---|
-| `new LocksModule()`, `new SecretsModule()` | `LocksModule.builder()...build()`, `SecretsModule.builder()...build()` |
-| `LocksRedisModule` | delete it from the module list; `RedisLockStores.redis(..)` in `LocksModule.builder().store(..)` |
-| `LocksModule.MEMORY`, `LocksDatabaseModule.DRIVER`, `LocksRedisModule.DRIVER`, `DEFAULT_PREFIX` | `LockStores.memory()`, `DatabaseLockStores.database()`, `RedisLockStores.redis()`, `RedisLockStores.DEFAULT_PREFIX` |
-| `SecretsModule.ENV`, `FILE`, `PLATFORM` | `SecretStores.env(..)`, `file(..)`, `PlatformSecrets.store()` |
-| `DatabaseModule.DRIVER`, `RedisModule.DRIVER`, `HttpClientModule.DRIVER` | nothing (one driver each; clients are named in code) |
-| `HttpClientModule.MAX_CONNECTIONS` | `HttpClientModule.MAX_CONNECTIONS_PER_HOST` (still configuration, like `EVENT_LOOPS`) |
-| `Drivers`, `DriverFactory`, `AppBuilder.drivers()`, `Instances.build(capability, section, lookup[, defaultDriver])` | choose a driver in code; for connection instances, `Instances.build(capability, section, lookup, InstanceFactory)` |
-
-An application that used the short-lived option types `HealthPolicy`, `MetricsOptions`,
-`HttpOptions`, `DatabasePool`, `RedisPool`, `FlowCatalystOptions`, `ReceiverOptions`,
-`AppBuilder.shutdownDrain`, `DatabaseModule.builder()` or `RedisModule.builder()` goes back to the
-configuration keys and to `new JettyHttpModule()`, `new DatabaseModule()`, `new RedisModule()` and
-`new FlowCatalystModule()`: those types are gone, and their keys are configuration with the old names,
-defaults and environment variables.
-
 **Database and Redis instances.** Only `driver` moves: delete `driver: postgresql` and `driver: redis`.
 The pool keys are now range-checked at start-up (the ranges in [Named instances](#named-instances));
 a connect timeout under 250 ms used to be raised silently and is now refused.
 
 **Locks** (the whole `locks` section):
 
-| Before | Now |
+| Before | Now (Java `v0.4+`) |
 |---|---|
-| `main: { driver: memory }` | `LocksModule.builder().store("main", LockStores.memory())` |
-| `main: { driver: database }` | `.store("main", DatabaseLockStores.database())`; keep `DatabaseModule` and `LocksDatabaseModule` |
-| `main: { driver: database, database: reporting }` | `.store("main", DatabaseLockStores.database("reporting"))` |
-| `shared: { driver: redis }` | `.store("shared", RedisLockStores.redis())`; keep `RedisModule` |
-| `shared: { driver: redis, connection: cache, prefix: "x:" }` | `.store("shared", RedisLockStores.redis("cache", "x:"))` |
+| `main: { driver: memory }` | `Locks.builder().store("main", Locks.memory(boot))` |
+| `main: { driver: database }` | `.store("main", DatabaseLockStores.store(db, boot))` (with `DatabaseLockStores.declare(app)`) |
+| `main: { driver: database, database: reporting }` | `.store("main", DatabaseLockStores.store(dbs.get("reporting"), boot))` |
+| `shared: { driver: redis }` | `.store("shared", RedisLockStores.store(redis.defaultInstance(), boot))` |
+| `shared: { driver: redis, connection: cache, prefix: "x:" }` | `.store("shared", RedisLockStores.store(redis.get("cache"), "x:", boot))` |
 | `locks.default: main` | `.defaultStore("main")` (needed with several stores) |
 
-The database store checks for the `fw_lock` table on the default instance: without
-`LocksDatabaseModule`, start-up fails saying so, rather than the first lock failing.
+The database store checks for the `fw_lock` table on the database instance: without
+`DatabaseLockStores.declare(app)`, start-up fails saying so, rather than the first lock failing.
 
 **Secrets** (the whole `secrets` section):
 
-| Before | Now |
+| Before | Now (Java `v0.4+`) |
 |---|---|
-| `env: { driver: env, prefix: CLIENT_SECRET_ }` | `SecretsModule.builder().store("env", SecretStores.env("CLIENT_SECRET_"))` |
+| `env: { driver: env, prefix: CLIENT_SECRET_ }` | `SecretResolver.builder(boot).store("env", SecretStores.env("CLIENT_SECRET_"))` |
 | `files: { driver: file, directory: /run/secrets/clients, max-bytes: 4096 }` | `.store("files", SecretStores.file(Path.of("/run/secrets/clients")).withMaxBytes(4096))` |
 | `cache-ttl: 1m, cache-max: 500` | `.withCache(CachePolicy.of(Duration.ofMinutes(1), 500))`; `cache-ttl: 0s` is `CachePolicy.none()` |
 | `driver: platform` | `PlatformSecrets.store()` from `framework-flowcatalyst` |
@@ -397,9 +375,9 @@ A relative directory and a forbidden prefix are refused when the store is built.
 `token-url`, `client-id`, `client-secret`). A section for a client the code does not name fails
 start-up.
 
-| Key | Default | Now |
+| Key | Default | Now (Java `v0.4+`) |
 |---|---|---|
-| a client under `http-clients.instances.<n>` | | `HttpClientModule.builder().client("<n>", HttpClientOptions.defaults()...)` |
+| a client under `http-clients.instances.<n>` | | `ServiceClients.builder(boot).client("<n>", HttpClientOptions.defaults()...)` |
 | `connect-timeout`, `request-timeout`, `max-response-bytes` | `5s`, `30s`, 10 MiB | `HttpClientOptions.withConnectTimeout`, `withRequestTimeout`, `withMaxResponseBytes` |
 | `retry.*` | `RetryPolicy.defaults()` | `withRetry(RetryPolicy.defaults().withMaxAttempts(..).withBackoff(..).withMaxRetryAfter(..))` |
 | `auth.type`: `bearer`, `basic`, `header` with `auth.name`, `client-credentials` | `none` | `withAuth(ClientAuth.bearer())`, `basic()`, `header("X-Api-Key")`, `clientCredentials()` |
@@ -410,11 +388,11 @@ start-up.
 ```java
 // before: http-clients.instances.billing: { base-url: ..., request-timeout: 10s,
 //           auth: { type: client-credentials, token-url: ..., client-id: orders, scope: billing } }
-HttpClientModule.builder()
+ServiceClients.builder(boot)
     .client("billing", HttpClientOptions.defaults()
         .withRequestTimeout(Duration.ofSeconds(10))
         .withAuth(ClientAuth.clientCredentials().withScope("billing")))
-    .build()
+    .build();
 // after:  http-clients.instances.billing: { base-url: ..., auth: { token-url: ..., client-id: orders } }
 ```
 
@@ -457,13 +435,13 @@ bug. Keep each key once per file and both behave the same.
 ## Common mistakes
 
 - **A misspelt key under your own component.** Unless some module claims the component, the typo is
-  ignored and the default applies. Claim your component (`app.claimComponent("mail")`,
+  ignored and the default applies. Claim your component (`app.module("mail").claim("mail")`,
   `Declarer.ClaimComponent`) so the typo fails start-up instead.
 - **Reading an optional setting with `get` (Java).** `config.get(setting)` throws
   `IllegalStateException` when an optional setting without a default has no value. Use
   `config.find(setting)`, or give the setting a default. In Go, use `Lookup` for the same case.
-- **Reading settings in `register` (Java).** They are not readable there; read them in a provider, in
-  `boot` or later.
+- **Reading settings during declaration (Java).** Settings are loaded only after declaration; read
+  them from `boot.config()` inside `build(Boot)` or later.
 - **Creating a connection from the environment alone.** `DATABASE_INSTANCES_REPORTING_URL` does nothing
   unless a YAML file names the `reporting` instance. Name the instance in a file, then override its
   values from the environment.

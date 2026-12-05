@@ -51,16 +51,19 @@ crates).
 
 ## Decision
 
-**The platform stays in Go.** The reasons given by the maintainer were that the code can be read and
-audited by the people responsible for it, the dependency graph is small, and the language is fast
+**The core platform is Go-only.** The reasons given by the maintainer were that the code can be read
+and audited by the people responsible for it, the dependency graph is small, and the language is fast
 enough for the workload. Where Rust is faster, the margin is not what limits a deployment.
 
 Consequences for related choices:
 
-- `fcdev` is not tied to Go. If the platform ever moved language, `fcdev` would move with it.
-- A second implementation is kept honest through the OpenAPI lockfile and the wire contract (see
+- `fc-server` and `fcdev` are Go-only; there is no active Java or Rust core platform port or "ready
+  mirror" (the Java ingestor runtime remains a separate, optional runtime for ingestion sources and
+  JVM functions, and the Java and Go [application frameworks](/framework/) remain supported for
+  business services).
+- If another platform implementation were ever revived, it would be kept honest through the OpenAPI
+  lockfile and the wire contract (see
   [ADR 0003](/decisions/0003-openapi-lockfile-is-the-compat-authority/)), not through shared code.
-- Rust remains a ready mirror of selected components rather than the plan.
 - Function runtimes are a separate choice, decided on their own evidence (see
   [ADR 0031](/decisions/0031-one-function-contract-several-engines/)).
 
@@ -91,8 +94,8 @@ Consequences for related choices:
 - **Rust.** Best raw efficiency and strong correctness tools; larger code and dependency graph, a
   heavier supply-chain process, and the maintainer cannot audit it as readily.
 - **Java.** Mature diagnostics, virtual threads and a large test suite; the largest footprint and the
-  slowest build, with several HTTP clients whose behaviour differs sharply at limits. Java is used
-  for the application framework's reference implementation (see
+  slowest build, with several HTTP clients whose behaviour differs sharply at limits. Java remains a
+  first-class peer implementation of the application framework alongside Go and Rust (see
   [ADR 0044](/decisions/0044-framework-java-reference-go-interchangeable/)).
 - **TypeScript on Deno with a compiled router.** Proposed for the fastest change loop and readability
   by non-specialists. It was not pursued: the maintainers prefer a compiled, single-binary platform

@@ -18,13 +18,12 @@ sources:
   - "fw:go/examples/orders-demo/ordersweb/app.go"
   - "fw:go/examples/orders-demo/ordersweb/web_test.go"
   - "fw:go/examples/orders-demo/web/mcp-tools.json"
-  - "fw:framework-mcp"
-  - "fw:framework-mcp/src/test/java/io/flowcatalyst/framework/mcp/McpEndpointTest.java"
-  - "fw:framework-mcp-interop/src/test/java/io/flowcatalyst/framework/mcp/interop/OfficialClientTest.java"
-  - "fw:framework-mcp/src/test/java/io/flowcatalyst/framework/mcp/McpResourceTest.java"
+  - "fw:framework-http/src/main/java/io/flowcatalyst/framework/mcp"
+  - "fw:framework-http/src/test/java/io/flowcatalyst/framework/mcp/McpEndpointTest.java"
+  - "fw:framework-http/src/test/java/io/flowcatalyst/framework/mcp/McpResourceTest.java"
   - "fw:framework-http/src/main/java/io/flowcatalyst/framework/http/OperationCalls.java"
   - "fw:framework-http/src/main/java/io/flowcatalyst/framework/http/ResourceResolver.java"
-  - "fw:framework-auth/src/main/java/io/flowcatalyst/framework/auth/AuthContextResolver.java"
+  - "fw:framework-http/src/main/java/io/flowcatalyst/framework/auth/AuthContextResolver.java"
   - "fw:framework-flowcatalyst/src/main/java/io/flowcatalyst/framework/flowcatalyst/PlatformResources.java"
   - "fw:framework-flowcatalyst/src/test/java/io/flowcatalyst/framework/flowcatalyst/PlatformResourcesTest.java"
   - "fw:examples/orders-demo/src/main/java/io/flowcatalyst/framework/examples/ordersdemo/OrdersWeb.java"
@@ -50,10 +49,10 @@ its permission check, its validation, its use case and its audit record.
 This page explains when to offer tools, how a call runs, how to name and mark a tool, how the
 endpoint is declared to the platform, how an agent signs in, and what goes wrong.
 
-:::note[Not yet released]
-The MCP module is built in Go (`go/mcp`) and Java (`framework-mcp`) and is not yet in a release. Tokens
-issued for the endpoint need the platform's resource indicators, built on the platform but not yet in a
-platform release.
+:::note[Released]
+MCP tools are built in Go (`go/mcp`, `go/v0.7.0`) and Java (`Mcp` in `framework-http`, `v0.4.3`).
+Tokens issued for the endpoint use the platform's resource indicators (built on the platform,
+shipping with the next platform release).
 :::
 
 ## When to offer tools, and when not to
@@ -182,49 +181,49 @@ operations, so that the tool list can be printed without configuration or a data
     the server reports (default `0`).
   </TabItem>
   <TabItem label="Java">
-    `McpModule` is a module of its own (add the `framework-mcp` dependency). Its builder takes the
-    application's code, which names the endpoint's permission, and the tools; registering it adds the
-    `mcp.*` settings and the `mcp-tools` command. The schemas come from the operations the other modules
-    declared with `OpenApi.declare`.
+    `Mcp` lives in `framework-http`. Call `Mcp.declare(app, application, tools)` during declaration
+    (which registers the `mcp.*` settings and the `mcp-tools` command), then build and mount it with
+    `Mcp.builder(boot, declared)...mount(routes)`. The schemas come from the operations declared with
+    `OpenApi.declare`.
 
-    Each tool is `McpTool.of(operation, name, description)`. The example's orders tools, from
-    `OrdersWeb`:
+    Each tool is `McpTool.of(operation, name, description)`. From `OrdersWeb`:
 
     ```java
-    static McpModule agents() {
-      return McpModule.builder(APPLICATION)
-          .instructions(
-              "orders-demo holds a client's orders. An order has a customer, lines and a status, OPEN or CANCELLED; "
-                  + "only an open order can change. Amounts are in cents.")
-          .tools(
-              McpTool.of(
-                  OrdersApi.LIST,
-                  "list_orders",
-                  "List the client's orders as summaries, in the order they were placed, optionally only those with one status. "
-                      + "When the answer has a nextCursor, pass it as after to read the next page."),
-              McpTool.of(OrdersApi.GET, "get_order", "Read one order with its lines and its total, by the order's id."),
-              McpTool.of(
-                      OrdersApi.PLACE,
-                      "place_order",
-                      "Place a new, empty order for a customer. Returns the order; add its lines with add_order_line.")
-                  .writes(),
-              McpTool.of(
-                      OrdersApi.ADD_LINE,
-                      "add_order_line",
-                      "Add a line to an open order: a SKU, a quantity and a unit price in cents. Returns the order with its new total.")
-                  .writes(),
-              McpTool.of(
-                      OrdersApi.CANCEL,
-                      "cancel_order",
-                      "Cancel an open order, with a reason. A cancelled order cannot be opened again.")
-                  .destructive())
-          .limit(
-              RateLimit.by(
-                      MemoryRateLimiter.create("mcp", new RateLimitPolicy(120, Duration.ofMinutes(1), 30)),
-                      KeyResolvers.principal())
-                  .build())
-          .build();
-    }
+    // declare:
+    Mcp.Declared mcp = Mcp.declare(app, APPLICATION, List.of(
+        McpTool.of(
+            OrdersApi.LIST,
+            "list_orders",
+            "List the client's orders as summaries, in the order they were placed, optionally only those with one status. "
+                + "When the answer has a nextCursor, pass it as after to read the next page."),
+        McpTool.of(OrdersApi.GET, "get_order", "Read one order with its lines and its total, by the order's id."),
+        McpTool.of(
+                OrdersApi.PLACE,
+                "place_order",
+                "Place a new, empty order for a customer. Returns the order; add its lines with add_order_line.")
+            .writes(),
+        McpTool.of(
+                OrdersApi.ADD_LINE,
+                "add_order_line",
+                "Add a line to an open order: a SKU, a quantity and a unit price in cents. Returns the order with its new total.")
+            .writes(),
+        McpTool.of(
+                OrdersApi.CANCEL,
+                "cancel_order",
+                "Cancel an open order, with a reason. A cancelled order cannot be opened again.")
+            .destructive()));
+
+    // build(Boot boot):
+    Mcp.builder(boot, mcp)
+        .instructions(
+            "orders-demo holds a client's orders. An order has a customer, lines and a status, OPEN or CANCELLED; "
+                + "only an open order can change. Amounts are in cents.")
+        .limit(
+            RateLimit.by(
+                    MemoryRateLimiter.create("mcp", new RateLimitPolicy(120, Duration.ofMinutes(1), 30)),
+                    KeyResolvers.principal())
+                .build())
+        .mount(routes);
     ```
 
     `instructions` is the text an agent is given about the server as a whole. `version` sets the version
@@ -330,16 +329,8 @@ resource**.
     `mcp.Declare(app, httpfw.Declare(app))`.
   </TabItem>
   <TabItem label="Java">
-    Give the MCP builder the FlowCatalyst module's hook, `PlatformResources.sync()` (from
-    `framework-flowcatalyst`). From the module's test:
-
-    ```java
-    McpModule mcp =
-        McpModule.builder(new ApplicationCode("orders"))
-            .limit((request, next) -> next.handle(request))
-            .sync(PlatformResources.sync())
-            .build();
-    ```
+    Declare `PlatformResources.declare(app.module("mcp-resources"), application)` (from
+    `framework-flowcatalyst`) so `sync` publishes the MCP protected-resource metadata to the platform.
   </TabItem>
 </LangTabs>
 

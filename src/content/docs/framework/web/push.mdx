@@ -8,17 +8,16 @@ sources:
   - "fw:go/push/watch.go"
   - "fw:go/push/multi.go"
   - "fw:go/push/redislog.go"
-  - "fw:framework-push/src/main/java/io/flowcatalyst/framework/push/Pushes.java"
-  - "fw:framework-push-redis/src/main/java/io/flowcatalyst/framework/push/redis/"
+  - "fw:framework-data/src/main/java/io/flowcatalyst/framework/push/Pushes.java"
+  - "fw:framework-data/src/main/java/io/flowcatalyst/framework/push/redis/"
   - "fw:go/examples/push-demo"
   - "fw:docs/push-load-test-results.md"
   - "fw:docs/contracts/token-spelling.md"
   - "fw:go/push"
-  - "fw:framework-push/src/test/java/io/flowcatalyst/framework/push/LogParts.java"
+  - "fw:framework-data/src/test/java/io/flowcatalyst/framework/push/LogParts.java"
   - "fw:go/usecase"
   - "fw:go/push/module.go (settings)"
   - "fw:go/push/hub.go"
-  - "fw:framework-push/src/main/java/io/flowcatalyst/framework/push/PushModule.java (settings)"
 ---
 
 import { TabItem } from '@astrojs/starlight/components';
@@ -101,7 +100,7 @@ every stream subscribed to its topic, in log order, once, as long as the stream 
 the retention window. A client that resumes from an older id than it needs gets those pushes again, so it
 should ignore ids it has already applied.
 
-The Java module is `framework-push` (with `framework-push-redis` for the Redis driver) and the Go package is `push`.
+In Java `Pushes` (and `RedisPushLogs`) live in `framework-data`; in Go the package is `push`.
 A Java host and a Go host on one database share the tables, the notification channels and the relay lock, so a
 service can move from one language to the other one instance at a time. Both pass the same shared test cases
 (`conformance/push/`: topics, tickets, the bytes on the wire and replays).
@@ -178,10 +177,14 @@ and `push.OptionalTicketKey()` directly.
 <TabItem label="Java">
 
 ```java
-PushModule.Builder builder =
-    PushModule.builder()
+// declare:
+Pushes.declare(app);
+
+// build(Boot boot):
+Pushes.Builder builder =
+    Pushes.builder(boot, db, lockStore)
         .application(new ApplicationCode("orders"))
-        .authenticate(PushAuth.authModule())
+        .authenticate(PushAuth.of(auth))
         .topic("orders:order:{id}", "orders:order:view")
         .topic("orders:user:{principal}")
         .topic("orders:client:{client}:news", "orders:news:view")
@@ -231,16 +234,16 @@ if err != nil {
 </TabItem>
 <TabItem label="Java">
 
-Add `PushModule.logTable()` to the application's `PartitionsModule`. An application that already partitions
-a table of its own adds `.table(PushModule.logTable())` to the builder it has:
+Add `Pushes.logTable()` to `Partitions.builder(boot, databases)`:
 
 ```java
-.module(new DatabaseModule())
-.module(PartitionsModule.builder().table(PushModule.logTable()).build())
+Partitions partitions = Partitions.builder(boot, databases)
+    .table(Pushes.logTable())
+    .locks(lockStore)
+    .build();
 ```
 
-(from `LogParts` in the module's tests.) The two modules may be listed in either order: the partition
-manager creates the partitions when its service is built, before any module boots and before the relay
+Build `Partitions` before `Pushes` so the partition manager has already ensured the log partitions before the relay starts.
 runs. The refusal is reported when the push module boots, so it appears once the problems in the settings
 are fixed, not in the same list.
 
@@ -470,8 +473,8 @@ String cursor = n.pushes.cursor(); // before the state read
 A **rule** lets a context subscribe without a ticket. `{principal}` must be the context's principal, `{client}` its
 client, any other `{name}` matches one segment, and every required permission must be held. A rule with neither
 `{principal}` nor a permission is refused at start-up (Go: `ErrOpenRule`); a deliberately open one is declared with
-`PublicTopic` / `publicTopic`. Rules are declared on the module (`Declared.Topic` with `Requires(...)`, or `NewRule`, in
-Go; `PushModule.Builder.topic` or `Rule.of` in Java) and are data (`Pushes.Rules` / `Pushes.rules()`), so a gateway can
+`PublicTopic` / `publicTopic`. Rules are declared on the builder (`Declared.Topic` with `Requires(...)`, or `NewRule`, in
+Go; `Pushes.Builder.topic` or `Rule.of` in Java) and are data (`Pushes.Rules` / `Pushes.rules()`), so a gateway can
 apply them.
 
 Anything a rule cannot express is a **ticket**, minted by the application's own endpoint after its own access check.
@@ -647,7 +650,8 @@ opts = append(opts, RedisClients(clients, c.backend.redis.Prefix))
 </TabItem>
 <TabItem label="Java">
 
-Add `framework-push-redis` and list `RedisModule` (the connection is configuration). From the module's tests, the
+Declare `RedisConnections.declare(app)` and pass `RedisPushLogs.create(redis, boot)` (both in
+`framework-data`) when building `Pushes` (the connection is configuration). From the tests, the
 configuration, the environment and the builder call of a node:
 
 ```java
@@ -686,9 +690,9 @@ The prefix is empty in production; it goes before both keys, so tests give each 
   is what `trimmed` reports (0 when nothing was deleted). An edge at or before the epoch deletes nothing. The ids are the
   server's clock, so keep it within seconds of the application's.
 - **Latest** is the stream's `last-generated-id`, which stays right when the stream is empty or trimmed.
-- **Tests.** The Java delivery, hardening, cursor and wire and replay tests are written against a log backend;
-  `framework-push` publishes its test classes and `framework-push-redis` runs them again on a Redis container. The Go
-  package tests run against both drivers the same way.
+- **Tests.** The Java delivery, hardening, cursor, wire and replay tests in `framework-data` run
+  against both the PostgreSQL and Redis log backends; Go's package tests run against both drivers
+  the same way.
 
 ## The platform gateway driver (Go)
 
@@ -743,7 +747,7 @@ The providers are called on every request, so they must be quick.
   `Declared` are a start-up problem in this mode: the providers are the only source.
 - **Tickets.** A ticket is checked with the key the resolver gives for its `iss` and `kid`, and may grant topics of its
   issuer's application only. Tickets of several issuers compose in one subscribe; a ticket for another client than the
-  stream's grants nothing (`TICKET_INVALID`). `DeclareWith(app, OptionalTicketKey())` makes `push.ticket.key` optional
+  stream's grants nothing (`TICKET_INVALID`). `Declare(app, OptionalTicketKey())` makes `push.ticket.key` optional
   for a host that mints nothing; `Ticket` then fails and `GET /push/keys` lists no key.
 - **Limits.** Per application: `AppLimits{MaxStreams, MaxDataBytes}`; a field of zero or less takes the default, which
   is `DefaultAppMaxStreams` (20,000) streams and `push.max-data-bytes`, changed with the `DefaultAppLimits(...)` option.
@@ -783,7 +787,7 @@ verified credential.)
   the host's own router without stripping the prefix, and call `Pushes.Drain()` when the host shuts down: the hub ends
   every stream at once and a subscribe or listen is `503` (the module also drains when the application shuts down).
   `httpfw.WithDrain` is the matching option for any dispatcher. A host that owns the tables declares the module with
-  `DeclareWith(app, ExternalMigrations())` and creates them exactly as `go/push/migrations/V0001__create_push_tables.sql`
+  `Declare(app, ExternalMigrations())` and creates them exactly as `go/push/migrations/V0001__create_push_tables.sql`
   does.
 
 ## Reading pushes in a Vue app
@@ -910,3 +914,28 @@ specification (100 000 idle streams, fan-out, a broadcast to 50 000 streams and 
 
 The Vue reader shares one hub per page, not across tabs: a user with many tabs open uses one stream per tab, which counts
 toward the 20 streams per principal. `useLiveList` keeps no state across a page reload and has no offline queue.
+
+## API at a glance
+
+<LangTabs>
+<TabItem label="Go">
+
+| Group | Symbol | Purpose |
+|---|---|---|
+| Declare & Build | `push.Declare(app)` / `push.Build(ctx, b, d, db, opts...)` | Declare `push.*` config (checked against `http.max-connections`), start hub/relay |
+| Publish | `usecase.Push(topic, typ, data)` (in plan), `pushes.Publish(ctx, tx, cx, p)`, `PublishAlone`, `PublishBatch` | Publish transactionally inside a use case or explicit transaction |
+| Cursor & Routes | `pushes.Cursor()`, `pushes.Routes()`, `pushes.Watch(ctx, cx, topics, fn)`, `pushes.EndStreams(principal)` | Snapshot cursor, SSE subscribe/stream/keys routes, in-process watcher, revocation |
+| Access & Tickets | `push.Allow(pattern, rule)`, `push.AuthModule(m)`, `pushes.IssueTicket(...)` | Topic authorization rules and signed stream tickets |
+
+</TabItem>
+<TabItem label="Java">
+
+| Group | Symbol | Purpose |
+|---|---|---|
+| Declare & Build | `Pushes.declare(app)`, `Pushes.builder(boot, db, lock)...build()`, `RedisPushLogs.create(redis, boot)` (`framework-data`) | Build push hub/relay and mount SSE routes on `Http.Server` |
+| Publish | `plan.andPush(Push.of(topic, type, data))`, `pushes.publish(tx, cx, push)`, `pushes.publishAlone(cx, push)` | Publish transactionally inside a use case or explicit transaction |
+| Cursor & Streams | `pushes.cursor()`, `pushes.watch(cx, topics, listener)`, `pushes.endStreams(principal)` | Snapshot cursor, in-process watcher (used by `PushLive`), and stream revocation |
+| Access & Tickets | `Rule.of(...)`, `pushes.issueTicket(...)` | Topic authorization rules and signed stream tickets |
+
+</TabItem>
+</LangTabs>

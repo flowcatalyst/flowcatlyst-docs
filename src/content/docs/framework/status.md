@@ -8,84 +8,98 @@ sources:
   - "fw:.github/workflows/publish.yml"
   - "fw:scripts/release-go.sh"
   - "fw:docs/contracts/go-build.md"
-  - "fw: git tags v0.1.0 to v0.3.0, go/v0.1.0 to go/v0.6.0, go/flowcatalyst/v0.1.0 to go/flowcatalyst/v0.4.0, go/ui/v0.1.0 to go/ui/v0.7.0, go/ui/fwui/v0.1.0, go/fwcli/v0.1.0"
+  - "fw: git tags v0.1.0 to v0.4.3, go/v0.1.0 to go/v0.7.0, go/flowcatalyst/v0.1.0 to go/flowcatalyst/v0.5.0, go/ui/v0.1.0 to go/ui/v0.8.0, go/ui/fwui/v0.1.0 to go/ui/fwui/v0.2.0, go/fwcli/v0.1.0 to go/fwcli/v0.3.2"
 ---
 
-This page summarises the latest released versions of the Go and Java frameworks, which capabilities
-are built in each implementation, and the current known limits.
+This page summarises the latest released versions of the Go, Java and Rust frameworks, which
+capabilities are built in each peer implementation, and the current known limits.
 
 ## Released
 
 | Artifact | Latest release | Where it is published |
 |---|---|---|
-| Java framework (`framework-*` modules, `framework-bom`, checked-SQL Maven plugin) | **v0.3.0** | GitHub Packages (`https://maven.pkg.github.com/flowcatalyst/framework`, group `io.flowcatalyst.framework`) |
-| Go core module (`github.com/flowcatalyst/framework/go`) | **go/v0.6.0** | Go module proxy |
-| Go server-rendered UI (`github.com/flowcatalyst/framework/go/ui`) | **go/ui/v0.7.0** | Go module proxy |
-| Go platform integration (`github.com/flowcatalyst/framework/go/flowcatalyst`) | **go/flowcatalyst/v0.4.0** | Go module proxy |
-| Go server-rendered UI wiring (`github.com/flowcatalyst/framework/go/ui/fwui`) | **go/ui/fwui/v0.1.0** | Go module proxy |
-| `fw`, the application template (`github.com/flowcatalyst/framework/go/fwcli`) | **go/fwcli/v0.1.0** | Go module proxy |
+| Java framework (12 consolidated Maven modules, `framework-bom`, optional `framework-app-parent`, `framework-testing`, `framework-errorprone`, checked-SQL Maven plugin) | **v0.4.3** | GitHub Packages (`https://maven.pkg.github.com/flowcatalyst/framework`, group `io.flowcatalyst.framework`) |
+| Go core module (`github.com/flowcatalyst/framework/go`) | **go/v0.7.0** | Go module proxy |
+| Go server-rendered UI (`github.com/flowcatalyst/framework/go/ui`) | **go/ui/v0.8.0** | Go module proxy |
+| Go platform integration (`github.com/flowcatalyst/framework/go/flowcatalyst`) | **go/flowcatalyst/v0.5.0** | Go module proxy |
+| Go server-rendered UI wiring (`github.com/flowcatalyst/framework/go/ui/fwui`) | **go/ui/fwui/v0.2.0** | Go module proxy |
+| `fw`, the application template and skills CLI (`github.com/flowcatalyst/framework/go/fwcli`) | **go/fwcli/v0.3.2** | Go module proxy (scaffolds both Go and Java services via `fw new [--lang java]`) |
+| Rust framework crates (`fw-core`, `fw-db`, `fw-redis`, `fw-locks`, `fw-objectstore`, `fw-usecase`, `fw-test`) | **Preview** (workspace path) | `rust/crates/*` in the framework repository (not yet published to crates.io) |
 
-Use Java `v0.1.1` or later (**do not use `v0.1.0`**: its upload is incomplete). Java and Go are
-tagged separately and are not feature-identical (see below). Java artifacts require a GitHub token
-with `read:packages`; see [Getting started](/framework/getting-started/).
+Use Java `v0.1.1` or later (**do not use `v0.1.0`**: its upload is incomplete). From `v0.4.0`, Java
+uses 12 consolidated Maven modules, Vert.x 5 on virtual threads (Jetty removed), the linear
+`App.create` -> `Boot` -> `Running<T>` API, `framework-testing` as a plain test JAR, and embedded
+PostgreSQL 18 (zero Docker required). Java and Go are tagged separately and are not feature-identical
+(see below). Java artifacts require a GitHub token with `read:packages`; see
+[Getting started](/framework/getting-started/).
 
 **Not published to registries:**
 
 - The Nuxt UI packages (`@flowcatalyst/ui`, `@flowcatalyst/api-runtime`, `@flowcatalyst/push`): link
   by path from a checkout of the framework repository.
-- Rust and TypeScript: **parked**. Neither is released or documented here.
+- Rust framework crates (`rust/crates/fw-*`): active peer implementation, not yet published to
+  crates.io (depend by path from a checkout of the framework repository).
+- TypeScript: **parked** (design only; nothing built).
 - The FlowCatalyst Java SDK required by `framework-flowcatalyst` is published to the platform
   repository's GitHub Packages Maven registry (`https://maven.pkg.github.com/flowcatalyst/flowcatalyst`,
   not Maven Central). See [Getting started](/framework/getting-started/).
 
 ## What is built
 
-Go is the default framework for new applications; Java remains the reference implementation and is
-kept at parity by name. The platform's `/ui` console is built on `go/ui` v0.6.0. Both implementations
-include the capabilities below unless noted otherwise.
+No language is "the reference framework": the written contracts and shared conformance vectors are the
+authority, and **Go, Java and Rust are equal peer implementations** held to them. Go currently has the
+most use internally (and the platform's `/ui` console is built on `go/ui`). Rust's foundation, data,
+locks, object-store, write-path and test crates are built and conformance-tested, with HTTP, UI and
+FlowCatalyst integration crates still ahead.
 
-| Area | Java | Go |
-|---|---|---|
-| Modules, lifecycle, configuration, secrets, `Context`, health, background loops, metrics | Built | Built |
-| PostgreSQL, Redis, migrations | Built | Built (`pool.login-timeout` is Java only) |
-| Locks (memory, database, Redis) and funnels | Built | Built |
-| Object stores (memory, folder for `local` and `test` only, S3) | Built | Built |
-| [Object stores](/framework/core/object-stores/): signed URLs, streaming, listing by prefix, multipart uploads | **Not built** | Built (unreleased; not yet run against live AWS) |
-| Write path: use cases, optimistic locking, events and audit rows into the outbox, load phase, joining a caller's transaction | Built | Built |
-| Checked SQL | Built (Maven plugin) | Built (`sqlfw` tool, `sqlc` + optional `go-jet`) |
-| Per-client settings | Built | Built |
-| [Feature flags](/framework/core/feature-flags/) (memory, database, Redis, platform) | Built (unreleased) | Built (unreleased) |
-| [Durable timers](/framework/core/events-and-outbox/#durable-timers): a dispatch job held until `scheduledFor` and bounded by `expiresAt` | **Not built** | Built (unreleased) |
-| [Tracing and logging](/framework/core/tracing-and-logging/): spans, OTLP exporter, log fields, `tracing-capture` flag, profiling | Built (unreleased; without push trace context, log settings, or profiling) | Built (unreleased; platform trace pass-through pending) |
-| [MCP tools for agents](/framework/web/mcp-tools/): typed operations as tools over bearer auth with rate limiting | **Not built** | Built (unreleased; per-app token and self-registration need platform work) |
-| [Long-running operations](/framework/core/long-running-operations/): a run record, bounded resumable steps on a dispatch endpoint of its own, `202` and a read route, cancel, time limit, progress pushes, an end event, a repair loop for lost jobs, a local driver for local and test | **Not built** | Built 2026-12-03, not yet in a release; no UI progress component |
-| [Data protection](/framework/core/data-protection/): field-level encryption with a key per client, a value type that cannot be logged, equality search by a keyed hash, key rotation, erasure by destroying a key | **Not built** | Built 2026-12-03, not yet in a release; not yet run against a live platform |
-| Money, currency and units of measure | Built | Built |
-| HTTP server, typed operations and OpenAPI 3.1, SPA serving, rate limiting, concurrency limits, HTTP client + circuit breakers | Built | Built |
-| Sessions and login (backend-for-frontend, platform OIDC), admin shell and pages | Built | Built |
-| Field-worker authentication (DPoP) | Built | Built |
-| Push to clients, `postgres` and `redis` log drivers | Built | Built |
-| Push `platform` driver (publishing through the platform's push gateway) and multi-application hosts | **Not built** | Built (from `go/v0.2.0`) |
-| Platform integration: definition sync, dispatch and scheduled-job receivers | Built (`framework-flowcatalyst`) | Built (`go/flowcatalyst`, tagged) |
-| Per-client secrets from the platform (`platform` secrets driver) | Built, tested against a fake platform | Built (in `go/flowcatalyst`) |
-| `platform-config` admin section and page | Built | Not built |
-| Partitioned tables (range partitions created ahead, retention, health check) and operators-only admin section | Built (`framework-partitions`, `framework-partitions-admin`, from `v0.2.0`) | Built (`go/partitions`, from `go/v0.3.0`) |
-| Operators-only admin sections and operators-only admin area | Built (from `v0.2.0`) | Built |
-| Client-managed roles in definitions | Built | Built |
-| Application's own copy of the server-rendered kit (`look.Look`) | **Not built** | Built |
-| Server-rendered UI (JTE and Datastar) | Built (`framework-ui`), optional | Built (`go/ui`, templ and Datastar), optional |
-| i18n for server-rendered pages | Built | Built |
-| Browser end-to-end kit | Built | Built (orders suite runs on both) |
+| Area | Go (`go/v0.7.0`) | Java (`v0.4.3`) | Rust (workspace preview) |
+|---|---|---|---|
+| Linear Declare -> Build lifecycle, configuration, secrets, `Context`, health, background loops, metrics | Built (`go/fw`, `go/config`, `go/secrets`) | Built (`framework-core`) | Built (`fw-core`) |
+| Compile-time guardrails | Built (`fwvet`: 6 `go vet` analyzers + NilAway) | Built (`framework-errorprone`: 5 Error Prone checkers + `@CheckReturnValue` + NullAway via `framework-app-parent`) | Built (workspace `deny(unsafe_code)` + strict Clippy lints + typestate `Valid`/`Authorized`/`Committed`) |
+| PostgreSQL, Redis, migrations | Built (`pool.login-timeout` is Java only) | Built (`framework-data`) | Built (`fw-db` on `sqlx`, `fw-redis`) |
+| Locks (memory, database, Redis) and funnels | Built | Built (`framework-core`, `framework-data`) | Built (`fw-locks`: memory, `postgres`, `redis`) |
+| Object stores (memory, folder for `local` and `test` only, S3) | Built (with signed URLs, streaming, listing, multipart) | Built (`framework-core`, `framework-http`, `framework-objectstore-s3`; with signed URLs, streaming, listing, multipart) | Built (`fw-objectstore`: memory, folder, S3; whole-value `put`/`get`/`delete`) |
+| Write path: use cases, optimistic locking, events and audit rows into the outbox, load phase, joining a caller's transaction | Built | Built (`framework-data`) | Built (`fw-usecase`: `UseCases`, `Plan`, `OutboxModule`, `OutboxWriter`, `DispatchJob`) |
+| Checked SQL | Built (`sqlfw` tool, `sqlc` + optional `go-jet`) | Built (`framework-sql`, `framework-sql-maven-plugin`; Zonky embedded PostgreSQL 18, no Docker) | Built (`sqlx` compile-time macros + `fw-sql.toml`) |
+| Per-client settings | Built | Built (`framework-data`) | Ahead |
+| [Feature flags](/framework/core/feature-flags/) (memory, database, Redis, platform) | Built | Built (`framework-core`, `framework-data`, `framework-http`, `framework-flowcatalyst`) | Ahead |
+| [Durable timers](/framework/core/events-and-outbox/#durable-timers): a dispatch job held until `scheduledFor` and bounded by `expiresAt` | Built | Built (`framework-data`) | Ahead |
+| [Tracing and logging](/framework/core/tracing-and-logging/): spans, OTLP exporter, log fields, `tracing-capture` flag | Built (platform trace pass-through pending) | Built (`framework-core`, optional `framework-logging-logback`; without push trace context, log settings, or profiling) | `tracing` instrumentation in `fw-core`; OTLP exporter ahead |
+| [MCP tools for agents](/framework/web/mcp-tools/): typed operations as tools over bearer auth with rate limiting | Built | Built (`framework-http`) | Ahead |
+| [Long-running operations](/framework/core/long-running-operations/): run record, bounded resumable steps, `202` and read/cancel routes, progress pushes, end event, repair loop, UI progress component | Built (`go/longrun`, `go/flowcatalyst`, `go/ui/fwui`) | Built (`framework-data`, `framework-flowcatalyst`, `framework-ui`) | Ahead |
+| [Data protection](/framework/core/data-protection/): field-level encryption with a key per client, unloggable value type, blind index, key rotation, cryptographic erasure | Built (`go/protect`) | Built (`framework-core`) | Ahead |
+| Metering, outbound mail, document links, [client lifecycle](/framework/core/client-lifecycle/) | Built (`go/metering`, `go/mail`, `go/doclinks`, `go/clientlifecycle`, `go/flowcatalyst`) | Built (`framework-data`, `framework-flowcatalyst`) | Ahead |
+| Money, currency and units of measure | Built (`go/measure`) | Built (`framework-core`) | Ahead |
+| HTTP server, typed operations and OpenAPI 3.1, SPA serving, rate limiting, concurrency limits, HTTP client + circuit breakers | Built | Built (`framework-http`, Vert.x 5 + virtual threads; `RedisRateLimiter` in `framework-data`) | Ahead |
+| Sessions and login (backend-for-frontend, platform OIDC), admin shell and pages | Built | Built (`framework-http`, `framework-data`) | Ahead |
+| Field-worker authentication (DPoP) | Built | Built (`framework-http`, `framework-data`) | Ahead |
+| Push to clients, `postgres` and `redis` log drivers | Built | Built (`framework-data`) | Ahead |
+| Push `platform` driver (publishing through the platform's push gateway) and multi-application hosts | Built | **Not built** | Ahead |
+| Platform integration: definition sync, dispatch and scheduled-job receivers | Built (`go/flowcatalyst`) | Built (`framework-flowcatalyst`) | Ahead |
+| Per-client secrets from the platform (`platform` secrets driver) | Built (`go/flowcatalyst`) | Built (`framework-flowcatalyst`) | Ahead |
+| `platform-config` admin section and page | Not built | Built | Ahead |
+| Partitioned tables (range partitions created ahead, retention, health check) and operators-only admin section | Built (`go/partitions`) | Built (`framework-data`) | Ahead |
+| Operators-only admin sections and operators-only admin area | Built | Built | Ahead |
+| Client-managed roles in definitions | Built | Built | Ahead |
+| Application's own copy of the server-rendered kit (`look.Look`) | Built | **Not built** | Ahead |
+| Server-rendered UI (templ / JTE and Datastar) | Built (`go/ui`, `go/ui/fwui`), optional | Built (`framework-ui`), optional | Ahead |
+| i18n for server-rendered pages | Built (`go/ui/i18n`) | Built (`framework-ui`) | Ahead |
+| Service scaffolding (`fw new`) | Built (`fw new`, `go/fwcli/v0.3.2`) | Built (`fw new --lang java`, `go/fwcli/v0.3.2`) | Ahead |
+| Test fixtures & browser end-to-end kit | Built (`go/fwtest`; zero Docker) | Built (`framework-testing` plain JAR; zero Docker) | Built (`fw-test`: per-test PostgreSQL 18 + Redis via URL or Testcontainers) |
 
 Server-rendered pages (JTE on Java, templ on Go, both with Datastar) are the default front end for
-both; the shared Nuxt UI package is the second option. Either is a module an application chooses. See
+both; the shared Nuxt UI package is the second option. Either is a choice an application makes. See
 [Framework UI](/framework/ui/overview/).
 
 ## In progress and open
 
 - **Java push parity.** The Java push module has the `postgres` and `redis` drivers. The `platform`
-  driver, the `PUSH` outbox row writer and multi-application hosts are built in Go only; Java is the
-  reference but is behind here. See [Push](/framework/web/push/).
+  driver, the `PUSH` outbox row writer and multi-application hosts are built in Go only so far. See
+  [Push](/framework/web/push/).
+- **Rust crate coverage.** Core (`fw-core`), PostgreSQL & migrations (`fw-db`), Redis (`fw-redis`),
+  locks (`fw-locks`), object stores (`fw-objectstore`), the write path (`fw-usecase`) and the test
+  kit (`fw-test`) are built and pass the shared conformance vectors; HTTP, UI and FlowCatalyst
+  integration crates are still ahead.
 - **Per-client secrets from the platform** have not been run against a real platform. The admin section for them is Java only.
 - **Not verified against a real platform and real browsers in every combination.** The tickets
   trial service ran against a local platform in Go. A second replica and browsers other than
@@ -95,15 +109,9 @@ both; the shared Nuxt UI package is the second option. Either is a module an app
   session timeout (default 8 hours) later. A revalidation option is planned.
 - **The platform must be reachable at the issuer URL.** `auth.issuer` is both the browser-facing URL
   and the one the application calls; a separate internal URL is not supported.
-- **Planned capabilities.** See the roadmap table on [What the framework is](/framework/#what-is-planned):
-  durable timers, tracing and logging, the object-store additions and data protection are built in Go
-  and Java; MCP tools for agents (with tokens issued for the endpoint) and long-running operations
-  are built in Go and Java; the framework's halves of metering, outbound mail and document links are
-  built in Go and Java, and the platform's halves are built but not yet in a platform release; the
-  client lifecycle is built in Go and Java; the application template is built for Go services (see
-  [Start a service with fw new](/framework/new-service/)). The Go modules are released as
-  `go/v0.6.0`, `go/ui/v0.7.0`, `go/flowcatalyst/v0.4.0` and `go/ui/fwui/v0.1.0`, and `fw` as
-  `go/fwcli/v0.1.0`.
+- **Platform halves of newer capabilities.** The framework's halves of metering, outbound mail, and
+  document links are released in Java (`v0.4.3`) and Go (`go/v0.7.0`, `go/flowcatalyst/v0.5.0`); the
+  platform's halves are built in the platform repository and ship with the next platform release.
 - **Cache** is not started.
 
 ## Things to know
@@ -117,14 +125,16 @@ both; the shared Nuxt UI package is the second option. Either is a module an app
   unless `http.cors.allowed-origins` is set, and never allows credentials.
 - Sessions over plain HTTP are allowed only when `APP_ENV` is `local` or `test`; start-up fails
   otherwise.
-- Checked SQL needs Docker (or an empty database) to generate and, where the project binds it, to check.
+- Checked SQL needs no Docker in Java (`framework-sql-maven-plugin` uses Zonky embedded PostgreSQL 18
+  automatically) or Go (`sqlfw` uses embedded PostgreSQL 18 with `sqlc`).
 - Definition validation is stricter than the platform's: lowercase segments and six-field cron.
 
 ## Where the specifications and the code differ
 
 The [specifications](/framework/specs/core/) are written before the code and can lag it. The pages
 of this section were checked against the code. The known differences are recorded in the
-framework repository's status notes, chiefly: the Java push module follows the Go build's contract
-text with Java's names; `Datastar.stream` takes a callback in the Java code; and a few
-server-rendered UI details settled in the build. Where a capability page and a specification differ,
-the page is right.
+framework repository's status notes, chiefly: Java `v0.4.0` replaced the older `AppBuilder`/`Module`
+graph with linear `App.create`/`Declarer`/`Boot`/`Running<T>` assembly and consolidated its Maven
+artifacts into 12 modules on Vert.x 5; the Java push module follows the Go build's contract text with
+Java's names; `Datastar.stream` takes a callback in the Java code; and a few server-rendered UI
+details settled in the build. Where a capability page and a specification differ, the page is right.

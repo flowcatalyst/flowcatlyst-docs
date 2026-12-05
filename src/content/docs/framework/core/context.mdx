@@ -2,7 +2,7 @@
 title: "Context"
 description: "Who is acting, for which client, as part of which request: the Context value, its ids, the client code rule, permissions and working for one client after another."
 sources:
-  - "fw:framework-auth/src/main/java/io/flowcatalyst/framework/auth/Principal.java"
+  - "fw:framework-http/src/main/java/io/flowcatalyst/framework/auth/Principal.java"
   - "fw:framework-flowcatalyst/src/main/java/io/flowcatalyst/framework/flowcatalyst/DispatchDelivery.java"
   - "fw:docs/contracts/core.md"
   - "fw:framework-core/src/main/java/io/flowcatalyst/framework/context/Context.java"
@@ -126,8 +126,12 @@ Each is a validated wrapper, so a mix-up is a compile error rather than a bug.
 
 In Go they are `fw.ClientID`, `fw.PrincipalID`, `fw.ApplicationCode`, `fw.CorrelationID`,
 `fw.CausationID`, `fw.ExecutionID` and `fw.Permission`, each built by `Parse...` for input (returns
-an error) or `Must...` for literals (the `fwvet` analyser checks the literal at lint time). In Java
-they are the records `ClientId`, `PrincipalId`, `ApplicationCode` and `CorrelationId`.
+an error) or `Must...` for literals (the `fwvet` analyser checks the literal at lint time). All seven
+implement `encoding.TextMarshaler`, `encoding.TextUnmarshaler`, `driver.Valuer` and `sql.Scanner`
+(refusing zero values). In Java they are the records `ClientId`, `PrincipalId`, `ApplicationCode` and
+`CorrelationId` (literals checked by `framework-errorprone`'s `ConstantIdentifier`). In Rust
+(`fw-core`) they are `ClientId`, `PrincipalId`, `ApplicationCode`, `CorrelationId`, `CausationId` and
+`ExecutionId`.
 
 ## What goes in a client id
 
@@ -331,7 +335,8 @@ thread is interrupted (Java) or the context is done (Go).
 ```go
 res := fw.EachClient(ctx, log, base, clients, func(ctx context.Context, cx fw.Context) (string, error) {
 	done, err := d.Run(ctx, cx, cmd{Name: "swept-" + cx.Client().String()})
-	return done.Event().Name, err
+	ev, _ := done.Event()
+	return ev.Name, err
 })
 ```
 
@@ -472,5 +477,36 @@ Build the `Context` a test needs directly, as in [Building one](#building-one), 
 principal and permissions the scenario calls for. For HTTP tests, a context resolver that returns one
 fixed context ([In an HTTP request](#in-an-http-request)) stands in for the auth module.
 [Testing](/framework/testing/testing/) covers running use cases and handlers with it.
+
+## API at a glance
+
+<LangTabs>
+<TabItem label="Go">
+
+| Group | Symbol | Purpose |
+|---|---|---|
+| Construct | `fw.ContextFor(client)`, `fw.PlatformContext()`, `fw.MustClientID(s)` / `ParseClientID(s)` | Create a client-scoped or platform context with a validated client code |
+| Principal & Auth | `.WithPrincipal(id)`, `.WithPrincipalKind(kind)`, `.WithPermissions(perms...)`, `.HasPermission(p)`, `.IsPlatformOperator()` | Set identity and check wildcard permissions |
+| Optional metadata | `.WithSubjectName(s)`, `.WithTier(s)`, `.WithActor(s)` | Safe optional metadata setters (blank strings are no-ops) |
+| Re-scope & Fan-out | `fw.ForClient(ctx, cx, client)`, `cx.ForClient(client)`, `fw.EachClient(ctx, log, base, clients, fn)` | Re-scope context + log/trace client together, or iterate per client |
+
+</TabItem>
+<TabItem label="Java">
+
+| Group | Symbol | Purpose |
+|---|---|---|
+| Construct | `Context.of(clientId)`, `Context.platform()`, `new ClientId(s)` (`framework-core`) | Create a client-scoped or platform context |
+| Principal & Auth | `.withPrincipal(id)`, `.requirePrincipal()`, `.withPrincipalKind(kind)`, `.withPermissions(set)`, `.hasPermission(p)`, `.isPlatformOperator()` | Set/require identity and check wildcard permissions |
+| Re-scope & Fan-out | `cx.forClient(clientId)`, `PerClient.each(base, clients, task)` | Re-scope context for another client or iterate per client |
+
+</TabItem>
+<TabItem label="Rust">
+
+| Group | Symbol | Purpose |
+|---|---|---|
+| Construct | `fw_core::Context`, `ClientId`, `PrincipalId`, `ApplicationCode`, `CorrelationId`, `CausationId`, `ExecutionId` | Explicit client-scoped context and validated identifiers passed as arguments |
+
+</TabItem>
+</LangTabs>
 
 Specification: [Core](/framework/specs/core/).

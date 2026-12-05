@@ -155,19 +155,28 @@ their profile; your application would see an empty role list. The bootstrap admi
     `/auth/logout`.
   </TabItem>
   <TabItem label="Java">
-    In Java, use the [application framework](/framework/)'s `AuthModule` (`framework-auth`, v0.1.7):
+    In Java, use `Auth` (`framework-http`) and `DatabaseSessionStore` (`framework-data`):
     ```java
-    App.builder()
-        .module(new JettyHttpModule())
-        .module(new DatabaseModule())
-        .module(new AuthDatabaseModule())     // sessions in fw_session
-        .module(AuthModule.builder()
-            .application(new ApplicationCode("orders"))
-            .permissions(PermissionMapper.scopes().and(PermissionMapper.byRole(Map.of(
-                "orders:clerk", Set.of("orders:sales:order:view", "orders:sales:order:create")))))
-            .build())
-        .module(new OrdersModule())
-        .start();
+    App app = App.create("orders");
+    Http.declare(app);
+    Databases.declare(app);
+    DatabaseSessionStore.declare(app);    // sessions in fw_session
+    Auth.declare(app);
+
+    app.start(boot -> {
+      Database db = Databases.build(boot).defaultInstance();
+      Http.Server http = Http.build(boot);
+      DatabaseSessionStore sessions = DatabaseSessionStore.build(boot, db);
+      Auth.builder(boot)
+          .sessions(sessions)
+          .application(new ApplicationCode("orders"))
+          .permissions(PermissionMapper.scopes().and(PermissionMapper.byRole(Map.of(
+              "orders:clerk", Set.of("orders:sales:order:view", "orders:sales:order:create")))))
+          .build()
+          .mount(http);
+      // bind your routes on http.routes()...
+      return http;
+    });
     ```
     Configuration: `AUTH_ISSUER=http://localhost:8080`, `AUTH_CLIENT_ID`, `AUTH_CLIENT_SECRET`
     (confidential clients only) and `AUTH_PUBLIC_BASE_URL=http://localhost:3000`, with `APP_ENV=local`

@@ -154,9 +154,12 @@ Where the permissions come from depends on how the caller arrived:
   <TabItem label="Java">
     With the application framework:
     ```java
-    AuthModule.builder()
+    Auth.builder(boot)
+        .sessions(sessions)
         .permissions(PermissionMapper.scopes().and(PermissionMapper.byRole(Map.of(
             "orders:dispatcher", Set.of("orders:sales:order:view", "orders:sales:order:cancel")))))
+        .build()
+        .mount(http);
     ```
     Routes declared with `RouteOptions.requiresContext()` get a `Context` whose permissions you check
     (see [sessions and login](/framework/web/sessions-and-login/)).

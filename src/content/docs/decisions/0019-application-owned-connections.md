@@ -42,7 +42,7 @@ Good:
 Bad:
 
 - Lookups must use the three-part key with null-as-a-value semantics, which is easy to get wrong in new queries.
-- Any second implementation sharing the database must not recreate the old two-part unique indexes, or per-client uniqueness silently returns.
+- The core platform is Go-only; any future tool or migration touching the schema must keep the three-part unique index and not recreate the old two-part unique indexes, or per-client uniqueness silently returns.
 - Existing data with duplicate codes must be cleaned up before the migration applies.
 
 ## Alternatives considered

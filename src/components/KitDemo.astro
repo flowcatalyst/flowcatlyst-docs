@@ -1,0 +1,205 @@
+---
+// Renders one or more conformance-tested UI kit fixtures inside an isolated,
+// auto-sizing iframe synced to Starlight's light/dark theme.
+import fixtureBundle from '../data/ui-kit-fixtures.json';
+
+interface Trigger {
+	label: string;
+	target: string;
+	variant?: 'primary' | 'outline' | 'destructive';
+}
+
+interface Props {
+	title?: string;
+	caption?: string;
+	fixtures: string[];
+	layout?: 'row' | 'stack' | 'grid';
+	triggers?: Trigger[];
+	minHeight?: number;
+	gallerySection?: string;
+}
+
+const {
+	title,
+	caption,
+	fixtures,
+	layout = fixtures.length > 1 ? 'row' : 'stack',
+	triggers = [],
+	minHeight = 80,
+	gallerySection,
+} = Astro.props;
+
+const allFixtures = fixtureBundle.fixtures as Record<string, string>;
+const parts = fixtures.map((key) => {
+	const html = allFixtures[key];
+	if (typeof html !== 'string') {
+		throw new Error(`KitDemo: unknown fixture "${key}". Run \`pnpm generate --only ui-kit\` to refresh fixtures.`);
+	}
+	return { key, html };
+});
+
+const escapeAttr = (s: string) =>
+	s.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll("'", '&#39;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+
+const triggerClass = (variant: Trigger['variant'] = 'outline') => {
+	const base =
+		'inline-flex shrink-0 items-center justify-center border text-sm font-medium whitespace-nowrap transition-colors outline-none select-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background h-9 gap-2 rounded-lg px-4 cursor-pointer';
+	if (variant === 'primary') {
+		return `${base} border-transparent bg-primary text-primary-foreground shadow-xs hover:bg-primary/90`;
+	}
+	if (variant === 'destructive') {
+		return `${base} border-destructive text-destructive hover:bg-destructive/5`;
+	}
+	return `${base} border-border bg-card text-foreground hover:bg-foreground/5`;
+};
+
+const triggersHtml = triggers.length
+	? `<div class="flex flex-wrap items-center gap-2">${triggers
+			.map(
+				(t) =>
+					`<button type="button" class="${triggerClass(t.variant)}" data-on:click="document.getElementById('${escapeAttr(t.target)}').showModal()" aria-haspopup="dialog">${escapeAttr(t.label)}</button>`,
+			)
+			.join('')}</div>`
+	: '';
+
+const bodyContent = parts.map((p) => p.html).join('\n');
+const needsCodeEditor = bodyContent.includes('<fc-code-editor');
+const containerClass =
+	layout === 'row'
+		? 'flex flex-wrap items-center gap-3'
+		: layout === 'grid'
+			? 'grid items-start gap-4 sm:grid-cols-2'
+			: 'flex flex-col gap-4';
+
+const demoId = `kit-demo-${fixtures.join('-').replace(/[^a-z0-9]+/gi, '-').toLowerCase()}-${Math.abs(
+	fixtures.join('|').split('').reduce((a, c) => ((a << 5) - a + c.charCodeAt(0)) | 0, 0),
+).toString(36)}`;
+
+// Guarded client shim inside the iframe:
+// 1. Keeps history.replaceState from throwing SecurityError on about:srcdoc (used by tab-list).
+// 2. Keeps demo forms and dummy links from navigating the iframe away.
+// 3. Reports content height to parent via ResizeObserver and accepts theme sync messages.
+const iframeShim = `
+(function(){
+  const id = ${JSON.stringify(demoId)};
+  const minH = ${Number(minHeight)};
+  const origReplace = history.replaceState.bind(history);
+  history.replaceState = function(...args){ try { return origReplace(...args); } catch(_) {} };
+  document.addEventListener('submit', function(e){ e.preventDefault(); });
+  document.addEventListener('click', function(e){
+    const a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+    if (!a) return;
+    const href = a.getAttribute('href') || '';
+    if (href === '#' || href.startsWith('/') || href.startsWith('?')) e.preventDefault();
+  });
+  function applyTheme(dark){
+    document.documentElement.classList.toggle('dark', !!dark);
+  }
+  try {
+    const parentTheme = window.parent && window.parent.document && window.parent.document.documentElement.dataset.theme;
+    if (parentTheme === 'dark') applyTheme(true);
+    else if (parentTheme === 'light') applyTheme(false);
+  } catch(_) {}
+  window.addEventListener('message', function(e){
+    if (e.data && e.data.type === 'fc-demo-theme') applyTheme(e.data.dark);
+  });
+  function report(){
+    const root = document.getElementById('fc-demo-root');
+    if (!root) return;
+    const h = Math.max(minH, Math.ceil(root.getBoundingClientRect().height) + 32);
+    window.parent.postMessage({ type: 'fc-demo-height', id, height: h }, '*');
+  }
+  window.addEventListener('load', report);
+  if (typeof ResizeObserver !== 'undefined') {
+    const ro = new ResizeObserver(report);
+    const observe = () => { const r = document.getElementById('fc-demo-root'); if (r) ro.observe(r); };
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', observe);
+    else observe();
+  }
+  setTimeout(report, 120);
+})();
+`;
+
+const srcdoc = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/ui-kit-assets/kit.css">
+<script type="module" src="/ui-kit-assets/datastar.js"></script>
+${needsCodeEditor ? '<script type="module" src="/ui-kit-assets/fc-code-editor.js"></script>' : ''}
+<style>
+  html, body { margin: 0; padding: 0; background: var(--background); color: var(--foreground); }
+  #fc-demo-root { padding: 1rem; }
+</style>
+<script>${iframeShim}</script>
+</head>
+<body>
+<div id="fc-demo-root" class="${containerClass}">
+${triggersHtml}
+${bodyContent}
+</div>
+</body>
+</html>`;
+
+const rawHtmlPreview = parts.map((p) => (parts.length > 1 ? `<!-- ${p.key} -->\n${p.html}` : p.html)).join('\n\n');
+const galleryHref = gallerySection ? `/ui-kit-gallery/index.html#${gallerySection}` : '/framework/ui/gallery/';
+---
+
+<div class="fc-kit-demo not-content" data-fc-demo-wrap>
+	{(title || gallerySection) && (
+		<div class="fc-kit-demo-bar">
+			<div class="fc-kit-demo-meta">
+				{title && <span class="fc-kit-demo-title">{title}</span>}
+				{caption && <span class="fc-kit-demo-caption">{caption}</span>}
+			</div>
+			<a class="fc-kit-demo-link" href={galleryHref} target={gallerySection ? '_blank' : undefined} rel={gallerySection ? 'noopener' : undefined}>
+				{gallerySection ? 'Open in gallery ↗' : 'Full gallery'}
+			</a>
+		</div>
+	)}
+	<iframe
+		class="fc-kit-demo-frame"
+		data-fc-demo-id={demoId}
+		title={title ? `${title} live preview` : 'UI kit component preview'}
+		srcdoc={srcdoc}
+		loading="lazy"
+		style={`height: ${minHeight}px;`}
+	></iframe>
+	<details class="fc-kit-demo-source">
+		<summary>Fixture HTML ({fixtures.join(', ')})</summary>
+		<pre><code>{rawHtmlPreview}</code></pre>
+	</details>
+</div>
+
+<script>
+	if (!(window as any).__fcKitDemoInit) {
+		(window as any).__fcKitDemoInit = true;
+
+		const isDark = () => document.documentElement.dataset.theme === 'dark';
+
+		const syncThemes = () => {
+			const dark = isDark();
+			document.querySelectorAll<HTMLIFrameElement>('iframe.fc-kit-demo-frame').forEach((frame) => {
+				frame.contentWindow?.postMessage({ type: 'fc-demo-theme', dark }, '*');
+			});
+		};
+
+		window.addEventListener('message', (event) => {
+			const data = event.data;
+			if (!data || data.type !== 'fc-demo-height' || typeof data.id !== 'string' || typeof data.height !== 'number') {
+				return;
+			}
+			const frame = document.querySelector<HTMLIFrameElement>(`iframe[data-fc-demo-id="${CSS.escape(data.id)}"]`);
+			if (frame) {
+				frame.style.height = `${Math.max(60, Math.min(data.height, 900))}px`;
+			}
+		});
+
+		new MutationObserver(syncThemes).observe(document.documentElement, {
+			attributes: true,
+			attributeFilter: ['data-theme'],
+		});
+		syncThemes();
+	}
+</script>

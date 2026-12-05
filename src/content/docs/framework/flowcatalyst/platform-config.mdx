@@ -4,7 +4,8 @@ description: "Where a value belongs (configuration, secrets, per-client settings
 sources:
   - "fw:docs/contracts/platform-config.md"
   - "fw:framework-flowcatalyst/src/main/java/io/flowcatalyst/framework/flowcatalyst/PlatformSecrets.java"
-  - "fw:framework-flowcatalyst/src/main/java/io/flowcatalyst/framework/flowcatalyst/PlatformConfigAdminModule.java"
+  - "fw:framework-flowcatalyst/src/main/java/io/flowcatalyst/framework/flowcatalyst/PlatformAdmin.java"
+  - "fw:framework-flowcatalyst/src/main/java/io/flowcatalyst/framework/flowcatalyst/PlatformConfigAdmin.java"
   - "fw:framework-flowcatalyst/src/main/java/io/flowcatalyst/framework/flowcatalyst/PlatformConfigApi.java"
   - "fw:framework-flowcatalyst/src/main/java/io/flowcatalyst/framework/flowcatalyst/PlatformClient.java"
   - "fw:go/flowcatalyst/platformsecrets.go"
@@ -120,16 +121,21 @@ resolver, err := secrets.Build(ctx, b, sd,
 <TabItem label="Java">
 
 ```java
-SecretsModule.builder()
-    .store("platform", PlatformSecrets.store())            // section "secrets", cache 5 min
-    .store("platform-ftp", PlatformSecrets.store().section("ftp").withCache(CachePolicy.of(Duration.ofMinutes(1), 1000)))
-    .defaultStore("platform")
-    .build()
+SecretResolver secrets =
+    SecretResolver.builder(boot)
+        .storeFactory("platform", PlatformSecrets.store().withClient(fc.client())) // section "secrets", cache 5 min
+        .storeFactory(
+            "platform-ftp",
+            PlatformSecrets.store()
+                .section("ftp")
+                .withCache(CachePolicy.of(Duration.ofMinutes(1), 1000))
+                .withClient(fc.client()))
+        .defaultStore("platform")
+        .build();
 ```
 
-List `FlowCatalystModule` as well; the driver takes the `PlatformClient` from it, and start-up fails if
-`flowcatalyst.enabled` is false. `SecretStores.platform()` in the core module is only a placeholder that
-fails start-up naming `PlatformSecrets.store()` (core cannot depend on the platform client).
+Build `FlowCatalyst.Service fc` first and pass `fc.client()` explicitly; start-up fails if
+`flowcatalyst.enabled` is false.
 
 </TabItem>
 </LangTabs>
@@ -206,16 +212,20 @@ print as `value=withheld`.
 ## The admin section (Java)
 
 The admin section gives the people who run the application a page to manage its platform configuration,
-including clients' secrets, without access to the platform's console. List the module to add it:
+including clients' secrets, without access to the platform's console. Declare and mount it through `PlatformAdmin`:
 
 ```java
-App.builder()
-    .module(AdminModule.of(APP))
-    .module(new FlowCatalystModule())
-    .module(PlatformConfigAdminModule.of(APP));
+// Declare
+Admin.declare(app, APP);
+FlowCatalyst.declare(app);
+PlatformAdmin.ConfigSection platformConfig = PlatformAdmin.declareConfig(app, APP);
+
+// Build
+FlowCatalyst.Service fc = FlowCatalyst.builder(boot).routes(routes).build();
+platformConfig.mount(routes, fc.client(), secrets);
 ```
 
-List it after `AdminModule` and `FlowCatalystModule`; `flowcatalyst.application` must equal the code you
+`flowcatalyst.application` must equal the code you
 pass. The section id is `platform-config`, the path `/admin/platform-config`. For the admin area itself
 see [Admin](/framework/web/admin/).
 

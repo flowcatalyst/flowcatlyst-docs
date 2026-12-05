@@ -17,7 +17,7 @@ sources:
 ---
 
 `@flowcatalyst/ui` is the front-end package shared by applications built on the
-[application framework](/framework/) (Java reference implementation and Go). It is **Nuxt UI v4 on
+[application framework](/framework/) (Go and Java). It is **Nuxt UI v4 on
 plain Vue 3 and Vite** (no Nuxt, no Nitro), in strict TypeScript. It gives an application a themed
 shell, list and form pages, a signed-in session, and the standard administration pages, so the
 application writes only its own screens.
@@ -185,7 +185,7 @@ the platform's own services have, without writing them:
 ```ts
 import { standardAdminPages, adminRoutes, adminNavigation } from "@flowcatalyst/ui";
 
-const pages = standardAdminPages("orders"); // the application code of the AdminModule
+const pages = standardAdminPages("orders"); // the application code passed to Admin.declare / admin.Declare
 ```
 
 `standardAdminPages(application, ids?)` returns `AdminPage` definitions in navigation order. The ids

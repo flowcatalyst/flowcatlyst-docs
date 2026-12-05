@@ -9,7 +9,7 @@ sources:
 
 ## Status
 
-Accepted and built (definitions, versions, sets, runtime API, retention, operator pages). The cutover tooling for existing deployments and a Java platform mirror were not built when this was written.
+Accepted and built (definitions, versions, sets, runtime API, retention, operator pages). The core platform is Go-only (no Java platform port is maintained); cutover tooling for older deployments was not built when this was written.
 
 ## Date
 

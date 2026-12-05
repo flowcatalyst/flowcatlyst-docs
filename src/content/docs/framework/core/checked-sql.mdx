@@ -87,7 +87,7 @@ needs a database.
 
 1. Put queries in `src/main/sql/<package path>/<ClassName>.sql`. The path below `src/main/sql` is the
    Java package, the file name the generated class.
-2. Run the generator (Docker running, or an empty database given by `FW_SQL_DATABASE_URL`).
+2. Run the generator (uses Zonky embedded PostgreSQL 18 automatically — no Docker required — or an empty database given by `FW_SQL_DATABASE_URL`).
 3. Commit `src/main/java-generated/`.
 4. `./mvnw verify` runs `check` and fails, naming the files, if the committed code is stale.
 
@@ -211,22 +211,22 @@ dependency classpath; your own `src/main/resources` is searched too.
 
 | Goal | Phase | What it does |
 |---|---|---|
-| `generate` | `generate-sources` | starts a throwaway PostgreSQL (Testcontainers `postgres:18-alpine`), or uses the empty database at `FW_SQL_DATABASE_URL`; applies the migration sets with the framework's own runner; describes every query without executing it; writes the sources; removes committed generated files (recognised by their header) whose query file is gone |
+| `generate` | `generate-sources` | starts an embedded PostgreSQL 18 automatically (Zonky `embedded-postgres`, zero Docker required), or uses the empty database at `FW_SQL_DATABASE_URL`; applies the migration sets with the framework's own runner; describes every query without executing it; writes the sources; removes committed generated files (recognised by their header) whose query file is gone |
 | `check` | `verify` | does the same in memory, writes nothing, and fails if any generated file differs from the committed one, is missing, or has no source. Lists the files |
 | `add-source` | `generate-sources` | adds `src/main/java-generated` to the compile source roots. A build that only compiles the committed code needs this |
 
 :::caution[`-Dfw.sql.skip=true` breaks compilation]
-As configured above, `check` is bound to `verify` and starts a PostgreSQL container. Passing
+As configured above, `check` is bound to `verify` and runs against an embedded PostgreSQL 18. Passing
 `-Dfw.sql.skip=true` skips *all three* goals — including `add-source` — which removes the committed
 generated sources from the compile path and fails compilation. To make `check` optional, bind it in
 a Maven profile instead and leave `add-source` bound unconditionally.
 :::
 
 Parameters (all optional): `fw.sql.sqlDirectory`, `fw.sql.outputDirectory`, `fw.sql.databaseUrl`,
-`fw.sql.databaseUser`, `fw.sql.databasePassword`, `fw.sql.image` (default `postgres:18-alpine`),
-`fw.sql.skip`. The environment variables `FW_SQL_DATABASE_URL`, `FW_SQL_DATABASE_USER` (default
-`postgres`) and `FW_SQL_DATABASE_PASSWORD` are used when the properties are not set. The database must
-be **empty**.
+`fw.sql.databaseUser`, `fw.sql.databasePassword`, `fw.sql.skip`. The environment variables
+`FW_SQL_DATABASE_URL`, `FW_SQL_DATABASE_USER` (default `postgres`) and `FW_SQL_DATABASE_PASSWORD`
+are used when the properties are not set. The database must be **empty**. When inheriting
+`framework-app-parent`, the plugin version is already managed.
 
 ### Regenerating
 

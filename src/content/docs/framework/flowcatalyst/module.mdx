@@ -5,7 +5,7 @@ sources:
   - "fw:docs/contracts/flowcatalyst.md"
   - "fw:go/Makefile"
   - "fw:framework-flowcatalyst/src/main/java/io/flowcatalyst/framework/flowcatalyst/DefinitionCatalog.java"
-  - "fw:framework-flowcatalyst/src/main/java/io/flowcatalyst/framework/flowcatalyst/FlowCatalystModule.java"
+  - "fw:framework-flowcatalyst/src/main/java/io/flowcatalyst/framework/flowcatalyst/FlowCatalyst.java"
   - "fw:framework-flowcatalyst/src/main/java/io/flowcatalyst/framework/flowcatalyst/PlatformClient.java"
   - "fw:framework-flowcatalyst/src/main/java/io/flowcatalyst/framework/flowcatalyst/Definitions.java"
   - "fw:framework-flowcatalyst/src/main/java/io/flowcatalyst/framework/flowcatalyst/DefinitionSync.java"
@@ -157,21 +157,33 @@ To develop against an unreleased SDK, `make -C go fc-modfile FCSDK=<path to the 
 <TabItem label="Java">
 
 ```java
-switch (App.builder()
-    .module(new DatabaseModule())
-    .module(new OutboxModule())
-    .module(new UseCaseModule())
-    .module(new FlowCatalystModule())
-    .module(new OrdersModule())
-    .module(new JettyHttpModule())
-    .shutdownHook(true)
-    .launch(args)) {
+App app = App.create(AppOptions.defaults());
+Databases.declare(app);
+Outbox.declare(app);
+FlowCatalyst.declare(app);
+Orders.declare(app);
+Http.declare(app);
+
+switch (app.launch(
+    args,
+    boot -> {
+      Databases dbs = Databases.build(boot);
+      Database db = dbs.defaultInstance();
+      Outbox outbox = Outbox.build(boot, db);
+      UseCases useCases = UseCases.build(boot, db, outbox);
+      Routes routes = Routes.create();
+      FlowCatalyst.Service fc =
+          FlowCatalyst.builder(boot).database(db).routes(routes).build();
+      Orders.mount(boot, db, useCases, routes, fc.receivers());
+      Http.serve(boot, routes);
+      return new Services(dbs, fc);
+    })) {
   case Launch.Ran ran -> System.exit(ran.exitCode());
-  case Launch.Started started -> { }
+  case Launch.Started<?> started -> { }
 }
 ```
 
-`launch` (rather than `start`) is what lets the module claim the `sync` command ([below](#syncing)).
+`app.launch(args, build)` (rather than `app.start(build)`) is what lets `FlowCatalyst.builder(boot)...build()` claim the `sync` command ([below](#syncing)). `FlowCatalyst.declare(app)` declares all `flowcatalyst.*` settings, contributes the `fw_dispatch_once` migration set, and claims the `flowcatalyst` component. `FlowCatalyst.builder(boot)` takes optional `.database(db)`, `.routes(routes)`, `.locks(locks)`, and `.permissionMapping(mapper)`.
 
 </TabItem>
 </LangTabs>
@@ -306,11 +318,10 @@ token as bearer credential (from `PlatformApiCallTest`):
 
 ```java
 ServiceClient api =
-    app.get(ServiceClients.class)
-        .register(
-            ServiceOptions.builder("platform", app.config().get(FlowCatalystModule.BASE_URL))
-                .auth(Auth.bearer(platformClient::accessToken, platformClient::clearToken))
-                .build());
+    serviceClients.register(
+        ServiceOptions.builder("platform", boot.config().get(FlowCatalyst.BASE_URL))
+            .auth(Auth.bearer(platformClient::accessToken, platformClient::clearToken))
+            .build());
 ```
 
 After a `401` the client calls `clearToken()` and sends the request once more with a fresh token.
@@ -387,19 +398,16 @@ Role(flowcatalyst.NewRole("operator", "orders:sales:order:read").
 <TabItem label="Java">
 
 ```java
-@Override
-public void register(AppBuilder app) {
-  Definitions.in(app)
-      .eventType("orders:sales:order:placed", "Order placed", "A customer placed an order.")
-      .permission("orders:sales:order:read", "Read orders")
-      .role("order-clerk", "orders:sales:order:read")
-      .connection("main", "Main")
-      .subscription(
-          Definition.Subscription.of(
-                  "billing-on-placed", "Bill placed orders", "/webhooks/billing", "orders:sales:order:placed")
-              .viaConnection("main"))
-      .scheduledJob(Definition.ScheduledJob.of("nightly-export", "Nightly export", "0 0 2 * * *").tracking(true));
-}
+Definitions.in(app.module("orders"))
+    .eventType("orders:sales:order:placed", "Order placed", "A customer placed an order.")
+    .permission("orders:sales:order:read", "Read orders")
+    .role("order-clerk", "orders:sales:order:read")
+    .connection("main", "Main")
+    .subscription(
+        Definition.Subscription.of(
+                "billing-on-placed", "Bill placed orders", "/webhooks/billing", "orders:sales:order:placed")
+            .viaConnection("main"))
+    .scheduledJob(Definition.ScheduledJob.of("nightly-export", "Nightly export", "0 0 2 * * *").tracking(true));
 ```
 
 Methods: `eventType`, `permission`, `role` (a name and permission codes, or a `Definition.Role`),
@@ -441,7 +449,7 @@ When the application registers [admin sections](/framework/web/admin/), their pe
 Declaring your own role named `admin` turns that off.
 
 The suggested role can be named or declined, in Go and in Java. In Go `AdminDefinitions(adm, flowcatalyst.AdminRoleName("platform-operator"))`
-declares it under another name, in Java `new FlowCatalystModule().adminRoleName("platform-operator")`; the display name is
+declares it under another name, in Java `FlowCatalyst.builder(boot).adminRoleName("platform-operator")`; the display name is
 `AdminRoleDisplayName("...")` / `adminRoleDisplayName("...")` (otherwise `Administrator` for `admin`, and for another name
 the name with hyphens as spaces and the first letter upper-case, so `platform-operator` gives `Platform operator`);
 `WithoutAdminRole()` / `withoutAdminRole()` adds the permissions and no role (using it with a name fails start-up; when no
@@ -470,11 +478,16 @@ flowcatalyst.Build(ctx, b, fc, flowcatalyst.WithPermissionMapping(mapper))
 <TabItem label="Java">
 
 ```java
-.module(new FlowCatalystModule().withPermissionMapping(MAPPER))
+FlowCatalyst.Service fc =
+    FlowCatalyst.builder(boot)
+        .database(db)
+        .routes(routes)
+        .permissionMapping(MAPPER)
+        .build();
 ```
 
-The module reads the admin sections from the registry itself. The refusal is made even when `flowcatalyst.enabled` is
-false, and `DefinitionSync.run` makes it again before it sends anything (an `IllegalStateException`, "the definitions
+`FlowCatalyst.builder(boot)` reads the declared admin sections from `boot` automatically. The refusal is made even when `flowcatalyst.enabled` is
+false, and `fc.sync().run(...)` makes it again before it sends anything (an `IllegalStateException`, "the definitions
 are not sent").
 
 </TabItem>
@@ -517,7 +530,7 @@ app sync               # push to the platform
   would not stop anything.
 
 :::caution[Java `sync --dry-run` connects to the database and runs pending migrations]
-In Java, building services includes `DatabaseModule`, which connects to the default database and
+If your build function calls `Databases.build(boot)`, building services connects to the default database and
 **applies pending migrations** even during `sync --dry-run` (a checksum mismatch fails it). If a
 deploy step must not touch the schema, pass `database.instances.<name>.migrate: false` (or
 `DATABASE_INSTANCES_<NAME>_MIGRATE=false`) for that run; the instance must still be reachable.
@@ -535,7 +548,7 @@ remove-unlisted flag (nor sends an explicit `removeUnlisted=false`). Because the
 </TabItem>
 <TabItem label="Java">
 
-Programmatically: `app.get(DefinitionSync.class).run(DefinitionSync.Mode.APPLY)` (or `DRY_RUN`) returns a
+Programmatically: `fc.sync().run(DefinitionSync.Mode.APPLY)` (or `DRY_RUN`) returns a
 `SyncReport` of `CategoryResult`s and throws `SyncException` (carrying the report) if any category
 failed, after attempting all of them.
 
@@ -666,7 +679,7 @@ an application that wants only the token, the sync or the health check.
 ## Testing
 
 Both languages ship an in-process stand-in for the platform that serves a token endpoint and the sync
-endpoints and records scheduled-job completion and log calls: `FakePlatform` in the
-`framework-flowcatalyst` test-jar (Java), package `fakeplatform` (Go). See
+endpoints and records scheduled-job completion and log calls: `FakePlatform` in
+`framework-testing` (Java, a plain test-scoped JAR — no `test-jar` classifier), package `fakeplatform` (Go). See
 [Testing](/framework/testing/testing/) and, for building signed deliveries,
 [Receivers](/framework/flowcatalyst/receivers/#testing-receivers).

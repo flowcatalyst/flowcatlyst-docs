@@ -1,6 +1,6 @@
 ---
 title: "What the framework is"
-description: "Why the FlowCatalyst application framework exists, who it is for and who it is not for, the ideas every page builds on, and how to choose between the Go and Java implementations."
+description: "Why the FlowCatalyst application framework exists, who it is for and who it is not for, the ideas every page builds on, and how Go, Java and Rust implement the same contracts."
 sources:
   - "fw:CLAUDE.md"
   - "fw:docs/framework-plumbing.md"
@@ -80,8 +80,8 @@ rules the framework holds itself to:
   [checked SQL](/framework/core/checked-sql/) in `.sql` files, verified at build time. There is
   deliberately no ORM, no query builder and no second way to save a record, so there is one shape to
   learn and one shape to review.
-- **Explicit wiring.** An application lists its modules in code (Java) or declares its packages and
-  builds its services in one function (Go). There is no reflection, no annotation or classpath
+- **Explicit wiring.** An application declares its capabilities and constructs its services in code
+  (linear Declare -> Build in Go, Java and Rust). There is no reflection, no annotation or classpath
   scanning and no dependency-injection container, so what a piece of code uses is visible in its
   constructor and its arguments, and nothing is wired somewhere the reader cannot see.
 - **Expected outcomes are values.** A use case returns a sealed result, `Committed` or `Failed`, with
@@ -102,8 +102,9 @@ rules the framework holds itself to:
 
 None of this makes generated code correct by itself. What it does is make the code regular enough
 that a reviewer reads the same few shapes in every service, and that most mistakes fail at start-up,
-at build time or in a test rather than in production. An application template with instructions for
-coding agents is planned (see [What is planned](#what-is-planned)).
+at build time or in a test rather than in production. Use [`fw new`](/framework/new-service/) to
+scaffold a new Go or Java service complete with `AGENTS.md`, `CLAUDE.md`, and the framework's
+[coding-agent skills](/framework/coding-agents/).
 
 ## The ideas every page builds on
 
@@ -151,46 +152,50 @@ These follow from the rules above, and you will meet them on every page:
   backend: your application chooses one (the [getting started](/framework/getting-started/) example
   uses `slf4j-simple`).
 - **Nullness is checked at build time in the framework itself**: Java with JSpecify `@NullMarked`,
-  Error Prone and NullAway, Go with NilAway. In Java the annotations are also there for your tools; your
-  own build checks nullness only if you add the same compiler setup, which is optional (see
-  [Getting started](/framework/getting-started/#optional-compile-time-nullness-checks-in-java)).
+  Error Prone, NullAway and `framework-errorprone` (configured automatically by
+  `framework-app-parent`), Go with `fwvet` and NilAway, and Rust through `Option<T>` and the compiler.
+  See [Getting started](/framework/getting-started/#compile-time-nullness-and-guardrails-in-java).
 
-## Two implementations of one set of contracts
+## Three peer implementations of one set of contracts
 
-| Implementation | Role | Language and build |
+No language is "the reference framework". **The written [specifications](/framework/specs/core/) and
+the shared [conformance vectors](/framework/conformance/) are the authority**, and Go, Java and Rust
+are equal, interchangeable peer implementations held to them.
+
+| Implementation | Status & notes | Language and build |
 |---|---|---|
-| **Java** | The reference. Behaviour is settled here first. | Java 25, Maven modules `framework-*`, a `framework-bom` |
-| **Go** | Interchangeable with Java: the same outbox rows, ids, config semantics and framework tables, so a Go service can take over a Java service's database. **The default for new applications**; Java stays maintained, with parallel names. | Go 1.27, module `github.com/flowcatalyst/framework/go` |
-| Rust, TypeScript | **Parked.** Rust has partial code and TypeScript has a design; neither is released and neither is documented here. | |
+| **Go** | Full implementation of the framework contracts; currently has the most internal use. Standard library first, linear Declare -> Build wiring, `fwvet` guardrails. | Go 1.27, modules under `github.com/flowcatalyst/framework/go` (`go/v0.7.0`) |
+| **Java** | Full peer implementation of the same contracts. Linear `App.create` -> `Boot` wiring, Vert.x 5 on virtual threads, `framework-errorprone` guardrails, zero-Docker embedded PG 18. | Java 25, 12 consolidated Maven modules + `framework-bom` / `framework-app-parent` (`v0.4.3`) |
+| **Rust** | Active peer implementation. Foundation (`fw-core`), PostgreSQL & migrations (`fw-db`), Redis (`fw-redis`), locks (`fw-locks`), object stores (`fw-objectstore`), write path & outbox (`fw-usecase`), and test kit (`fw-test`) are built and conformance-tested; HTTP, UI, and FlowCatalyst integration crates are still ahead. | Rust 1.98 (edition 2024), workspace crates `rust/crates/fw-*` (not yet published to crates.io) |
+| TypeScript | **Parked.** Design only; nothing built. | — |
 
-Both implement the same written [specifications](/framework/specs/core/). Each specification is
-language-neutral and was written before the code. The two implementations are kept honest by the
-[conformance vectors](/framework/conformance/): shared files of inputs and expected outputs that the
-Java tests write and the Go tests compare. When they disagree, Go is wrong, or the vector exposes a
-Java bug, which is fixed in Java first.
+All three implementations are kept honest by the [conformance vectors](/framework/conformance/):
+shared files of inputs and expected outputs that Go, Java and Rust test suites compare against. A
+mismatch between any implementation and the committed vector fails CI until the implementation or the
+contract is resolved.
 
-Every capability page in this section is one page with synced **Go** and **Java** tabs. The choice
+Capability pages use synced **Go**, **Java**, and (for built Rust crates) **Rust** tabs. The choice
 carries over between pages, and between this section and the platform SDK pages.
 
-## Choosing Go or Java
+## Choosing Go, Java or Rust
 
-For a new application, **choose Go** unless you have a reason not to. It is the default for new
-applications, the platform itself is written in Go, its tests need no Docker, and a few newer
-capabilities exist in Go first: durable timers (a dispatch job held until a time and bounded by an
-expiry), the push driver that publishes through the platform's push gateway, multi-application hosts
-and an application's own copy of the server-rendered UI kit.
+All three languages are first-class peers governed by the same contracts. Choose the language that
+best fits your team and service:
 
-Choose **Java** when the team and its tooling are on the JVM, or when you are extending a Java service
-that already exists. Java is the reference implementation, so its behaviour is settled first, and it
-checks more of the wiring when the application starts (a module that asks for a service no module
-provides fails start-up); in Go, the compiler, a lint and the tests catch those mistakes instead. A few
-things are Java only, such as the `platform-config` admin section. The full list of differences is on
-[Framework status](/framework/status/).
+- **Go** currently has the most use internally, matches the language of `fc-server` and `fcdev`, and
+  has the smallest dependency graph (`net/http`, `log/slog`, `encoding/json/v2`).
+- **Java** is a full peer when your team and tooling are on the JVM, offering Java 25 virtual threads
+  on Vert.x 5, `framework-app-parent` with Error Prone / NullAway / `framework-errorprone`, and
+  zero-Docker embedded PostgreSQL 18 for tests and checked SQL.
+- **Rust** is an active peer for teams building on Tokio and `sqlx` where core lifecycle, PostgreSQL,
+  Redis, locks, object stores and the write path/outbox are needed today, while HTTP, UI and
+  FlowCatalyst integration crates are still being built.
 
-The choice is not permanent. Because both write the same rows, ids and framework tables, a Go service
-can take over a Java service's database without a data migration, and the two implementations share
-their locks, so a Java replica and a Go replica of one service exclude each other correctly while you
-move.
+See [Framework status](/framework/status/) for the capability-by-capability matrix.
+
+The choice is not permanent. Because Go, Java and Rust write the same rows, ids and framework tables,
+a service in one language can take over another's database without a data migration, and replicas in
+different languages share locks safely while you move.
 
 ## In Go, the standard library is most of the framework
 
@@ -231,8 +236,8 @@ So what does the framework add? The parts the standard library has no opinion on
 lifecycle and module wiring, typed configuration, the use-case write path and the outbox, tenancy
 in `Context`, typed operations that emit OpenAPI, sessions and login against the platform, locks,
 partitioned tables and push. The standard library supplies the mechanisms. The framework supplies
-the rules, and the [conformance vectors](/framework/conformance/) hold those rules equal to the
-Java implementation's.
+the rules, and the [conformance vectors](/framework/conformance/) hold those rules equal across
+Go, Java and Rust.
 
 This has three practical effects:
 
@@ -299,11 +304,11 @@ a private substitute for it in an application.
 | [MCP tools for agents](/framework/web/mcp-tools/) | A typed operation named as a tool is served to an agent through the same validation, permission check, use case and audit record as an HTTP call; the agent signs in through the platform with a bearer token, as a service account of its own or for a person | Built in Go and Java. Tokens for one application's endpoint and self-registration of agent applications need platform work |
 | [Long-running operations](/framework/core/long-running-operations/) | Work that takes minutes runs outside the request as a run: a record with state, progress and a result, started inside a use case, run in bounded steps on a dispatch endpoint of its own and resumed from a checkpoint; `202` with its location, a read route, cancel, a time limit, progress pushes, an event when a run ends, a repair loop for jobs the platform lost, and a local driver for development without the platform | Built in Go and Java. The UI kit's progress component is not built |
 | [Object stores](/framework/core/object-stores/): signed URLs and multipart uploads | Signed read and write URLs, multipart upload, streaming, listing | Built in Go and Java |
-| Metering and billing | See the table above. The platform stops at the usage statement: no prices, no invoices | Specification approved 2026-12-04, not built; the platform's half has started |
-| Outbound mail | See the table above. The local driver only writes a log line, for development and tests | Specification approved, not built; needs platform work |
-| [Client lifecycle](/framework/core/client-lifecycle/) | The clients an application serves as a registry; a gate for a client that is not served; hooks for onboarding, suspension and offboarding; the export, the purge and its proof | Built in Go; Java not yet |
-| [Data protection](/framework/core/data-protection/) | A protected field is stored as ciphertext only its client's key opens; the plaintext lives in a type that cannot be printed, logged or serialised; a keyed hash finds a row by a protected value; destroying a client's key erases its values everywhere, backups included | Built in Go and Java. The platform cannot yet refuse to overwrite a secret (a lock stands in), and the offboarding flow is built in Go only (the client lifecycle) |
-| Application template | A new Go service wired the direct way, with instructions for coding agents, and a React Native app type | Not started |
+| Metering and billing | See the table above. The platform stops at the usage statement: no prices, no invoices | Built in Go (`go/v0.7.0`) and Java (`v0.4.3`); platform half built, pending next platform release |
+| Outbound mail | See the table above. The local driver only writes a log line, for development and tests | Built in Go (`go/v0.7.0`) and Java (`v0.4.3`); platform half built, pending next platform release |
+| [Client lifecycle](/framework/core/client-lifecycle/) | The clients an application serves as a registry; a gate for a client that is not served; hooks for onboarding, suspension and offboarding; the export, the purge and its proof | Built in Go (`go/v0.7.0`) and Java (`v0.4.3`) |
+| [Data protection](/framework/core/data-protection/) | A protected field is stored as ciphertext only its client's key opens; the plaintext lives in a type that cannot be printed, logged or serialised; a keyed hash finds a row by a protected value; destroying a client's key erases its values everywhere, backups included | Built in Go (`go/v0.7.0`) and Java (`v0.4.3`) |
+| Application template (`fw new`) | A new Go or Java service wired the direct way, with instructions and skills for coding agents | Built for Go and Java (`go/fwcli/v0.3.2`, see [`fw new`](/framework/new-service/)); React Native app type not started |
 
 Deliberately not planned: a query builder or an ORM (static queries are checked SQL; dynamic ones use
 the small `Filter` helper or go-jet), a container, discovery or code generation by macro. Each would

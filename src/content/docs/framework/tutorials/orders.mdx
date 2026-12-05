@@ -416,33 +416,37 @@ func BuildScenario(d Declared, x Deps) fw.BuildFunc {
 </TabItem>
 <TabItem label="Java">
 
+Java splits declaration and build in the same linear shape (`OrdersDemo.java`):
+
 ```java
-public final class OrdersModule implements Module {
-  public static final String ID = "orders";
+public record Services(
+    Databases databases,
+    Database db,
+    UseCases useCases,
+    Events events,
+    OrderUseCases orders) {}
 
-  @Override
-  public String id() { return ID; }
-
-  @Override
-  public void register(AppBuilder app) {
-    MigrationSet.contribute(app, OrdersModule.class, "db/migration/orders");
-    app.provide(
-        OrderUseCases.class,
-        lookup -> new OrderUseCases(
-            new OrderRepository(),
-            lookup.get(Databases.class).defaultInstance(),
-            lookup.get(Events.class),
-            lookup.get(Ids.class),
-            OrderUseCases.Policies.defaults()));
-  }
+public static void declare(App app) {
+  Databases.declare(app);
+  UseCases.declare(app);
+  MigrationSet.contribute(app.module("orders"), OrdersDemo.class, "db/migration/orders");
 }
 
-public static AppBuilder builder() {
-  return App.builder()
-      .module(new DatabaseModule())
-      .module(new OutboxModule())
-      .module(new UseCaseModule())
-      .module(new OrdersModule());
+public static Services build(Boot boot) {
+  Databases databases = Databases.build(boot);
+  Database db = databases.defaultInstance();
+  UseCases useCases = UseCases.build(boot, db);
+  Events events = Events.create(boot);
+  OrderUseCases orders =
+      new OrderUseCases(
+          new OrderRepository(), db, events, boot.ids(), OrderUseCases.Policies.defaults());
+  return new Services(databases, db, useCases, events, orders);
+}
+
+public static Running<Services> start(AppOptions options) {
+  App app = App.create("orders-demo", options);
+  declare(app);
+  return app.start(OrdersDemo::build);
 }
 ```
 
@@ -481,7 +485,8 @@ after the cancel, and prints the result.
 cx := fw.ContextFor(client).WithPrincipal(fw.MustPrincipalID("usr_demo"))
 customer, _ := domain.ParseCustomerName("Ada Lovelace")
 placed, err := svc.PlaceOrder.Run(ctx, cx, orders.PlaceOrder{Customer: customer})
-orderID := placed.Event().OrderID
+placedEv, _ := placed.Event()
+orderID := placedEv.OrderID
 
 cmd, _ := orders.ParseAddLine(orderID, "ANALYTICAL-ENGINE", 1, 120_000)
 _, err = svc.AddLine.Run(ctx, cx, cmd)

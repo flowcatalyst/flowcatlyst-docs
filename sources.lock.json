@@ -3,5 +3,9 @@
     "repo": "flowcatalyst-go",
     "commit": "b685460b1c12",
     "uncommittedChanges": true
+  },
+  "framework": {
+    "repo": "flowcatalyst-framework",
+    "commit": "c044c9625185"
   }
 }

@@ -11,10 +11,10 @@ sources:
   - "fw:go/flags/flags.go"
   - "fw:go/flags/flagsadmin/flagsadmin.go"
   - "fw:framework-flowcatalyst/src/main/java/io/flowcatalyst/framework/flowcatalyst/PlatformFlags.java"
-  - "fw:framework-flowcatalyst/src/main/java/io/flowcatalyst/framework/flowcatalyst/FlowCatalystModule.java"
+  - "fw:framework-flowcatalyst/src/main/java/io/flowcatalyst/framework/flowcatalyst/FlowCatalyst.java"
   - "fw:framework-flowcatalyst/src/main/java/io/flowcatalyst/framework/flowcatalyst/DefinitionSync.java"
-  - "fw:framework-flags/src/main/java/io/flowcatalyst/framework/flags/FlagsModule.java"
-  - "fw:framework-flags-admin/src/main/java/io/flowcatalyst/framework/flags/admin/FlagsAdminModule.java"
+  - "fw:framework-core/src/main/java/io/flowcatalyst/framework/flags/Flags.java"
+  - "fw:framework-http/src/main/java/io/flowcatalyst/framework/flags/admin/FlagsAdmin.java"
   - "go:internal/platform/shared/auth/auth.go"
   - "go:internal/platform/featureflag/operations/sync.go"
   - "go:internal/platform/featureflag/operations/set_client_override.go"
@@ -23,9 +23,8 @@ sources:
 import { TabItem } from '@astrojs/starlight/components';
 import LangTabs from '../../../../components/LangTabs.astro';
 
-:::note[Not released yet]
-Feature flags are on the development line of the platform, the SDKs and the framework, and are not in a
-released version yet.
+:::note[Platform support]
+The framework's `platform` flags driver ships in Go `go/flowcatalyst/v0.5.0` and Java `v0.4.3`. Confirm your FlowCatalyst platform deployment includes the feature-flags API before enabling it in production.
 :::
 
 A feature flag is only useful if the people who need to flip it can reach it quickly: an operator who
@@ -137,21 +136,33 @@ driver for the flags module, so the snapshot comes from the platform.
   </TabItem>
   <TabItem label="Java">
     ```java
-    App.builder()
-        .module(new FlowCatalystModule())
-        .module(FlagsModule.builder()
+    // Declare
+    FlowCatalyst.declare(app);
+    Flags.Declared flagsDecl =
+        Flags.declare(app)
             .flag(OrderFlags.EXPRESS_CHECKOUT)
-            .flag(OrderFlags.ROUTING)
-            .driver(PlatformFlags.driver())
-            .build());
+            .flag(OrderFlags.ROUTING);
+    FlagsAdmin.Declared flagsAdmin = FlagsAdmin.declare(app, APP); // optional: in-app client toggles
+
+    // Build
+    FlowCatalyst.Service fc = FlowCatalyst.builder(boot).routes(routes).build();
+    Flags appFlags =
+        Flags.build(
+            boot,
+            flagsDecl,
+            PlatformFlags.driver(fc.client()),
+            Flags.Options.defaults().withPollInterval(Duration.ofSeconds(30)));
+    flagsAdmin.mount(routes, appFlags);
     ```
 
-    `FlagsModule` automatically contributes every registered `FlagDefinition` to the application's
-    `Lookup`, and `FlowCatalystModule` discovers them for `DefinitionSync` (`Category.FLAGS`) with
-    no duplicate registration. The driver fails start-up when `flowcatalyst.enabled` is false.
+    `Flags.declare(app)` contributes every declared `FlagDefinition` to `boot`, and
+    `FlowCatalyst.builder(boot).build()` discovers them for `DefinitionSync` (`Category.FLAGS`) with
+    no duplicate registration. `PlatformFlags.driver(fc.client())` fails start-up when
+    `flowcatalyst.enabled` is false.
 
-    For in-app client self-service toggles, list `FlagsAdminModule.of(application)` with the admin
-    module; it writes through the flags' driver in the same way.
+    For in-app client self-service toggles, declare `FlagsAdmin.declare(app, application)` (from
+    `framework-http`) and call `flagsAdmin.mount(routes, appFlags)`; it writes through the flags'
+    driver in the same way.
   </TabItem>
 </LangTabs>
 

@@ -2,7 +2,7 @@
 title: "Browser end-to-end kit"
 description: "Testing a single-page application in a real browser against its real backend: Playwright, a test sign-in provider, the strict content security policy monitor, control endpoints and axe."
 sources:
-  - "fw:framework-auth/src/test/java/io/flowcatalyst/framework/auth/E2eLauncher.java"
+  - "fw:framework-testing/src/main/java/io/flowcatalyst/framework/auth/E2eLauncher.java"
   - "fw:ui/packages/ui/src/e2e"
   - "fw:go/examples/orders-demo/e2e"
   - "fw:ui/apps/orders/playwright.config.ts"
@@ -25,19 +25,20 @@ application: the **kit**. It has two halves:
 
 | Half | Where | What it gives |
 |---|---|---|
-| Java | `E2eLauncher` in the `framework-auth` test-jar | the test OIDC provider with your client registered, the standard control endpoints, the `READY` handshake, orderly shutdown |
+| Java | `E2eLauncher` in `framework-testing` (plain test-scoped JAR) | the test OIDC provider with your client registered, the standard control endpoints, the `READY` handshake, orderly shutdown |
 | TypeScript | `@flowcatalyst/ui/e2e` (`ui/packages/ui/src/e2e`) | `defineE2eConfig`, the CSP monitor (`test`), the control client, `openPage`, `fetchJson`, `axeViolations` |
 
-:::caution[Unpublished, SPA-focused kit]
-The browser end-to-end kit is **not published** to npm or Maven Central — it lives in the framework
-repository and is consumed from a checkout via `link:` dependencies. The walkthrough below focuses on
-Java + Nuxt UI SPAs; see [On the Go framework](#on-the-go-framework) for Go backends.
+:::caution[SPA-focused kit]
+The TypeScript half (`@flowcatalyst/ui/e2e`) lives in the framework repository and is consumed from a
+checkout via `link:` dependencies; the Java half (`E2eLauncher`) is published in `framework-testing`. The
+walkthrough below focuses on Java + Nuxt UI SPAs; see [On the Go framework](#on-the-go-framework) for Go
+backends.
 :::
 
 The orders demo (`ui/apps/orders`, with `OrdersE2e` on the Java side) and the tickets service
-(`ui/apps/tickets`, with `TicketsE2e`) are the two reference suites; the component gallery uses the CSP monitor and the axe helper without a
+(`ui/apps/tickets`, with `TicketsE2e`) are the two example suites; the component gallery uses the CSP monitor and the axe helper without a
 backend. Nothing here touches a developer's database or port 8080: the ports are the ones you choose,
-the database is a container (or an embedded server in Go) and the platform is a fake.
+the database is an embedded PostgreSQL 18 (zero Docker in both Java and Go) and the platform is a fake.
 
 ## When to write a browser test, and when not to
 
@@ -114,7 +115,7 @@ needs with `./mvnw test-compile` (set `MAVEN_ARGS=-o` to build offline), writes 
 the launcher and waits for `GET /control/ready` on the control port for up to five minutes. It also puts
 the control port in `FC_E2E_CONTROL_PORT` for the fixtures.
 
-**3. The launcher** (a class with `main` in the application's test sources, so the test-jars are on its
+**3. The launcher** (a class with `main` in the application's test sources, with `framework-testing` on the test
 classpath). `OrdersE2e` is the model:
 
 ```java
@@ -126,7 +127,7 @@ e2e.signInAs(E2eLauncher.person("orders-demo:clerk", "Ada Lovelace"));
 Map<String, String> env = e2e.environment();
 env.put("DATABASE_INSTANCES_MAIN_URL", pg.jdbcUrl());
 // ... the application's own entries
-e2e.own(OrdersWeb.builder(...).configDirectory(Path.of("config")).environment(env).start());
+e2e.own(OrdersWeb.start(AppOptions.builder().configDirectory(Path.of("config")).environment(env).build()));
 
 e2e.endSessions(() -> pg.execute("DELETE FROM fw_session"))
     .control("/control/reset", q -> {
@@ -236,9 +237,9 @@ closing order) and `ui/packages/ui/test/e2e-kit.test.ts` (the configuration, the
 monitor's classifier, the Maven and Java commands). The integration proof is the orders and tickets
 suites, which run on the kit.
 
-Not covered: browsers other than Chromium, a real platform, more than one worker, and publishing: the
-Java side is used by an application that builds in the framework repository (an application elsewhere
-needs the framework installed and its own copy of the launcher's test-jar dependencies).
+Not covered: browsers other than Chromium, a real platform, more than one worker, and npm publishing of
+`@flowcatalyst/ui/e2e` (the Java side is published in `framework-testing`, while the TypeScript half is
+consumed from a framework checkout via `link:`).
 
 ## Common mistakes
 

@@ -1,22 +1,23 @@
 ---
 title: "Getting started"
-description: "What you need, how to depend on the framework in Java (Maven BOM) or Go (modules), and the smallest running application."
+description: "What you need, how to depend on the framework in Go (modules), Java (framework-app-parent or Maven BOM) or Rust (workspace crates), and the smallest running application."
 sources:
   - "fw:docs/contracts/build.md"
   - "fw:docs/contracts/go-build.md"
   - "fw:.github/workflows/publish.yml"
   - "fw:scripts/release-go.sh"
   - "fw:framework-bom/pom.xml"
+  - "fw:framework-app-parent/pom.xml"
   - "fw:pom.xml (compiler setup)"
   - "fw:.mvn/jvm.config"
   - "fw:examples/locks-demo"
   - "fw:go/examples/locks-demo"
-  - "fw:go/go.mod (direct requirements at go/v0.4.4)"
+  - "fw:go/go.mod (direct requirements at go/v0.7.0)"
   - "fw:go/fw/launch.go, app.go"
   - "fw:go/config/load.go, sections.go"
   - "fw:go/database/database.go, migrations.go"
-  - "fw:framework-core/src/main/java/io/flowcatalyst/framework/core/StartupException.java, ServiceGraph.java"
-  - "fw:framework-database/src/main/java/io/flowcatalyst/framework/database/DatabaseModule.java"
+  - "fw:framework-core/src/main/java/io/flowcatalyst/framework/core/App.java, Boot.java, Running.java, StartupException.java"
+  - "fw:framework-data/src/main/java/io/flowcatalyst/framework/database/Databases.java"
   - "fw:conformance/config/config.json"
 ---
 
@@ -30,29 +31,28 @@ with what you should see when it worked, and the last section lists the start-up
 likely to meet and what they mean.
 
 Read [What the framework is](/framework/) first if you have not, and check [Framework
-status](/framework/status/) for what is released. If you have not chosen a language, the short answer
-is Go for a new application; see [Choosing Go or Java](/framework/#choosing-go-or-java).
+status](/framework/status/) for what is released. Go, Java and Rust are equal peer implementations
+governed by the same contracts (Go currently has the most internal use); see
+[Choosing Go, Java or Rust](/framework/#choosing-go-java-or-rust).
 
 ## Prerequisites
 
 Only two things are always needed: the language toolchain, and a PostgreSQL to run the service
-against, because every framework service keeps its data, its migrations and its outbox there. The rest
-depends on what you use: Docker for the Java tests, Redis only for the Redis drivers, and a platform
-only when the application talks to one. You can build and test a whole service with no platform at
+against, because every framework service keeps its data, its migrations and its outbox there. Neither
+Go nor Java requires Docker for tests or checked SQL: both start an embedded PostgreSQL 18
+automatically. Redis is needed only for the Redis drivers, and a FlowCatalyst platform only when the
+application talks to one. You can build and test a whole service with no platform and no Docker at
 all.
 
 | Need | For | Notes |
 |---|---|---|
 | JDK 25 and Maven 3.9 (Java) | building a Java service | the build sets `maven.compiler.release` to 25 |
 | Go 1.27 (Go) | building a Go service | every framework `go.mod` says `go 1.27` |
+| Rust 1.98 / edition 2024 (Rust) | building a Rust service | pinned by `rust/rust-toolchain.toml` |
 | PostgreSQL | running a service | the only supported database system. Several named instances may be configured; use cases and migrations run on the default one |
-| Docker (Java) | tests, and `generate` / `check` of [checked SQL](/framework/core/checked-sql/) | Java tests start PostgreSQL 18 (and Redis) with Testcontainers; checked SQL starts a throwaway `postgres:18-alpine` unless you point it at an empty database |
-| Redis or Valkey | only the Redis lock, push and rate-limit drivers | optional. Standalone only: no Cluster or Sentinel |
+| Embedded PostgreSQL 18 (automatic) | tests in Go and Java, and Java [checked SQL](/framework/core/checked-sql/) | Go (`fwtest`) and Java (`PostgresFixture` and `framework-sql-maven-plugin`, via Zonky embedded PostgreSQL 18) unpack PostgreSQL 18 automatically with zero Docker required; point at an existing server with `FW_TEST_DATABASE_URL` or `FW_SQL_DATABASE_URL` if preferred |
+| Redis or Valkey | only the Redis lock, push and rate-limit drivers | optional. Standalone only: no Cluster or Sentinel. Tests use `FW_TEST_REDIS_URL`, then a local `redis-server` or `valkey-server` on `PATH` (Java falls back to Testcontainers if neither is installed; Go fails rather than skipping) |
 | A FlowCatalyst platform | only the [FlowCatalyst module](/framework/flowcatalyst/module/) | optional: the module can be left out |
-
-Go tests need no Docker: `fwtest` starts an embedded PostgreSQL 18 per test binary and clones a
-database per test. Redis tests need `redis-server` or `valkey-server` on `PATH`; they fail rather
-than skip when it is missing.
 
 **You are ready when** `java -version` reports 25 (Java) or `go version` reports 1.27 (Go), and you
 can connect to a PostgreSQL database you are allowed to create tables in.
@@ -70,25 +70,27 @@ versions are tags with the directory as prefix, resolved by the Go module proxy:
 
 | Module | Tag | Released | What it is |
 |---|---|---|---|
-| `github.com/flowcatalyst/framework/go` | `go/vX.Y.Z` | **v0.4.4** | the core: `fw`, `config`, `database`, `usecase`, `httpfw`, `locks`, `push`, `auth`, `admin`, and the rest |
-| `github.com/flowcatalyst/framework/go/ui` | `go/ui/vX.Y.Z` | **v0.6.0** | the optional server-rendered UI (templ, Datastar, i18n) |
-| `github.com/flowcatalyst/framework/go/flowcatalyst` | `go/flowcatalyst/vX.Y.Z` | **v0.3.5** | the platform integration (client, definition sync, receivers). It is the only module that imports the platform SDK (`github.com/flowcatalyst/go-sdk`) |
+| `github.com/flowcatalyst/framework/go` | `go/vX.Y.Z` | **v0.7.0** | the core: `fw`, `config`, `database`, `usecase`, `httpfw`, `locks`, `push`, `auth`, `admin`, `flags`, `protect`, `longrun`, `mcp`, and the rest |
+| `github.com/flowcatalyst/framework/go/ui` | `go/ui/vX.Y.Z` | **v0.8.0** | the optional server-rendered UI (templ, Datastar, i18n) |
+| `github.com/flowcatalyst/framework/go/flowcatalyst` | `go/flowcatalyst/vX.Y.Z` | **v0.5.0** | the platform integration (client, definition sync, receivers). It is the only module that imports the platform SDK (`github.com/flowcatalyst/go-sdk`) |
+| `github.com/flowcatalyst/framework/go/ui/fwui` | `go/ui/fwui/vX.Y.Z` | **v0.2.0** | wiring between `go/ui`, `httpfw`, `push`, and `longrun` (live views, admin pages, long-run progress) |
+| `github.com/flowcatalyst/framework/go/fwcli` | `go/fwcli/vX.Y.Z` | **v0.3.2** | `fw`, the service scaffolding and skills CLI (`fw new`, `fw skills update`) |
 
-```
-go get github.com/flowcatalyst/framework/go@v0.4.4
+```sh
+go get github.com/flowcatalyst/framework/go@v0.7.0
 ```
 
 There is no BOM, build tag or feature flag. A driver is a package (for example `locks/redislock`,
 `locks/dblock`) that is compiled only when you import it; the module graph may list a dependency
 a binary never builds. Beyond the standard library, the core module's direct requirements at
-`go/v0.4.4` are pgx v5, go-redis v9, a YAML library, the AWS SDK (for the S3 object store) and go-jet
+`go/v0.7.0` are pgx v5, go-redis v9, a YAML library, the AWS SDK (for the S3 object store) and go-jet
 (for optional dynamic list queries; static checked SQL uses `sqlc`), plus test and build tooling (an
 embedded PostgreSQL, `lib/pq` and `golang.org/x/tools`). See [In Go, the standard library is most of
 the framework](/framework/#in-go-the-standard-library-is-most-of-the-framework).
 
 **Using the platform integration in Go.** `go/flowcatalyst` is released with its own tags
 (`go/flowcatalyst/vX.Y.Z`) and requires the core module by version, so a Go service outside the repository can
-`go get github.com/flowcatalyst/framework/go/flowcatalyst@v0.3.5`. See [Framework status](/framework/status/).
+`go get github.com/flowcatalyst/framework/go/flowcatalyst@v0.5.0`. See [Framework status](/framework/status/).
 
 Go tests need no Docker. In a test package, `fwtest.Main(m, ...)` in `TestMain` starts one embedded
 PostgreSQL 18 per test binary; `fwtest.NewDatabase(t)` returns a database cloned from a template
@@ -103,8 +105,8 @@ instead (a role that may `CREATE DATABASE`). The PostgreSQL binaries are unpacke
 
 The Java framework is published to **GitHub Packages** (`https://maven.pkg.github.com/flowcatalyst/framework`)
 by the `publish` workflow whenever a tag `v<major>.<minor>.<patch>` is pushed. The tag sets the
-version of every module, the BOM included. The latest release is **0.3.0**. Use 0.1.1 or later:
-`v0.1.0` is an incomplete upload and must not be used.
+version of every module, `framework-bom`, and `framework-app-parent`. The latest release is **0.4.3**.
+Use 0.1.1 or later (`v0.1.0` is an incomplete upload and must not be used).
 
 GitHub Packages asks for a token with `read:packages` for Maven reads, even for a public package.
 Add a `github` server to `~/.m2/settings.xml` (never to the project):
@@ -142,12 +144,54 @@ In GitHub Actions, `actions/setup-java` writes that server entry for you (`serve
 `server-username: GITHUB_ACTOR`, `server-password: GITHUB_TOKEN`); the job also needs
 `permissions: packages: read` and access to the package.
 
-Import `framework-bom`. It manages the version of every framework module and of the libraries they
-are built and tested with (Jackson 3, Jetty, HikariCP, the PostgreSQL driver, JUnit,
-Testcontainers). An application needs no framework parent and no special compiler setup:
+### Recommended: inherit `framework-app-parent`
+
+The easiest setup inherits `framework-app-parent` (this is what `fw new --lang java` generates). It
+configures Java 25, imports `framework-bom:0.4.3`, enables Error Prone + NullAway + the five
+`framework-errorprone` compile-time guardrails, and manages Surefire and
+`framework-sql-maven-plugin` so you list only the framework modules you need:
+
+```xml
+<parent>
+  <groupId>io.flowcatalyst.framework</groupId>
+  <artifactId>framework-app-parent</artifactId>
+  <version>0.4.3</version>
+  <relativePath/>
+</parent>
+
+<dependencies>
+  <dependency>
+    <groupId>io.flowcatalyst.framework</groupId>
+    <artifactId>framework-flowcatalyst</artifactId> <!-- brings framework-data, framework-http, framework-core -->
+  </dependency>
+  <!-- An application chooses its logging backend; the framework brings none. -->
+  <dependency>
+    <groupId>org.slf4j</groupId>
+    <artifactId>slf4j-simple</artifactId>
+    <scope>runtime</scope>
+  </dependency>
+  <!-- Plain test JAR (no <type>test-jar</type>): embedded PG 18, RedisFixture, FakePlatform, TestOidcProvider. -->
+  <dependency>
+    <groupId>io.flowcatalyst.framework</groupId>
+    <artifactId>framework-testing</artifactId>
+    <scope>test</scope>
+  </dependency>
+</dependencies>
+```
+
+When using `framework-app-parent`, include `.mvn/jvm.config` (shown in
+[Compile-time nullness and guardrails in Java](#compile-time-nullness-and-guardrails-in-java) below)
+so Error Prone has the JDK 25 `--add-exports` flags.
+
+### Alternative: import `framework-bom` without a parent
+
+If your organisation uses its own Maven parent POM, import `framework-bom` instead. It manages the
+version of every framework module and of the libraries they are built and tested with (Jackson 3,
+Vert.x 5, HikariCP, the PostgreSQL driver, JUnit 6, Zonky embedded PostgreSQL 18):
 
 ```xml
 <properties>
+  <framework.version>0.4.3</framework.version>
   <maven.compiler.release>25</maven.compiler.release>
   <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
 </properties>
@@ -157,7 +201,7 @@ Testcontainers). An application needs no framework parent and no special compile
     <dependency>
       <groupId>io.flowcatalyst.framework</groupId>
       <artifactId>framework-bom</artifactId>
-      <version>0.3.0</version>
+      <version>${framework.version}</version>
       <type>pom</type>
       <scope>import</scope>
     </dependency>
@@ -165,55 +209,10 @@ Testcontainers). An application needs no framework parent and no special compile
 </dependencyManagement>
 ```
 
-Then list the modules you use, without versions, and the plugins (a BOM cannot manage plugin
-versions, so give the checked-SQL plugin the framework version yourself, for example
-`<version>0.3.0</version>` or a `framework.version` property you also use for the BOM). The two plugin
-versions below are all the build needs: Java 25 and a surefire that runs JUnit 6.
-
-```xml
-<dependencies>
-  <dependency>
-    <groupId>io.flowcatalyst.framework</groupId>
-    <artifactId>framework-usecase</artifactId>      <!-- write path; brings framework-database and framework-core -->
-  </dependency>
-  <dependency>
-    <groupId>io.flowcatalyst.framework</groupId>
-    <artifactId>framework-http-jetty</artifactId>   <!-- HTTP server; brings framework-http -->
-  </dependency>
-  <dependency>
-    <groupId>io.flowcatalyst.framework</groupId>
-    <artifactId>framework-flowcatalyst</artifactId> <!-- optional: platform client and sync -->
-  </dependency>
-  <dependency>
-    <groupId>org.jspecify</groupId>
-    <artifactId>jspecify</artifactId>
-  </dependency>
-  <!-- An application chooses its logging backend; the framework brings none. -->
-  <dependency>
-    <groupId>org.slf4j</groupId>
-    <artifactId>slf4j-simple</artifactId>
-    <scope>runtime</scope>
-  </dependency>
-  <!-- Tests: versions from the BOM too. -->
-  <dependency>
-    <groupId>org.junit.jupiter</groupId>
-    <artifactId>junit-jupiter</artifactId>
-    <scope>test</scope>
-  </dependency>
-  <dependency>
-    <groupId>org.assertj</groupId>
-    <artifactId>assertj-core</artifactId>
-    <scope>test</scope>
-  </dependency>
-</dependencies>
-
-<build>
-  <plugins>
-    <plugin><artifactId>maven-compiler-plugin</artifactId><version>3.16.0</version></plugin>
-    <plugin><artifactId>maven-surefire-plugin</artifactId><version>3.6.0</version></plugin>
-  </plugins>
-</build>
-```
+Then list the modules you use without versions (for example `framework-data`, `framework-http`,
+`framework-flowcatalyst`, `framework-testing` in `scope=test`), plus `maven-compiler-plugin` `3.16.0`
+and `maven-surefire-plugin` `3.6.1`. Because a BOM cannot manage plugin versions, pass
+`<version>${framework.version}</version>` to `framework-sql-maven-plugin` when using checked SQL.
 
 **The platform SDK dependency.** `framework-flowcatalyst` depends on the FlowCatalyst Java SDK
 (`io.flowcatalyst:flowcatalyst-sdk`, version `flowcatalyst-sdk.version` in the BOM, currently
@@ -223,56 +222,47 @@ the platform repository's GitHub Packages Maven registry
 repository before resolving `framework-flowcatalyst`. An earlier version, or your own build, comes from
 the tag in the platform repository (`java-sdk/v<version>`, directory `clients/java-sdk`) with
 `mvn install -DskipTests`. The version must match the BOM's; the framework does not care where the
-artifact comes from. The framework's publish workflow builds the SDK to compile against, but does not
-publish it. Modules that do not use the platform
-(`framework-core`, `-database`, `-usecase`, `-http`, ...) do not need it.
+artifact comes from. Modules that do not use the platform (`framework-core`, `framework-http`,
+`framework-data`, ...) do not need it.
 
-The modules, and the class you list for each:
+### Consolidated Java modules
 
-| Artifact | Module class you list | Page |
+From `v0.4.0`, the Java framework ships as 12 consolidated Maven artifacts plus `framework-testing`:
+
+| Artifact | What it provides | Page |
 |---|---|---|
-| `framework-core` | none; always present (lifecycle, config, `Context`, health) | [Modules and lifecycle](/framework/core/modules-and-lifecycle/) |
-| `framework-database` | `DatabaseModule` | [Database and Redis](/framework/core/database-and-redis/) |
-| `framework-redis` | `RedisModule` | [Database and Redis](/framework/core/database-and-redis/) |
-| `framework-locks`, `-locks-database`, `-locks-redis` | `LocksModule` (stores named in code; `LockStores.memory()` is here); `LocksDatabaseModule` (the `fw_lock` migration) and `DatabaseLockStores`; `RedisLockStores` | [Locks](/framework/core/locks/) |
-| `framework-objectstore`, `-objectstore-s3` | `ObjectStoresModule`; `S3ObjectStores` | [Object stores](/framework/core/object-stores/) |
-| `framework-usecase` | `OutboxModule`, `UseCaseModule` | [Write path](/framework/core/write-path/) |
-| `framework-client-settings` | `ClientSettingsModule` | [Client settings](/framework/core/client-settings/) |
-| `framework-measure` | none; money and units | [Money and units](/framework/core/money-and-units/) |
-| `framework-http`, `framework-http-jetty` | none (the HTTP types and `TestClient`, no server); `JettyHttpModule` | [HTTP](/framework/web/http/) |
-| `framework-httpclient`, `-httpclient-module` | none (the client library, on Vert.x, usable without the framework); `HttpClientModule` | [HTTP client](/framework/web/http-client/) |
-| `framework-ratelimit-redis` | none; `RedisRateLimiter`, built in code on a connection from `RedisModule` (`MemoryRateLimiter` is in `framework-http`) | [Rate limiting](/framework/web/rate-limiting/) |
-| `framework-auth` (+ `-database`, `-redis`) | `AuthModule` | [Sessions and login](/framework/web/sessions-and-login/) |
-| `framework-admin` | `AdminModule` | [Admin](/framework/web/admin/) |
-| `framework-push`, `framework-push-redis` | `PushModule` (with the `postgres` log driver); `RedisPushLogs`, given to `PushModule.Builder.redis`, with `RedisModule` listed too | [Push](/framework/web/push/) |
-| `framework-flowcatalyst` | `FlowCatalystModule` | [FlowCatalyst module](/framework/flowcatalyst/module/) |
-| `framework-ui` | the server-rendered UI module | [UI](/framework/ui/overview/) |
-| `framework-sql`, `framework-sql-maven-plugin` | none; the checked-SQL generator and its plugin | [Checked SQL](/framework/core/checked-sql/) |
-
-Test fixtures are published as `test-jar` artifacts (`<type>test-jar</type>`, `<scope>test</scope>`)
-of `framework-database`, `-redis`, `-locks`, `-auth` and `-flowcatalyst`, and managed by the BOM. See
-[Testing](/framework/testing/testing/). `TestClient` needs no fixture jar: it is in
-`framework-http`'s ordinary jar.
+| `framework-bom` | Bill of materials managing every framework artifact and library version | — |
+| `framework-app-parent` | Optional parent POM configuring Java 25, BOM, Error Prone + NullAway + `framework-errorprone`, Surefire, and `framework-sql-maven-plugin` | — |
+| `framework-core` | `App`, `AppOptions`, `Declarer`, `Boot`, `Running<T>`, `Config`, `Context`, `SecretResolver`, `Locks`, `ObjectStores`, `Flags`, `Protector`, `Health`, `Metrics`, `Tracer`, `Background`, `Measure` (money & units), `Validator`, `I18n` | [Modules and lifecycle](/framework/core/modules-and-lifecycle/) |
+| `framework-http` | Vert.x 5 + virtual threads HTTP server (`Http`, `Routes`, `Operation`, `OpenApi`, `OpenApiTesting`, `TestClient`), `Auth`, `AuthTesting`, `Admin`, `FlagsAdmin`, `Mcp`, `McpTesting`, `ServiceClients`, `ObjectRoutes`, `RateLimit`, `Spa` (depends on `framework-core` only; no JDBC or Redis on the classpath) | [HTTP](/framework/web/http/) |
+| `framework-data` | `Databases`, `RedisConnections`, `MigrationSet`, `UseCases`, `OutboxWriter`, `DatabaseSessionStore`, `RedisSessionStore`, `DatabaseIdempotencyStore`, `DatabaseLockStores`, `RedisLockStores`, `DatabaseFlagStores`, `RedisFlagStores`, `ClientSettingsStore`, `Partitions`, `PartitionsAdmin`, `Pushes`, `RedisPushLogs`, `LongRuns`, `Meters`, `Mails`, `DocumentLinks`, `ClientLifecycle`, `RedisRateLimiter` | [Database and Redis](/framework/core/database-and-redis/), [Write path](/framework/core/write-path/) |
+| `framework-flowcatalyst` | `FlowCatalyst`, `Definitions`, `PlatformAdmin`, `PlatformFlags`, `PlatformSecrets`, `PlatformMetering`, `PlatformMail`, `PlatformResources`, `MailOutcomes`, `LongRunReceiver`, `ClientLifecycleReceiver`, `Receivers` | [FlowCatalyst module](/framework/flowcatalyst/module/) |
+| `framework-ui` | JTE + Datastar server-rendered UI: `UiAssets`, `Views`, `Kit`, `Props`, `Markup`, `AdminPages`, `LongRunViews`, `PushLive`, `Messages` | [UI overview](/framework/ui/overview/) |
+| `framework-objectstore-s3` | `S3ObjectStores` (AWS SDK v2 S3 driver) | [Object stores](/framework/core/object-stores/) |
+| `framework-testing` | Plain test JAR (`<scope>test</scope>`, no `<type>test-jar</type>`): `PostgresFixture` (Zonky embedded PostgreSQL 18), `RedisFixture` (local `redis-server`/`valkey-server` with Testcontainers fallback), `FakePlatform`, `TestOidcProvider`, `E2eLauncher` | [Testing](/framework/testing/testing/) |
+| `framework-sql`, `framework-sql-maven-plugin` | Checked SQL generator and Maven plugin using Zonky embedded PostgreSQL 18 (zero Docker required) | [Checked SQL](/framework/core/checked-sql/) |
+| `framework-errorprone` | Five compile-time Error Prone guardrails (`ValidatorFieldName`, `NoSink`, `WriteBoundary`, `OperationParamDeclared`, `ConstantIdentifier`) | [Tracing and logging](/framework/core/tracing-and-logging/) |
+| `framework-logging-logback` | Optional `SpanLogEventAppender` attaching safe SLF4J `WARN`/`ERROR` log events to active spans | [Tracing and logging](/framework/core/tracing-and-logging/) |
 
 **Building the framework yourself.** Instead of the registry, you can install the framework into your
-local Maven repository from a clone. This runs the whole build, tests included, which need Docker:
+local Maven repository from a clone. Both tests and checked SQL use embedded PostgreSQL 18, so no
+Docker is needed (leave Redis tests out or run a local `redis-server`):
 
-```
+```sh
 git clone https://github.com/flowcatalyst/framework.git
 cd framework
 ./mvnw install                      # or ./mvnw install -DskipTests
 ```
 
-`examples/orders-demo` and `examples/tickets-trial` run their checked-SQL `check` goal during `verify`,
-so they need Docker even with `-DskipTests`; leave the examples out with
-`-pl '!examples/locks-demo,!examples/orders-demo,!examples/orders-demo-jte,!examples/tickets-trial'`. The
-poms carry `0.1.0-SNAPSHOT` on every commit **and at every release tag**: the publish workflow sets the
-release version only while it runs. So `./mvnw install` at the `v0.3.0` tag installs `0.1.0-SNAPSHOT`.
-To install a release under its own version, set it first as the workflow does:
+The poms carry `0.1.0-SNAPSHOT` on every commit **and at every release tag**: the publish workflow sets the
+release version only while it runs. So `./mvnw install` at the `v0.4.3` tag installs `0.1.0-SNAPSHOT`.
+To install a release under its own version, set `framework.version` in `framework-app-parent` and run
+`versions:set` as the workflow does:
 
-```
-git checkout v0.3.0
-./mvnw -B org.codehaus.mojo:versions-maven-plugin:2.19.1:set -DnewVersion=0.3.0 -DprocessAllModules=true -DgenerateBackupPoms=false
+```sh
+git checkout v0.4.3
+./mvnw -B org.codehaus.mojo:versions-maven-plugin:2.19.1:set-property -f framework-app-parent/pom.xml -Dproperty=framework.version -DnewVersion=0.4.3 -DgenerateBackupPoms=false
+./mvnw -B org.codehaus.mojo:versions-maven-plugin:2.19.1:set -DnewVersion=0.4.3 -DprocessAllModules=true -DgenerateBackupPoms=false
 ./mvnw install -DskipTests
 git checkout -- .          # put the poms back
 ```
@@ -282,13 +272,47 @@ an authentication error. If it cannot, the token or the `github` server entry is
 [When something goes wrong](#when-something-goes-wrong).
 
 </TabItem>
+<TabItem label="Rust">
+
+The Rust framework lives in `rust/crates/` of the framework repository (edition 2024, Rust 1.98) and
+is not yet published to crates.io. Depend on the crates you need by path from a checkout of the
+framework repository:
+
+| Crate | What it provides |
+|---|---|
+| `fw-core` | `AppBuilder`, `AppName`, `Boot`, `Running`, `launch`, `Module`, `Declarations`, `MigrationSet`, `Context`, `Ids`, `Clock`, `Secret`, `Health`, `Background`, `Metrics`, `ServiceError` |
+| `fw-db` | `DatabaseModule`, `Databases`, `Db`, `Tx`, `migrations` (`sqlx` PostgreSQL pools + `fw_schema_history`) |
+| `fw-redis` | `RedisModule`, `RedisConnections`, `RedisConnection` (multiplexed `ConnectionManager`) |
+| `fw-locks` | `LocksModule`, `Locks`, `LockStore`, `MemoryLockStore`, `postgres` (`fw_lock`), `redis_store`, `LockGate`, `WithLock` |
+| `fw-objectstore` | `ObjectStores`, `ObjectStore`, `MemoryStore`, `FolderStore`, `S3Store` (AWS SDK for Rust) |
+| `fw-usecase` | `OutboxModule`, `UseCases`, `UseCase`, `Plan`, `Fresh`, `Loaded`, `Valid`, `Authorized`, `Committed`, `Repository`, `OutboxWriter`, `DispatchJob` |
+| `fw-test` | `postgres()`, `redis()`, `PgServer::fresh_database()`, `TestDatabase` (via `FW_TEST_DATABASE_URL` / `FW_TEST_REDIS_URL` or Testcontainers) |
+
+```toml
+[dependencies]
+fw-core = { path = "../framework/rust/crates/fw-core" }
+fw-db = { path = "../framework/rust/crates/fw-db" }
+fw-locks = { path = "../framework/rust/crates/fw-locks", features = ["postgres", "redis"] }
+fw-redis = { path = "../framework/rust/crates/fw-redis" }
+fw-usecase = { path = "../framework/rust/crates/fw-usecase" }
+
+[dev-dependencies]
+fw-test = { path = "../framework/rust/crates/fw-test" }
+```
+
+HTTP, UI and FlowCatalyst integration crates are still ahead; see [Framework status](/framework/status/).
+
+**It worked when** `cargo check` compiles a binary importing `fw_core`.
+
+</TabItem>
 </LangTabs>
 
 ## The smallest application
 
-An application declares what it uses and then starts. Java lists modules on a builder; Go declares
-packages on an `fw.App` and builds the services in a build function. Nothing is found by scanning: if
-a capability is not listed here, the application does not have it.
+An application declares what it uses and then starts. Both Go and Java follow the same linear
+**Declare -> Build** shape: declare each capability on the `App`, then construct your services in one
+build function that receives a `Boot`. Nothing is found by scanning and there is no DI container: if a
+capability is not declared and built here, the application does not have it.
 
 The example is the framework's own `locks-demo`. It is small but touches the parts every service has:
 it connects to PostgreSQL, runs a migration (the `fw_lock` table), builds a capability from code (one
@@ -348,39 +372,85 @@ problems are printed to standard error first). That is why `main` passes it stra
 <TabItem label="Java">
 
 ```java
-App app = App.builder()
-    .module(new DatabaseModule())
-    .module(new RedisModule())
-    .module(
-        LocksModule.builder()
-            .store("main", DatabaseLockStores.database())
-            .store("shared", RedisLockStores.redis("default", "fw:lock:"))
-            .store("local", LockStores.memory())
-            .defaultStore("main")
-            .build())
-    .module(new LocksDatabaseModule())   // the fw_lock migration
-    .start();
+App app = App.create("locks-demo", AppOptions.builder().shutdownHook(true).build());
+Databases.declare(app);
+RedisConnections.declare(app);
+Locks.declare(app);
+DatabaseLockStores.declare(app);   // the fw_lock migration
 
-Locks locks = app.get(Locks.class);
-WithLockResult<String> result = locks.get("main").withLock(
-    LockKey.service("locks-demo"), Duration.ofSeconds(10), Duration.ofSeconds(5),
-    lease -> "token " + lease.fencingToken());
-```
-
-For a `main` method use `launch(args)`, which also runs a module's command (such as `migrate` or
-`sync`) when the first argument names one, and otherwise starts normally:
-
-```java
-switch (App.builder().module(/* ... */).launch(args)) {
-  case Launch.Ran ran -> System.exit(ran.exitCode());
-  case Launch.Started started -> started.app();
+try (Running<Locks> running =
+    app.start(
+        b -> {
+          Databases dbs = Databases.build(b);
+          RedisConnections redis = RedisConnections.build(b);
+          return Locks.builder()
+              .store("main", DatabaseLockStores.store(dbs.defaultInstance(), b))
+              .store("shared", RedisLockStores.store(redis.get("default"), "fw:lock:", b))
+              .store("local", Locks.memory(b))
+              .defaultStore("main")
+              .build();
+        })) {
+  Locks locks = running.services();
+  WithLockResult<String> result = locks.get("main").withLock(
+      LockKey.service("locks-demo"), Duration.ofSeconds(10), Duration.ofSeconds(5),
+      lease -> "token " + lease.fencingToken());
 }
 ```
 
-`App` is `AutoCloseable`; `builder.shutdownHook(true)` also closes it from a JVM shutdown hook.
+For a `main` method that serves HTTP or runs CLI commands (`openapi`, `list`, `routes`,
+`config-schema`, `sync`), use `app.launch(args, boot -> ...)`:
 
-When start-up fails, `start()` throws a `StartupException` whose message lists every problem it found,
-not only the first.
+```java
+switch (app.launch(args, boot -> build(boot))) {
+  case App.LaunchResult.Ran<?> ran -> System.exit(ran.exitCode());
+  case App.LaunchResult.Started<?> started -> {}   // running; server threads keep the JVM alive
+}
+```
+
+`Running<T>` is `AutoCloseable`, and `AppOptions.builder().shutdownHook(true)` also closes it from a
+JVM shutdown hook.
+
+When start-up fails, `start(...)` throws a `StartupException` whose message lists every problem it
+found, not only the first.
+
+</TabItem>
+<TabItem label="Rust">
+
+```rust
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::Duration;
+use fw_core::{AppBuilder, AppName, Boot, StartupError, launch};
+use fw_db::{DatabaseModule, Databases};
+use fw_locks::{LeaseLength, LockKey, LockName, Locks, LocksModule, MaxWait, MemoryLockStore, WithLock};
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    let mut app = AppBuilder::new(AppName::of("locks-demo"));
+    let db_decl = app.module(DatabaseModule);
+    let _locks_decl = app.module(LocksModule);
+
+    launch(app, std::env::args(), async move |boot: &mut Boot| -> Result<(), StartupError> {
+        let dbs = Databases::build(boot, db_decl).await?;
+        let locks = Locks::single("local", Arc::new(MemoryLockStore::new()));
+        let lock = locks.default_lock().expect("default lock");
+        let name = LockName::of("locks-demo");
+        let lease = LeaseLength::new(Duration::from_secs(10)).expect("lease");
+        match lock.with_lock(&LockKey::service(&name), lease, MaxWait::ZERO, async |l| l.fencing_token()).await {
+            Ok(WithLock::Completed(token)) => println!("completed with token {token}"),
+            Ok(WithLock::NotAcquired) => println!("not acquired"),
+            Ok(WithLock::Lost(_)) => println!("lost while running"),
+            Err(err) => eprintln!("lock error: {err}"),
+        }
+        let _ = dbs;
+        Ok(())
+    })
+    .await
+}
+```
+
+Like Go and Java, Rust declares modules on `AppBuilder` first, then validates configuration and
+constructs services inside the `launch` async closure taking `&mut Boot`.
 
 </TabItem>
 </LangTabs>
@@ -390,18 +460,18 @@ not only the first.
 its health checks. `not acquired` means another process held the same lock for the whole wait.
 
 The demo needs Redis as well as PostgreSQL, because one of its stores is a Redis store. A service
-without Redis leaves out `redisfw.Declare` and `redisfw.Connect` (Go) or `RedisModule` (Java), the
-Redis store, and the `redis` section of the configuration below.
+without Redis leaves out `redisfw.Declare` / `redisfw.Connect` (Go) or `RedisConnections.declare` /
+`RedisConnections.build` (Java), the Redis store, and the `redis` section of the configuration below.
 
 ### The configuration it reads
 
-Both read `config/application.yaml` (the Go directory is changed with `fw.WithConfigDir`). The file
-holds the values that are the same in every environment; each deployment overrides what differs
-through the environment, so the same build runs everywhere. Every value can be overridden by the
-environment variable named after its path, for example `DATABASE_INSTANCES_MAIN_URL`. Keep the
-password out of the file: use `DATABASE_INSTANCES_MAIN_PASSWORD` or an uncommitted
-`config/secrets.local.yaml` (read only when `APP_ENV` is `local` or `test`). The minimum for a
-development database is:
+Both read `config/application.yaml` (changed with `fw.WithConfigDir` in Go or
+`AppOptions.builder().configDirectory(...)` in Java). The file holds the values that are the same in
+every environment; each deployment overrides what differs through the environment, so the same build
+runs everywhere. Every value can be overridden by the environment variable named after its path, for
+example `DATABASE_INSTANCES_MAIN_URL`. Keep the password out of the file: use
+`DATABASE_INSTANCES_MAIN_PASSWORD` or an uncommitted `config/secrets.local.yaml` (read only when
+`APP_ENV` is `local` or `test`). The minimum for a development database is:
 
 ```yaml
 database:
@@ -443,8 +513,7 @@ are most likely to meet first:
 | `moved to code: ...` | A key that used to be configuration, such as a leftover `locks` section, is now built in code | Remove the key and write what the message names in code (see [Configuration](/framework/core/config/)) |
 | `cannot connect to database instance 'main': ...` | The database is not reachable with the configured URL, user and password | Check `DATABASE_INSTANCES_MAIN_URL` and the password, and that PostgreSQL is running. In Java, a timeout adds the `pool.connect-timeout` and `pool.login-timeout` it waited for |
 | `changed after it was applied (...); applied migrations must never be edited, add a new version` | A migration file was edited after it ran on this database | Put the file back as it was and add the change as a new migration with a higher version |
-| `asked for a service of this type, but no module provides it` (Java) | A module looks up a service that no listed module provides | Add the missing module to the builder |
-| `fw: ... called after Launch or Start began; declare everything before` (Go, a panic) | A package's `Declare` ran inside the build function | Move every `Declare` call before `app.Launch` |
+| `called after start/launch began` (`IllegalStateException` in Java, panic in Go) | A `declare` call ran inside the build function | Move every `declare` call before `app.start` or `app.launch` |
 
 Problems outside start-up:
 
@@ -457,79 +526,24 @@ Problems outside start-up:
 - **Go Redis tests fail instead of skipping.** That is deliberate: install `redis-server` or
   `valkey-server`, or set `FW_TEST_REDIS_URL`.
 
-## Optional: compile-time nullness checks in Java
+## Compile-time nullness and guardrails in Java
 
 The framework's own build runs Error Prone with NullAway as an error, and every framework package is
 annotated `@NullMarked` (JSpecify), which says that nothing in it is null unless marked `@Nullable`.
-**An application needs neither.** The annotations still tell your IDE and any checker you run what can
-be null. What you give up without NullAway in *your* build: nothing stops you passing `null` to a
-method that says it never takes one, and the mistake surfaces at run time instead of at compile time.
-(Go has no equivalent step to set up: the framework runs NilAway on its own code.)
+In addition, `framework-errorprone` ships five framework-specific compile-time checkers (mirroring
+Go's `fwvet`), and result-producing APIs (`UseCases.run`, `LockStore.*`, `Protector.open`,
+`SecretResolver.resolve`, `RateLimiter.acquire`) carry `@CheckReturnValue`:
 
-To get the same checks on your code, put `@NullMarked` (from `org.jspecify.annotations`) in a
-`package-info.java` for each of your packages, and add the compiler setup from the framework's root
-`pom.xml`, with `AnnotatedPackages` changed to your own package root:
+- `ValidatorFieldName`: verifies that the field-name string literal in `Validator.field`/`nested` matches the method reference's getter name.
+- `NoSink`: prevents revealed secrets (`Secret.reveal()`), opened PII (`ProtectedValue.reveal()`), and signed URLs (`DocumentLink.url()`) from reaching logs, spans, `ErrorLog`, stdout/stderr, or exception messages.
+- `WriteBoundary`: forbids direct JDBC write statements inside HTTP route handlers and inside `UseCase.execute` / `LoadedUseCase.load`.
+- `OperationParamDeclared`: inside `routes.bind(OP, ...)`, verifies every `r.path(PARAM)` and `r.query(PARAM)` parameter is declared on `OP`.
+- `ConstantIdentifier`: validates compile-time string literals passed to `ApplicationCode`, `Setting.*`, and `App.create` / `App.module`.
 
-```xml
-<properties>
-  <errorprone.version>2.52.0</errorprone.version>
-  <nullaway.version>0.14.3</nullaway.version>
-</properties>
-
-<build>
-  <plugins>
-    <plugin>
-      <artifactId>maven-compiler-plugin</artifactId>
-      <version>3.16.0</version>
-      <configuration>
-        <release>${maven.compiler.release}</release>
-        <showWarnings>true</showWarnings>
-        <annotationProcessorPaths>
-          <path>
-            <groupId>com.google.errorprone</groupId>
-            <artifactId>error_prone_core</artifactId>
-            <version>${errorprone.version}</version>
-          </path>
-          <path>
-            <groupId>com.uber.nullaway</groupId>
-            <artifactId>nullaway</artifactId>
-            <version>${nullaway.version}</version>
-          </path>
-        </annotationProcessorPaths>
-      </configuration>
-      <executions>
-        <execution>
-          <id>default-compile</id>
-          <configuration>
-            <compilerArgs>
-              <arg>-XDcompilePolicy=simple</arg>
-              <arg>--should-stop=ifError=FLOW</arg>
-              <arg>-Xlint:all,-processing</arg>
-              <arg>-Xplugin:ErrorProne -Xep:NullAway:ERROR -XepOpt:NullAway:AnnotatedPackages=com.example.orders -XepOpt:NullAway:JSpecifyMode=true</arg>
-            </compilerArgs>
-          </configuration>
-        </execution>
-        <execution>
-          <id>default-testCompile</id>
-          <configuration>
-            <compilerArgs>
-              <arg>-XDcompilePolicy=simple</arg>
-              <arg>--should-stop=ifError=FLOW</arg>
-              <arg>-Xlint:all,-processing</arg>
-              <!-- Error Prone runs on tests; NullAway does not (test fixtures use late-initialised fields). -->
-              <arg>-Xplugin:ErrorProne -Xep:NullAway:OFF</arg>
-            </compilerArgs>
-          </configuration>
-        </execution>
-      </executions>
-    </plugin>
-  </plugins>
-</build>
-```
-
-Error Prone on JDK 25 also needs these flags in the JVM that runs Maven. Without them the compile fails
-with only `An unknown compilation problem occurred`, which says nothing about the cause. Put them in
-`.mvn/jvm.config` at your project root (this is the framework's own file):
+**With `framework-app-parent`**, Error Prone, NullAway (with `AnnotatedPackages=${project.groupId}`),
+and all five `framework-errorprone` checkers are configured for you. Just put `@NullMarked` in each
+package's `package-info.java` and keep `.mvn/jvm.config` at your project root so Error Prone can run
+on JDK 25:
 
 ```
 --add-exports=jdk.compiler/com.sun.tools.javac.api=ALL-UNNAMED
@@ -546,10 +560,16 @@ with only `An unknown compilation problem occurred`, which says nothing about th
 --add-opens=jdk.compiler/com.sun.tools.javac.comp=ALL-UNNAMED
 ```
 
+If you import `framework-bom` directly without `framework-app-parent`, you can copy the
+`maven-compiler-plugin` configuration (including `error_prone_core`, `nullaway`, and
+`io.flowcatalyst.framework:framework-errorprone`) from `framework-app-parent/pom.xml`, or omit Error
+Prone entirely — an application is not required to run it. (In Go, `fwvet` and `nilaway` are wired in
+`make check` by `fw new`.)
+
 ## Next
 
-- To start a real service, [`fw new`](/framework/new-service/) writes one with an aggregate, pages,
-  an API, the platform, tests, CI and the agent skills, ready to run.
+- To start a real service in Go or Java, [`fw new`](/framework/new-service/) writes one with an
+  aggregate, an API, the platform, tests, CI and the agent skills, ready to run.
 - [Modules and lifecycle](/framework/core/modules-and-lifecycle/) and
   [Configuration](/framework/core/config/) explain what you just wrote.
 - The framework's examples are complete services to read: `examples/locks-demo` (database, Redis and

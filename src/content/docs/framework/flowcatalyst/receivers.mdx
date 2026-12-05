@@ -5,12 +5,12 @@ sources:
   - "fw:docs/contracts/flowcatalyst.md"
   - "fw:framework-flowcatalyst/src/main/java/io/flowcatalyst/framework/flowcatalyst/OncePurge.java"
   - "fw:framework-flowcatalyst/src/main/java/io/flowcatalyst/framework/flowcatalyst/DeliverySignature.java"
-  - "fw:framework-flowcatalyst/src/test/java/io/flowcatalyst/framework/flowcatalyst/ReceiverTesting.java"
-  - "fw:framework-flowcatalyst/src/test/java/io/flowcatalyst/framework/flowcatalyst/FakePlatform.java"
+  - "fw:framework-flowcatalyst/src/main/java/io/flowcatalyst/framework/flowcatalyst/ReceiverTesting.java"
+  - "fw:framework-testing/src/main/java/io/flowcatalyst/framework/flowcatalyst/FakePlatform.java"
   - "fw:framework-flowcatalyst/src/main/java/io/flowcatalyst/framework/flowcatalyst/Receivers.java"
   - "fw:framework-flowcatalyst/src/main/java/io/flowcatalyst/framework/flowcatalyst/DispatchReceiver.java"
   - "fw:framework-flowcatalyst/src/main/java/io/flowcatalyst/framework/flowcatalyst/ReceiverMount.java"
-  - "fw:framework-flowcatalyst/src/main/java/io/flowcatalyst/framework/flowcatalyst/FlowCatalystModule.java"
+  - "fw:framework-flowcatalyst/src/main/java/io/flowcatalyst/framework/flowcatalyst/FlowCatalyst.java"
   - "fw:framework-flowcatalyst/src/test/java/io/flowcatalyst/framework/flowcatalyst/NamedDispatchReceiverTest.java"
   - "fw:framework-flowcatalyst/src/test/java/io/flowcatalyst/framework/flowcatalyst/DispatchTargetTest.java"
   - "fw:framework-flowcatalyst/src/test/java/io/flowcatalyst/framework/flowcatalyst/ReceiverTestingNamedEndpointTest.java"
@@ -49,7 +49,7 @@ fails, how to choose the answer your handler gives, and the mistakes to avoid.
 | Route | Carries | Answers |
 |---|---|---|
 | `POST /fc/dispatch` | one dispatch job (default receiver) | `200` ack or defer, `422` reject, `503` retry |
-| `POST /fc/dispatch/{endpoint}` | one dispatch job for a named independent subscriber or process manager ([not released yet](#independent-subscribers-on-named-endpoints)) | `200` ack or defer, `422` reject, `503` retry |
+| `POST /fc/dispatch/{endpoint}` | one dispatch job for a named independent subscriber or process manager ([below](#independent-subscribers-on-named-endpoints)) | `200` ack or defer, `422` reject, `503` retry |
 | `POST /fc/scheduled-jobs` | one scheduled-job firing | `202` at once; the job runs in the background |
 
 The prefix is `flowcatalyst.receivers.path` (default `/fc`). The routes need the HTTP module and carry no
@@ -175,45 +175,26 @@ JSON.
 </TabItem>
 <TabItem label="Java">
 
-`Receivers` is a service the module provides. Register in your module's `boot`:
+`fc.receivers()` returns the `Receivers` built by `FlowCatalyst.builder(boot)...build()`. Register handlers in your build function before `app.start` finishes:
 
 ```java
-public final class BillingModule implements Module {
-  @Override
-  public String id() {
-    return "billing";
-  }
+Receivers receivers = fc.receivers();
 
-  @Override
-  public void boot(App app) {
-    Receivers receivers = app.get(Receivers.class);
-    Database db = app.get(Databases.class).defaultInstance();
-
-    receivers.onDispatch(
-        "orders:billing:invoice:created",
-        (Context ctx, DispatchDelivery d) -> {
-          OnceResult<Integer> sent = d.once(db, "send-invoice", tx -> send(tx, d.jobId()));
-          return DispatchResult.ack();
-        });
-    receivers.onScheduledJob("nightly-export", (ctx, firing) -> JobResult.success());
-  }
-}
+receivers.onDispatch(
+    "orders:billing:invoice:created",
+    (Context ctx, DispatchDelivery d) -> {
+      OnceResult<Integer> sent = d.once(db, "send-invoice", tx -> send(tx, d.jobId()));
+      return DispatchResult.ack();
+    });
+receivers.onScheduledJob("nightly-export", (ctx, firing) -> JobResult.success());
 ```
 
-`send(tx, ...)` is your own method taking the open `java.sql.Connection`. The order of `FlowCatalystModule`
-against your module does not matter, because handlers are looked up per request. Registration closes when the
-module's `started` hook runs. The routes need an HTTP module that provides `Routes` (for example
-`JettyHttpModule`). The framework's tests use a small helper, `Receiving.handlers(...)`, which wraps exactly this
-`boot` body in a test module.
+`send(tx, ...)` is your own method taking the open `java.sql.Connection`. Registration closes when `FlowCatalyst`'s `started` hook runs. Pass your `Routes` to `FlowCatalyst.builder(boot).routes(routes)` so the receiver routes are mounted on the Vert.x HTTP server (`Http.serve(boot, routes)`).
 
 </TabItem>
 </LangTabs>
 
 ### Independent subscribers on named endpoints
-
-:::note[Not released yet]
-Named dispatch endpoints are on the framework's development line and are not in a released version yet.
-:::
 
 **The problem.** A service often has more than one independent reaction to the same event. When an
 order is placed, the billing module raises an invoice and an audit module records a notice. The default
@@ -307,7 +288,7 @@ d.Definitions("billing").
 <TabItem label="Java">
 
 ```java
-Definitions.in(app)
+Definitions.in(app.module("billing"))
     .dispatchPool(new Definition.DispatchPool("billing", "Billing", null, null, 5))
     .subscription(
         Definition.Subscription.of(
@@ -365,12 +346,12 @@ is a timer.
 </TabItem>
 <TabItem label="Java">
 
-`Receivers.dispatchTarget(endpoint)` returns the URL as a `java.net.URI`. Call it in `boot`, beside the
+`Receivers.dispatchTarget(endpoint)` returns the URL as a `java.net.URI`. Call it in your build function, beside the
 registration of the endpoint's handler:
 
 ```java
 receivers.onDispatch("reminders", "orders:reminders:*", (ctx, d) -> DispatchResult.ack());
-// the application asks for the endpoint's address once, in boot, and gives it to
+// the application asks for the endpoint's address once, at build time, and gives it to
 // the use case that writes the job as a value
 URI target = receivers.dispatchTarget("reminders");
 ```
@@ -900,10 +881,9 @@ service with another `receivers.path` passes its own.)
 </TabItem>
 <TabItem label="Java">
 
-`FakePlatform` (the module's test-jar) serves the token endpoint and records the scheduled-job instance calls
+`FakePlatform` (in `framework-testing`, a plain test-scoped JAR) serves the token endpoint and records the scheduled-job instance calls
 (`instanceCalls`, `awaitInstanceCalls`, and `failInstanceCalls` to make them fail). `TestClient` (in
-`framework-http`'s main jar, no test-jar needed) posts to the routes without a socket, and `ReceiverTesting` (the
-same test-jar) signs and sends. The application is built with `FLOWCATALYST_BASE_URL` pointing at the fake,
+`framework-http`) posts to the routes without a socket, and `ReceiverTesting` (in `framework-flowcatalyst`) signs and sends. The application is built with `FLOWCATALYST_BASE_URL` pointing at the fake,
 `FLOWCATALYST_RECEIVERS_SIGNING_SECRET` and an injected `InstantSource`.
 
 ```java
@@ -921,10 +901,10 @@ framework's receiver tests and the tickets example:
 
 ```java
 String item = pg.query("SELECT payload FROM outbox_messages WHERE type = 'DISPATCH_JOB'");
-TestResponse r = ReceiverTesting.deliver(Receiving.client(app), SECRET, NOW, ReceiverTesting.Delivery.ofJob(item));
+TestResponse r = ReceiverTesting.deliver(client, SECRET, NOW, ReceiverTesting.Delivery.ofJob(item));
 
 ReceiverTesting.deliver(client, Deliveries.SECRET, now.get(), ReceiverTesting.Delivery.ofEvent(event.toString(), jobId));
-TestResponse fired = ReceiverTesting.fire(client, Deliveries.SECRET, now.get(), TicketsDefinitionsModule.SLA_SWEEP, "si_1");
+TestResponse fired = ReceiverTesting.fire(client, Deliveries.SECRET, now.get(), TicketsWeb.SLA_SWEEP, "si_1");
 ```
 
 The fake resolves a client the way the platform does, with one stand-in: the platform id of client code
@@ -949,7 +929,7 @@ to its own path.
 `ReceiverTesting.signature`, `timestamp`, `headers` and `Delivery.headers` are there when a test sends the
 request some other way, such as a real socket. The framework's own `DispatchReceiverTest`,
 `ScheduledJobReceiverTest`, `ReceiverSecretsTest`, `DispatchOnceTest` and `OncePurgeTest` are worked examples
-(the last two need Docker for PostgreSQL).
+(the last two run against embedded PostgreSQL 18 via `PostgresFixture`, with no Docker required).
 
 </TabItem>
 </LangTabs>

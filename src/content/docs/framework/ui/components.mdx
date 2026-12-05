@@ -17,11 +17,17 @@ sources:
   - "fw:ui/packages/ui/src/index.ts"
 ---
 
+import KitDemo from '../../../../components/KitDemo.astro';
+
 Before you write a control of your own, check whether the framework already has it. A kit component
 arrives escaped, accessible, translated into the kit's languages, working without JavaScript where its
 spec allows, and tested in both Go and Java against the same fixtures. A hand-written one starts with none
 of that, and two applications that each write their own dialog end up with two dialogs that fail
 differently.
+
+To browse every variant, colour token, and full-page shell in one place, open the live
+[Component gallery](/framework/ui/gallery/). The sections below also include inline previews rendered
+directly from the kit's conformance fixtures.
 
 The framework's components exist in up to three forms. This page lists every component once and says
 which forms it has, how each one works (and so what happens when the script does not load), and which of
@@ -94,6 +100,13 @@ record in `Props` (for example `Kit.formDialog(new Props.FormDialog(...), body)`
 | Dirty form (Save enabled on change) | Yes | Datastar | `useDirtyForm` |
 | Form page (a form that is not a modal) | No | | `FwFormPage` |
 
+<KitDemo
+	title="Dirty form with field, input, and select"
+	caption="Interactive — edit a field to enable Save and reveal Discard; restore the original value to disable Save again."
+	fixtures={['dirty-form/default']}
+	gallerySection="dirty-form"
+/>
+
 ## Buttons and menus
 
 | Component | Server-rendered | Behaviour | Nuxt UI package |
@@ -104,6 +117,14 @@ record in `Props` (for example `Kit.formDialog(new Props.FormDialog(...), body)`
 | Row actions | Yes | Native, Datastar | `FwRowActions` |
 | Context menu (a menu, and the region that opens it) | Yes | Native, Datastar | `UContextMenu` |
 | Command palette | Yes | Datastar, native links, server patch | `UCommandPalette` |
+
+<KitDemo
+	title="Buttons"
+	caption="Primary, outline, destructive outline, icon button, and disabled states."
+	fixtures={['button/default', 'button/outline-sm', 'button/destructive-outline-lg', 'button/icon', 'button/disabled']}
+	layout="row"
+	gallerySection="button"
+/>
 
 ## Feedback
 
@@ -119,6 +140,20 @@ record in `Props` (for example `Kit.formDialog(new Props.FormDialog(...), body)`
 | [Long run](/framework/core/long-running-operations/#on-a-page-the-progress-component) (a run's progress, state, error, cancel and result link; added 2026-12-04) | Yes | Server patch: a push redraws it | `FwLongRun` with `useLongRun` |
 | Empty state | Yes | Native | `UEmpty` |
 
+<KitDemo
+	title="Badges and tags"
+	fixtures={['badge/default', 'badge/success', 'badge/outline', 'tag/success', 'tag/danger', 'tag/secondary']}
+	layout="row"
+	gallerySection="display"
+/>
+
+<KitDemo
+	title="Alerts"
+	fixtures={['alert/warn', 'alert/destructive']}
+	layout="stack"
+	gallerySection="alert"
+/>
+
 ## Dialogs and overlays
 
 | Component | Server-rendered | Behaviour | Nuxt UI package |
@@ -131,6 +166,18 @@ record in `Props` (for example `Kit.formDialog(new Props.FormDialog(...), body)`
 | Drawer (record drawer) | Yes | Datastar | `FwRecordDrawer` |
 | Tooltip | Yes | Native (CSS only) | `UTooltip` |
 | Hover card | Yes | Native (CSS only) | - |
+
+<KitDemo
+	title="Modal dialogs"
+	caption="Interactive — click either button to open the native HTML <dialog>."
+	fixtures={['dialog/frosted', 'confirm-dialog/gallery']}
+	triggers={[
+		{ label: 'Edit profile dialog', target: 'dlg-basic', variant: 'primary' },
+		{ label: 'Confirm 2FA reset', target: 'dlg-confirm', variant: 'destructive' },
+	]}
+	minHeight={280}
+	gallerySection="dialogs"
+/>
 
 ## Tables and lists
 
@@ -149,6 +196,13 @@ record in `Props` (for example `Kit.formDialog(new Props.FormDialog(...), body)`
 | Stepper | Yes | Native | `UStepper` |
 | Tree | Yes | Native, server patch | `UTree` |
 | Timeline | Yes | Native | `UTimeline` |
+
+<KitDemo
+	title="ARIA tab list"
+	caption="Interactive — click tabs or move between them with the Left/Right arrow keys."
+	fixtures={['tab-list/default']}
+	gallerySection="navigation"
+/>
 
 ## Content and display
 
@@ -169,6 +223,14 @@ record in `Props` (for example `Kit.formDialog(new Props.FormDialog(...), body)`
 | Card | Yes | Native | `UCard` |
 | Kbd | Yes | Native | `UKbd` |
 | Separator | Yes | Native | `USeparator` |
+
+<KitDemo
+	title="Accordion and code block"
+	caption="Native HTML <details name=...> exclusive accordion and highlighted code block."
+	fixtures={['accordion/exclusive-first-open', 'code-block/default']}
+	layout="stack"
+	gallerySection="display"
+/>
 
 ## Layout and pages
 
@@ -302,6 +364,13 @@ The rules for them:
 
 The Nuxt UI package has no part for either.
 
+<KitDemo
+	title="Code editor web component (<fc-code-editor>)"
+	caption="Interactive CodeMirror 6 JSON editor with a plain <textarea> fallback before the island loads."
+	fixtures={['code-editor/json']}
+	minHeight={130}
+/>
+
 ## Not in the server-rendered kit
 
 Every control in the tables above with "Yes" has a kit component. What the kit still leaves out:
@@ -344,6 +413,7 @@ browser's own control, keep user data out of Datastar expressions, and give it a
 
 ## See also
 
+- [Component gallery](/framework/ui/gallery/): live interactive showcase of every server-rendered component, light and dark.
 - [UI overview](/framework/ui/overview/): choosing between the two UIs.
 - [Charts in server-rendered pages](/framework/ui/charts/): the bar chart, the line chart and the sparkline.
 - [UI kit and brand theming](/framework/ui/ui-kit/): the specs, the fixtures and the tokens.

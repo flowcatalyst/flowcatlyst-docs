@@ -7,7 +7,7 @@ sources:
   - "fw:go/flowcatalyst/platformadmin"
   - "fw:go/flowcatalyst/admindefs.go"
   - "fw:go/flowcatalyst/platform.go"
-  - "fw:framework-admin/src/main/java/io/flowcatalyst/framework/admin"
+  - "fw:framework-http/src/main/java/io/flowcatalyst/framework/admin"
   - "fw:ui/packages/ui/src/admin/standard-pages.ts"
   - "fw:ui/packages/ui/src/index.ts"
 ---
@@ -100,16 +100,11 @@ The Go framework has no platform-config admin section yet; the Java one does.
 
 | Piece | Artifact |
 |---|---|
-| `AdminModule`, `AdminSection`, `Admin` (the registry), the two operations | `framework-admin` |
-| `AdminConfigModule`: the config section (reads the application's own `Config`) | `framework-admin` |
-| `PlatformAdminModule`: the event types and roles sections (read the platform) | `framework-flowcatalyst` |
-| `PlatformUsersAdminModule`: users, invitations, invite / resend / revoke | `framework-flowcatalyst` |
-| `PlatformConfigAdminModule`: the application's [platform config and secrets](/framework/flowcatalyst/platform-config/), with a separate `reveal` permission and an `all-clients` permission to name any client (without it, a user's own client only) | `framework-flowcatalyst` |
-| `PlatformActivityAdminModule`: events and dispatch jobs with attempts | `framework-flowcatalyst` |
+| `Admin` (`Admin.declare`, `admin.config()`, `admin.section(...)`, `admin.mount(...)`), `AdminSection`, `AdminRegistry` | `framework-http` |
+| `PlatformAdmin` (`declareEventTypesAndRoles`, `declareUsers`, `declareConfig`, `declareActivity`) | `framework-flowcatalyst` |
 
-`framework-admin` depends on `framework-core` and `framework-http` only: no database, no write path and no auth
-module (the gate reads `Context.permissions`, which any context resolver fills). `framework-flowcatalyst` depends
-on it for the sections that read the platform.
+`Admin` lives in `framework-http` (which depends on `framework-core` only: no database, no write path).
+`PlatformAdmin` in `framework-flowcatalyst` provides the sections that read the platform.
 
 </TabItem>
 </LangTabs>
@@ -162,24 +157,32 @@ Navigation order is registration order, with `about` first.
 <TabItem label="Java">
 
 ```java
-.module(AdminModule.of(APPLICATION))                 // the skeleton: navigation and about
-.module(new FlowCatalystModule())                    // the platform connection the next lines read
-.module(PlatformAdminModule.of(APPLICATION))         // event types and roles, from the platform
-.module(PlatformUsersAdminModule.of(APPLICATION))    // users and invitations, through the service account
-.module(PlatformActivityAdminModule.of(APPLICATION)) // events and dispatch jobs
-.module(AdminConfigModule.of(APPLICATION))           // configuration and secret status
-.module(new OrdersAdminModule())                     // your own section(s)
+// declare:
+Admin.Declared admin = Admin.declare(app, APPLICATION);
+FlowCatalyst.declare(app);
+PlatformAdmin.EventTypesAndRoles eventTypesAndRoles =
+    PlatformAdmin.declareEventTypesAndRoles(app, APPLICATION);
+PlatformAdmin.Users users = PlatformAdmin.declareUsers(app, APPLICATION);
+PlatformAdmin.Activity activity = PlatformAdmin.declareActivity(app, APPLICATION);
+admin.config();                       // configuration and secret status
+admin.section(ORDERS_ADMIN_SECTION);  // your own section(s)
+
+// build(Boot boot):
+admin.mount(boot, routes);
+eventTypesAndRoles.mount(routes, fc.client());
+users.mount(routes, fc.client());
+activity.mount(routes, fc.client());
 ```
 
-Registration order is navigation order, with `about` first. `PlatformAdminModule` needs the `flowcatalyst` module
-enabled (it answers `503 PLATFORM_NOT_CONFIGURED` when it is not) and its `flowcatalyst.application` must equal the
-code you pass. Map a platform role to the admin permissions in the auth module's permission mapping:
+Declaration order is navigation order, with `about` first. `PlatformAdmin` sections need `FlowCatalyst`
+enabled (they answer `503 PLATFORM_NOT_CONFIGURED` when it is not) and its `flowcatalyst.application`
+must equal the code you pass. Map a platform role to the admin permissions in `Auth`'s permission mapping:
 
 ```java
 "orders-demo:admin", Set.of("orders-demo:admin:*:*")
 ```
 
-`AdminModule.consoleView(application)` is the permission that opens the area at all: `orders-demo:admin:console:view`.
+`Admin.consoleView(application)` is the permission that opens the area at all: `orders-demo:admin:console:view`.
 
 </TabItem>
 </LangTabs>
@@ -233,10 +236,9 @@ it, and `Declared.Build` (a `*fw.StartupError` naming every problem) and the `op
 </TabItem>
 <TabItem label="Java">
 
-Register it in `register`, bind the handler in `boot`:
+Declare on `Admin.Declared`, bind the handler in `build(Boot)`:
 
 ```java
-// OrdersAdminModule
 public static final Operation<NoBody, OrdersOverview> OVERVIEW =
     Operation.get("/api/admin/orders/overview", OrdersOverview.class)
         .id("getAdminOrdersOverview").tag("admin").permission(VIEW).build();
@@ -245,8 +247,8 @@ static final AdminSection SECTION =
     AdminSection.of("orders", "Orders overview", "/admin/orders", VIEW)
         .icon("i-lucide-chart-no-axes-column").serving(OVERVIEW);
 
-public void register(AppBuilder app) { Admin.section(app, SECTION); }       // also declares OVERVIEW in the document
-public void boot(App app) { app.get(Routes.class).forModule(ID).bind(OVERVIEW, r -> Outcome.ok(...)); }
+// declare: admin.section(SECTION);   // also declares OVERVIEW in the OpenAPI document
+// build:   routes.forModule("orders-admin").bind(OVERVIEW, r -> Outcome.ok(...));
 ```
 
 `Admin.permissions(..)` lists every permission the registry needs, for `Definitions.permission` and a role that grants
@@ -327,7 +329,7 @@ adm := admin.Declare(web, app, admin.OperatorsOnly())
 <TabItem label="Java">
 
 ```java
-.module(AdminModule.of(APPLICATION, AdminModule.Option.OPERATORS_ONLY))
+Admin.Declared admin = Admin.declareOperatorsOnly(app, APPLICATION);
 ```
 
 </TabItem>
@@ -335,9 +337,8 @@ adm := admin.Declare(web, app, admin.OperatorsOnly())
 
 With the option the navigation operation and the about operation need a platform operator (tier `ANCHOR`) as well as
 `{app}:admin:console:view`: any other caller gets `403`. Every section you register must be operators-only too (Go
-`Section.OperatorsOnly()`, and a section package can ask `adm.OperatorsOnly()`; Java `AdminSection.operatorsOnly()`, and a
-section module can ask `AdminModule.operatorsOnly()`), or start-up fails naming the section. The configuration section
-(Go `config`, Java `AdminConfigModule`) and the platform sections (`platformadmin`, `PlatformAdminModule` and the others)
+`Section.OperatorsOnly()`, and a section package can ask `adm.OperatorsOnly()`; Java `AdminSection.operatorsOnly()`), or start-up fails naming the section. The configuration section
+(Go `config`, Java `admin.config()`) and the platform sections (`platformadmin`, Java `PlatformAdmin`)
 are not operators-only, so they cannot be part of such an area. The partitions section is operators-only and works in
 such an area. `console:view` is then an operators-only permission, so a client-managed role that holds it fails
 start-up. Without the option nothing changes.
@@ -368,7 +369,7 @@ and no role (give them to a role of your own; with a name option it is a start-u
 <TabItem label="Java">
 
 ```java
-.module(new FlowCatalystModule().adminRoleName("platform-operator"))
+FlowCatalyst.builder(boot).adminRoleName("platform-operator").build();
 ```
 
 `adminRoleDisplayName("...")` sets the display name, `withoutAdminRole()` adds the permissions and no role (give them to a
@@ -477,7 +478,7 @@ variable NAME`, a file, `default` or `not set`), plus the application's health.
 
 **A secret is shown as set or not set, never its value**: it has no `value`, and `withheld` is true when it is set. The same holds for a setting whose key names a credential
 (`secret`, `password`, `token`, `api-key`, ...) even if declared as plain text, and URLs lose their user info, query and
-fragment. Durations are ISO-8601 (`PT30S`). Withhold every value with `AdminConfigModule.of(app).withoutValues()` (Java) or
+fragment. Durations are ISO-8601 (`PT30S`). Withhold every value with `admin.configWithoutValues()` (Java) or
 `admin.WithoutValues()` (Go). Not shown: the database and Redis instance sections (they carry passwords and are not
 declared settings), per-client secrets, and range-check results (a value out of range fails start-up, so everything
 shown has passed). Go reads the statuses from `fw.Boot.SettingStatuses()`.
@@ -568,8 +569,8 @@ the client from the committed OpenAPI document; see [the UI package](/framework/
   server is the only authority.
 - **Putting an admin operation outside `/api/admin/`**, or giving it a three-segment permission or another
   application's permission. Start-up and the `openapi` command fail, naming the problem.
-- **Listing `AdminModule` after the modules that add sections (Java).** Navigation order is registration order,
-  so `about` is first only when the skeleton is listed first.
+- **Declaring sections before `Admin.declare(app, application)` (Java).** Navigation order is declaration order,
+  so `about` is first only when the skeleton is declared first.
 - **Logging what the users section returns.** An invitation link is a credential; code you add around these
   operations must never log an invite result or a platform response.
 - **Renaming the suggested role on a live system.** The platform gets a new role; everyone who held the old one
@@ -599,9 +600,9 @@ against it.
 </TabItem>
 <TabItem label="Java">
 
-`framework-admin`'s tests start an application with the module and a test resolver (`AdminFixture`). An application can
+`framework-http`'s admin tests start an application with `Admin` and a test resolver (`AdminFixture`). An application can
 use the real sessions, roles and mapping with two principals (`AuthTesting.user("prn_admin", "orders-demo:admin")` and a
-clerk) and a fake platform built on `FakePlatform` from the flowcatalyst module's test-jar; the orders demo's
+clerk) and a fake platform built on `FakePlatform` from `framework-testing`; the orders demo's
 `OrdersAdminTest` does, and its `DemoDirectory` is a stateful fake of the user and invitation routes, events and jobs
 (`/control/reset` puts it back; `/control/platform-reads?value=403` makes every read refuse). The dry run of the
 definition sync is shown by `OrdersAdminTest.theAdminRoleAndItsPermissionsAreInTheDefinitionSync`.

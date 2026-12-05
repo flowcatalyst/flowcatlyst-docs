@@ -4,12 +4,13 @@ description: "Why every change runs as a use case in one transaction with its ev
 sources:
   - "fw:docs/contracts/write-path.md"
   - "fw:docs/framework-plumbing.md (section 7)"
-  - "fw:framework-usecase/src/main/java/io/flowcatalyst/framework/usecase"
+  - "fw:framework-data/src/main/java/io/flowcatalyst/framework/usecase"
   - "fw:go/usecase/dispatch_timer_test.go"
   - "fw:go/usecase/nochange_test.go"
   - "fw:go/usecase/errlog_test.go"
-  - "fw:framework-usecase/src/test/java/io/flowcatalyst/framework/usecase/UseCaseErrorLogTest.java"
+  - "fw:framework-data/src/test/java/io/flowcatalyst/framework/usecase/UseCaseErrorLogTest.java"
   - "fw:framework-core/src/main/java/io/flowcatalyst/framework/core/ErrorLog.java"
+  - "fw:rust/crates/fw-usecase/src/lib.rs"
   - "fw:go/usecase"
   - "fw:go/event"
   - "fw:examples/orders-demo"
@@ -137,33 +138,23 @@ SDK's), then a migration widening `client_id`.
 <TabItem label="Java">
 
 ```java
-App.builder()
-    .module(new DatabaseModule())
-    .module(new OutboxModule())     // the outbox table and OutboxWriter
-    .module(new UseCaseModule())    // provides Events and UseCases
-    .module(new OrdersModule());    // yours: migrations and use cases
+// declare:
+Databases.declare(app);
+UseCases.declare(app);    // declares the outbox_messages migration under module id "outbox"
+MigrationSet.contribute(app.module("orders"), OrdersDemo.class, "db/migration/orders");
+
+// build(Boot boot):
+Databases databases = Databases.build(boot);
+Database db = databases.defaultInstance();
+UseCases useCases = UseCases.build(boot, db);
+Events events = Events.create(boot);
+OrderUseCases orders = new OrderUseCases(
+    new OrderRepository(), db, events, boot.ids(), OrderUseCases.Policies.defaults());
 ```
 
-`UseCaseModule` provides `UseCases` (the runner, on the **default** database instance) and `Events`
-(makes event metadata). `OutboxModule` provides `OutboxWriter` and contributes the `outbox_messages`
-migration under module id `outbox`. Your module contributes its own migrations and provides its use
-cases:
-
-```java
-@Override
-public void register(AppBuilder app) {
-  MigrationSet.contribute(app, OrdersModule.class, "db/migration/orders");
-  app.provide(
-      OrderUseCases.class,
-      lookup ->
-          new OrderUseCases(
-              new OrderRepository(),
-              lookup.get(Databases.class).defaultInstance(),
-              lookup.get(Events.class),
-              lookup.get(Ids.class),
-              OrderUseCases.Policies.defaults()));
-}
-```
+`UseCases`, `OutboxWriter` and `Events` live in `framework-data`. `UseCases.declare(app)` registers
+the `outbox_messages` migration; `UseCases.build(boot, db)` builds the transactional runner on the
+default database instance.
 
 </TabItem>
 </LangTabs>
@@ -245,22 +236,27 @@ the runner hands it; the repository never begins or commits one itself.
 <LangTabs>
 <TabItem label="Go">
 
-It implements `usecase.Repository[A, I]`:
+It implements `usecase.Repository[A, I]`, which composes `Find` with the single-method write interfaces
+`Inserter[A]`, `Updater[A]` and `Deleter[A]`:
 
 ```go
-type Repository[A any, I comparable] interface {
+type Repository[A Aggregate, I comparable] interface {
 	Find(ctx context.Context, db *database.DB, client fw.ClientID, id I) (Loaded[A], bool, error)
-	Insert(ctx context.Context, tx *database.Tx, client fw.ClientID, a A) error
-	Update(ctx context.Context, tx *database.Tx, client fw.ClientID, a A, v VersionCheck) (int64, error)
-	Delete(ctx context.Context, tx *database.Tx, client fw.ClientID, a A, v VersionCheck) (int64, error)
+	Inserter[A]
+	Updater[A]
+	Deleter[A]
 }
 ```
 
-`Find` filters by client and returns the stored version. `Insert` stores version 1. `Update` and
+`usecase.Insert`, `Update` and `Delete` accept only the matching single-method interface, so an
+append-only or write-only repository does not need dummy `Find`, `Update` or `Delete` methods. `Find`
+filters by client and returns the stored version. `Insert` stores version 1. `Update` and
 `Delete` match id, client and version (`VersionCheck{Expected, Next}`, which the runner computes) and
 return the **root row's row count**. The demo's repository runs sqlc's generated queries.
 `usecasetest.Repository` checks that an implementation keeps the contract (stale writes affect no row,
-`Find` filters by client).
+`Find` filters by client). In Go, `fwvet`'s `writeboundary` analyzer flags direct PostgreSQL write or
+transaction calls inside HTTP handlers, `Load` or `Execute` (in Java, `framework-errorprone`'s
+`WriteBoundary` enforces the same rule at compile time).
 
 </TabItem>
 <TabItem label="Java">
@@ -690,12 +686,12 @@ committed, err := placeOrder.Run(ctx, cx, PlaceOrder{Customer: "Ada Lovelace"})
 if ue, ok := usecase.AsError(err); ok {
 	// ue.Kind(), ue.Code(), ue.Message(), ue.Details(), ue.Status()
 }
-ev := committed.Event()
+ev, ok := committed.Event()
 ```
 
 `Run` returns `(Committed[E], error)`; the error is always a `*usecase.Error`. When `execute` chose
 [no change](#plans-and-no-change-outcomes), the error is `nil`, `committed.Changed()` is `false` and
-`committed.Event()` is the zero value, so check `Changed()` before using the event.
+`committed.Event()` returns `(zero, false)`, so check `ok` (or `Changed()`) before using the event.
 
 </TabItem>
 <TabItem label="Java">
@@ -1007,8 +1003,8 @@ projections, see [Principles and design patterns](/framework/principles/#reads-d
   `usecase.NoChange`, Java `Decision.noChange()`), so that a redelivery is acknowledged and the
   `business_rule` count shows only real violations ([Choosing the
   outcome](#choosing-the-outcome-rejection-no-change-or-a-plan)).
-- **Using the event of a no-change run (Go).** `Committed.Event()` is the zero value when
-  `Changed()` is `false`; check `Changed()` first.
+- **Ignoring the second return of `Committed.Event()` on a no-change run (Go).** `Committed.Event()`
+  returns `(zero, false)` when `Changed()` is `false`; check `ok` (or `Changed()`) before reading the event.
 - **Building timers in the process.** A `time.AfterFunc`, a sleeping goroutine or a loop polling a
   due-date table is lost on restart or runs once per replica. Use a [durable
   timer](/framework/core/events-and-outbox/#durable-timers), with instants from the injected clock, and expect it
@@ -1034,6 +1030,49 @@ projections, see [Principles and design patterns](/framework/principles/#reads-d
 Tests run use cases against a real PostgreSQL, because the guarantees on this page (the version check,
 the rollback, the outbox rows) live in the database; see [Testing](/framework/testing/testing/). In Go,
 `usecasetest.Repository` checks a repository against the contract (stale writes affect no row, `find`
-filters by client) and `usecasetest.Begin` plays the caller of a joined run. A test that runs two use
-cases on the same aggregate at the same time is the one that finds a missing version guard or a missing
-`retry` opt-in.
+filters by client), `usecasetest.Begin` plays the caller of a joined run, and `usecasetest.AssertEmitted[E]` /
+`OutboxEvents[E]` / `AuditLogs` decode and assert on outbox rows. In Java, `OutboxTesting` (`eventsOf`,
+`assertEmitted`, `assertNoneEmitted`, `auditLogs`, in `framework-data`) gives the same typed assertions.
+A test that runs two use cases on the same aggregate at the same time is the one that finds a missing
+version guard or a missing `retry` opt-in.
+
+## API at a glance
+
+<LangTabs>
+<TabItem label="Go">
+
+| Group | Symbol | Purpose |
+|---|---|---|
+| Declare & Build | `usecase.Declare(app)` / `usecase.NewRunner(b, outbox, db, opts...)` | Declare outbox migrations and build the transactional runner |
+| Define | `usecase.Define[C, E](runner, uc)` / `usecase.DefineLoaded[C, A, E](runner, uc)` | Register an interface-based use case (`UseCase` or `LoadedUseCase`) |
+| Define (spec) | `usecase.DefineSpec(runner, usecase.Spec[C, E]{...})` / `DefineLoadedSpec` | Register a declarative struct-based use case (`NoRecordAuth`, `ValidateWith`) |
+| Execute | `def.Run(ctx, cx, cmd)` / `def.RunJoined(ctx, cx, cmd, tx)` | Execute a use case in its own transaction or under a savepoint |
+| Authorize | `usecase.Require(cx, perm)` / `RequireService(cx)` / `Public()` | Return a `Grant` from `Authorize` |
+| Plan & Outcome | `usecase.NewPlan(ev, steps...)`, `Insert`, `Update`, `Delete`, `Append`, `Push` | Build the atomic write plan |
+| Plan & Outcome | `usecase.NoChange[E]()` / `NoChangeBecause[E](reason)` / `done.Event()` | Return an idempotent no-op; read `(ev, ok)` from `Committed[E]` |
+| Errors & Jobs | `usecase.ErrorSpec{Status, Code, Summary}`, `BusinessRule`, `NotFound`, `NewDispatchJob` | Shared typed errors (also accepted by `httpfw` operations) and dispatch jobs |
+
+</TabItem>
+<TabItem label="Java">
+
+| Group | Symbol | Purpose |
+|---|---|---|
+| Declare & Build | `UseCases.declare(app)`, `UseCases.build(boot, db)`, `Events.create(boot)` (`framework-data`) | Declare outbox migrations and build the transactional runner |
+| Define | `UseCase.named(name, Cmd.class, Event.class)` | Build a use case with `.validate(...)`, `.authorize(...)`, `.load(...)`, `.authorizeLoaded(...)`, `.execute(...)` |
+| Validate & Auth | `.validate(Validator<C>)`, `CheckResult.allow()` / `CheckResult.deny(err)` | Reuse `io.flowcatalyst.framework.validate.Validator` or return readable check results |
+| Execute | `useCases.run(uc, cx, cmd)` / `useCases.run(uc, cx, cmd, Tx.of(conn))` (`@CheckReturnValue`) | Execute in a new transaction or joined under a savepoint |
+| Result bridge | `result.fold(onCommitted, onFailed)` / `fold(onCommitted, onUnchanged, onFailed)` | Map `UseCaseResult<E>` cleanly to an HTTP `Outcome` or view |
+| Plan & Outcome | `Plan.save(...)`, `Plan.emit(ev).andInsert(...)`, `.andUpdate(...)`, `.andDelete(...)`, `.andPush(...)`, `.andDispatch(...)` | Build the atomic write plan |
+| Plan & Outcome | `Decision.of(plan)`, `Decision.noChange()`, `Decision.noChange(reason)`, `Decision.fail(err)` | Return a plan, no-op, or business-rule refusal from `execute` |
+| Testing | `OutboxTesting.assertEmitted`, `eventsOf`, `assertNoneEmitted`, `auditLogs` | Typed assertions over committed `outbox_messages` rows |
+
+</TabItem>
+<TabItem label="Rust">
+
+| Group | Symbol | Purpose |
+|---|---|---|
+| Declare & Build | `fw_usecase::{OutboxModule, UseCases, Events, OutboxWriter}` | Outbox migration set, event factory, and transactional runner |
+| Typestate Write Path | `UseCase`, `Valid`, `Authorized`, `Fresh`, `Loaded`, `Plan`, `Committed`, `Repository`, `DispatchJob` | Compile-time enforced validate -> authorize -> execute -> commit write path |
+
+</TabItem>
+</LangTabs>

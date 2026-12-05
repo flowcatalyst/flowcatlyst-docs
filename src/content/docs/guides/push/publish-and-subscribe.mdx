@@ -233,14 +233,14 @@ flowcatalyst.WithPushes(p))`. The plain Go SDK does not sync rules or mint ticke
 framework module for that.
 </TabItem>
 <TabItem label="Java">
-App-hosted, on the module builder:
+App-hosted, declared on `Pushes.declare` and built with `Pushes.builder(boot, declared)`:
 
 ```java
-PushModule.Builder b = PushModule.builder().application(new ApplicationCode("shop"))
-    .authenticate(PushAuth.authModule());
-b.topic("shop:order:{id}", "shop:order:view");
-b.topic("shop:user:{principal}");
-b.publicTopic("shop:announcements");
+Pushes.Declared pushDecl =
+    Pushes.declare(app, new ApplicationCode("shop"))
+        .topic("shop:order:{id}", "shop:order:view")
+        .topic("shop:user:{principal}")
+        .publicTopic("shop:announcements");
 ```
 
 With the Java SDK and the gateway, declare them with the other definitions:

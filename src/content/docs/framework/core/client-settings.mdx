@@ -3,11 +3,11 @@ title: "Per-client settings"
 description: "Values that differ per client and change at run time: settings defined in code with a default and a rule, stored as one row per client, read directly and written by an ordinary use case."
 sources:
   - "fw:docs/contracts/client-settings.md"
-  - "fw:framework-client-settings/src/main/java/io/flowcatalyst/framework/settings"
+  - "fw:framework-data/src/main/java/io/flowcatalyst/framework/settings"
   - "fw:go/clientsettings"
   - "fw:examples/tickets-trial/src/main/java/io/flowcatalyst/framework/examples/ticketstrial/TicketSettings.java"
   - "fw:docs/contracts/write-path.md"
-  - "fw:framework-client-settings/src/test/java/io/flowcatalyst/framework/settings/ClientSettingsTest.java"
+  - "fw:framework-data/src/test/java/io/flowcatalyst/framework/settings/ClientSettingsTest.java"
   - "fw:go/clientsettings/clientsettings_test.go"
 ---
 
@@ -104,14 +104,20 @@ with the same key would share a value, so keep each key in one place.
 <TabItem label="Go">
 
 ```go
-var SLA = clientsettings.MustSetting("tickets.sla", Sla{2880, 1440, 480, 60})
+var SLA = clientsettings.MustSetting("tickets.sla", Sla{2880, 1440, 480, 60}).MustWithRule(func(m Sla) string {
+	if p, bad := m.Check(); bad {
+		return p.Message
+	}
+	return ""
+})
 ```
 
 `NewSetting(key, default)` (or `MustSetting` for a package-level value) takes the key and a default;
 the type is anything `encoding/json/v2` reads and writes (a struct, an enum type with its own
-`UnmarshalJSON`, a string, a number, a slice). `WithRule(func(T) string)` adds a rule: `""` is
-acceptable, anything else is a message. It runs on every `With`, can be called alone
-(`Setting.Check`, in a use case's `Validate`), and a default that breaks its own rule is refused.
+`UnmarshalJSON`, a string, a number, a slice). `WithRule(func(T) string)` (or `MustWithRule` when
+chaining on a package-level `MustSetting`) adds a rule: `""` is acceptable, anything else is a
+message. It runs on every `With`, can be called alone (`Setting.Check`, in a use case's `Validate`),
+and a default that breaks its own rule is refused.
 
 </TabItem>
 <TabItem label="Java">
@@ -148,16 +154,20 @@ the store with `clientsettings.NewStore(db)`.
 </TabItem>
 <TabItem label="Java">
 
-Add the `framework-client-settings` artifact (it is in the BOM), then:
+`ClientSettingsStore` lives in `framework-data`:
 
 ```java
-.module(new DatabaseModule())
-.module(new OutboxModule())
-.module(new UseCaseModule())
-.module(new ClientSettingsModule())
-```
+// declare:
+Databases.declare(app);
+UseCases.declare(app);
+ClientSettingsStore.declare(app);
 
-`ClientSettingsModule` provides `ClientSettingsRepository` and `ClientSettingsStore`.
+// build(Boot boot):
+Database db = Databases.build(boot).defaultInstance();
+UseCases useCases = UseCases.build(boot, db);
+ClientSettingsStore store = ClientSettingsStore.create(db);
+ClientSettingsRepository repo = new ClientSettingsRepository();
+```
 
 </TabItem>
 </LangTabs>
@@ -324,3 +334,24 @@ not the platform's per-client configuration (see [Platform
 config](/framework/flowcatalyst/platform-config/)). One row per client, no cache, and an undecodable
 value being an error are deliberate choices recorded in the specification, not gaps waiting to be
 filled.
+
+## API at a glance
+
+<LangTabs>
+<TabItem label="Go">
+
+| Group | Symbol | Purpose |
+|---|---|---|
+| Declare & Build | `clientsettings.Declare(app)`, `clientsettings.MustSetting(key, defaultVal)`, `clientsettings.NewStore(db)` | Declare migrations, define typed setting keys, and build the store |
+| Read & Write | `store.Get(ctx, cx, setting)`, `repo.Find(...)` / `settings.With(setting, val)` inside a use case | Read effective setting (falling back to default) or mutate inside a use case |
+
+</TabItem>
+<TabItem label="Java">
+
+| Group | Symbol | Purpose |
+|---|---|---|
+| Declare & Build | `ClientSettingsStore.declare(app)`, `ClientSettingsStore.create(db)`, `ClientSetting.of(key, Type.class, defaultVal)` (`framework-data`) | Declare migrations, build the store, and define typed per-client setting keys |
+| Read & Write | `store.get(cx, setting)`, `ClientSettingsRepository` / `settings.with(setting, value)` inside a use case | Read effective setting or mutate transactionally inside a use case |
+
+</TabItem>
+</LangTabs>

@@ -37,7 +37,7 @@ flowchart TB
   end
   subgraph appside["Inside your applications"]
     sdks["Platform SDKs<br/>Go, Java, TypeScript, PHP, Rust, Python"]
-    fw["Application frameworks<br/>Java, Go"]
+    fw["Application frameworks<br/>Go, Java, Rust"]
     fnsdk["Function SDKs<br/>Go, Rust, TypeScript, Java"]
     field["Field libraries<br/>web, React Native, Android, iOS"]
     ui["UI packages"]
@@ -114,13 +114,14 @@ vectors** check that implementations agree byte for byte.
 
 | Implementation | State |
 |---|---|
-| **Java** | The reference implementation. Java 25, blocking code on virtual threads, no reflection or classpath scanning. |
-| **Go** | An interchangeable implementation of the same contracts: a Go service can take over a Java service's database. |
-| **Rust** | Parked. The foundation, write path, checked SQL and object stores were built and stay in the repository. |
+| **Go** | Full implementation of the framework contracts; currently has the most internal use. Go 1.27, standard library first, explicit Declare -> Build wiring. |
+| **Java** | Full peer implementation of the same contracts. Java 25, Vert.x 5 on virtual threads, linear Declare -> Build, no reflection or classpath scanning. |
+| **Rust** | Active peer implementation of the same contracts (Rust 1.98 / edition 2024). Core (`fw-core`), PostgreSQL & migrations (`fw-db`), Redis (`fw-redis`), locks (`fw-locks`), object stores (`fw-objectstore`), write path (`fw-usecase`), and test kit (`fw-test`) are built; HTTP, UI, and FlowCatalyst integration crates are still ahead. |
 | **TypeScript** | Parked at the design stage; nothing was built. |
 
-Both live implementations build on the platform SDK of their language, so a framework application
-gets everything the SDK gives, plus structure.
+No language is "the reference framework": the written contracts and shared conformance vectors are the
+authority, and Go, Java and Rust are equal peer implementations held to them. Services written in any
+of the three share the same tables, outbox rows and ids.
 
 ## UI packages
 

@@ -4,7 +4,10 @@ description: "Named byte values with a content type: stores named in code, the m
 sources:
   - "fw:docs/contracts/object-stores.md"
   - "fw:conformance/objectstore/keys.json"
-  - "fw:framework-objectstore"
+  - "fw:framework-core/src/main/java/io/flowcatalyst/framework/objectstore"
+  - "fw:framework-http/src/main/java/io/flowcatalyst/framework/objectstore/routes"
+  - "fw:framework-objectstore-s3"
+  - "fw:rust/crates/fw-objectstore/src/lib.rs"
   - "fw:framework-objectstore-s3"
   - "fw:framework-objectstore-routes"
   - "fw:framework-objectstore/src/test/java/io/flowcatalyst/framework/objectstore/ObjectStoreCapabilityContract.java"
@@ -174,7 +177,7 @@ all, err := objectstore.Build(ctx, b, d,
 if err != nil {
 	return nil, err
 }
-archive, err := all.Get("archive")
+archive, err := all.RequireDefault() // or all.Get("archive")
 if err != nil {
 	return nil, err
 }
@@ -200,24 +203,25 @@ one afterwards does not change the store.
 <TabItem label="Java">
 
 ```java
-// Production wiring (use ObjectStoreFactories.folder(...) or memory() only in local/test):
-App.builder()
-    .module(
-        ObjectStoresModule.builder()
-            .store("archive", S3ObjectStores.s3("acme-archive").withPrefix("ingest/sets"))
-            .defaultStore("archive")
-            .build());
+// declare:
+ObjectStores.declare(app);
 
-ObjectStore archive = app.get(ObjectStores.class).get("archive");
+// build(Boot boot) (use ObjectStoreFactories.folder(...) or memory() only in local/test):
+ObjectStores stores = ObjectStores.builder(boot)
+    .storeFactory("archive", S3ObjectStores.s3("acme-archive").withPrefix("ingest/sets")::create)
+    .defaultStore("archive")
+    .build();
+
+ObjectStore archive = stores.get("archive");
 archive.put("sets/2026-10-21/apply-1.json", bytes);
 Optional<byte[]> back = archive.get("sets/2026-10-21/apply-1.json");
 ```
 
-| Factory | Driver | Needs |
+| Factory | Driver | Artifact |
 |---|---|---|
-| `ObjectStoreFactories.memory()` (`framework-objectstore`) | `memory`: this JVM only | nothing; for tests |
-| `ObjectStoreFactories.folder(directory)` | `folder`: a file per value under an absolute directory, created if missing | `APP_ENV` `local` or `test`; any other value fails start-up |
-| `S3ObjectStores.s3(bucket)` (`framework-objectstore-s3`) | `s3`: AWS SDK for Java 2 (2.59.1 in the BOM) | an existing bucket; credentials and region from the SDK's default chains |
+| `ObjectStoreFactories.memory()` | `memory`: this JVM only; for tests | `framework-core` |
+| `ObjectStoreFactories.folder(directory)` | `folder`: a file per value under an absolute directory (`APP_ENV` `local` or `test` only) | `framework-core` |
+| `S3ObjectStores.s3(bucket)` | `s3`: AWS SDK for Java 2 (2.59.1 in the BOM) | `framework-objectstore-s3` |
 
 The memory and folder factories take `withMaxBytes(n)` and `withMaxStreamBytes(n)` (see
 [Keys and limits](#keys-and-limits)). S3 options are copies from `with...` methods: `withPrefix`,
@@ -400,21 +404,21 @@ since every request is then refused.
 <TabItem label="Java">
 
 ```java
-App.builder()
-    .configDirectory(config)
-    .environment(env)
-    .instantSource(clock)
-    .module(ObjectStoresModule.builder().store(store, factory).build())
-    .module(new ObjectRoutesModule())
-    .module(new JettyHttpModule())
-    .start();
+// declare:
+ObjectStores.declare(app);
+Http.declare(app);
+
+// build(Boot boot):
+ObjectStores stores = ObjectStores.builder(boot).store(store, factory).build();
+Http.Server http = Http.build(boot);
+ObjectRoutes.mount(stores, http.routes());
 ```
 
-`ObjectRoutesModule` is in its own Maven module, `framework-objectstore-routes`, so that
-`framework-objectstore` does not depend on the HTTP layer. Its routes take no session and no bearer
-token: the signature is the only credential. Adding it to an application whose stores are all S3 is
-harmless, since every request is then refused. The settings below are also constants of
-`ObjectStoresModule` (`SIGNED_URLS_KEY`, `SIGNED_URLS_PUBLIC_BASE_URL`, `SIGNED_URLS_PATH`).
+`ObjectRoutes` lives in `framework-http` (keeping `framework-core` independent of HTTP). Its routes
+take no session and no bearer token: the signature is the only credential. Mounting it on an
+application whose stores are all S3 is harmless, since every request is then refused. The settings
+below are also constants on `ObjectStores` (`SIGNED_URLS_KEY`, `SIGNED_URLS_PUBLIC_BASE_URL`,
+`SIGNED_URLS_PATH`).
 
 </TabItem>
 </LangTabs>
@@ -759,7 +763,10 @@ stores.
   `clients/c10/...`, so one client's listing shows another's keys.
 - **Signing a key that came from the request.** A signed URL is only as safe as the key you signed.
   Build the key from the `Context` and your own ids, check the permission, then sign.
-- **Logging a signed URL**, or storing one in an event. It is a credential until it expires.
+- **Logging a signed URL**, or storing one in an event. It is a credential until it expires. In Go,
+  `fwvet`'s `nosink` analyzer flags passing `SignedURL.URL` into `slog`, `fmt.Errorf`, `trace`, or
+  framework error constructors at lint time; in Java, `framework-errorprone`'s `NoSink` flags
+  passing `DocumentLink.url()` into logs, spans, or exceptions.
 - **Asking for a write URL without a size.** `Size` must be the exact number of bytes; zero is refused.
   A client that sends another length gets `403` from S3 and `400` from the signed routes.
 - **Expecting a seven-day S3 URL to live seven days.** It ends when the role's temporary credentials do.
@@ -783,11 +790,12 @@ stores.
 
 ## Writing and testing a driver
 
-A driver is an `ObjectStoreFactory` (Java) or a `Store` (Go). Each language publishes the contract suite:
-`ObjectStoreContract` in the `framework-objectstore` test-jar, and `objectstoretest.Run(t, harness)` in Go
-(round trip, missing key, replacement, binary-safe and empty values, idempotent delete, nested keys, no
-aliasing, refused keys, the size limit, eight concurrent writers, the content type kept with the value,
-refused content types). Extend or call it and supply the store; the memory, folder and S3 drivers all do.
+A driver implements `ObjectStore` (Java), `Store` (Go), or `fw_objectstore::ObjectStore` (Rust).
+`ObjectStoreContract` (in `framework-core`'s test suite) and `objectstoretest.Run(t, harness)` in Go
+check round trip, missing key, replacement, binary-safe and empty values, idempotent delete, nested
+keys, no aliasing, refused keys, the size limit, eight concurrent writers, the content type kept with
+the value, and refused content types. Extend or call it and supply the store; the memory, folder and
+S3 drivers all do.
 
 <LangTabs>
 <TabItem label="Go">
@@ -814,11 +822,10 @@ objectstoretest.Run(t, objectstoretest.Harness{
 </TabItem>
 <TabItem label="Java">
 
-Extend the abstract JUnit class `ObjectStoreContract` from the `framework-objectstore` test-jar and
-supply the store. A driver that also has the four capabilities extends `ObjectStoreCapabilityContract`
-instead, gives its store a stream limit of exactly `REQUIRED_STREAM_LIMIT` (12 MiB), and the suite
-runs eighteen more cases (Go's sixteen, the clean-up case and one that a `SignedUrl` prints as
-`[signed url]`), sending real HTTP requests with the JDK's `HttpClient`. The memory driver is tested this way, with its signed routes on a real server
+Extend the abstract JUnit class `ObjectStoreContract` (or `ObjectStoreCapabilityContract` for drivers
+with signed URLs, streaming, listing and multipart upload) and supply the store. With a stream limit
+of `REQUIRED_STREAM_LIMIT` (12 MiB), the capability suite runs eighteen additional cases sending real
+HTTP requests with the JDK's `HttpClient`. The memory driver is tested this way, with its signed routes on a real server
 (`target` rewrites the signed URL's base to the test server's address):
 
 ```java
@@ -850,9 +857,43 @@ server's address and mount the signed routes; the URLs then work against that se
 - Metadata other than the content type, modified times in a listing, conditional puts, copying or
   moving a value, and encryption settings.
 - A per-client view of a store. Put the client in the key yourself.
-- Spans and metrics for object-store calls. A request to the signed routes is traced like any other
-  request.
 - A separate public address for signing against an S3-compatible service that browsers reach at
   another address than the service does. Use the folder driver locally.
+
+Both Go (`objectstore.Build`) and Java (`ObjectStores.builder(boot)`, via `TracedObjectStore`) emit
+`objectstore {operation}` client spans and `fw_objectstore_operation_duration_seconds` /
+`fw_objectstore_operation_errors_total` metrics without keys or URLs; a request to the signed routes is
+traced like any other request.
+
+## API at a glance
+
+<LangTabs>
+<TabItem label="Go">
+
+| Group | Symbol | Purpose |
+|---|---|---|
+| Declare & Build | `objectstore.Declare(app)` / `objectstore.Build(ctx, b, d, opts...)` | Declare `object-stores.*` config and open configured stores (S3, folder, memory) |
+| Whole-value | `store.Put(ctx, key, data, contentType)`, `store.Get(ctx, key)`, `store.Delete(ctx, key)` | Read/write values up to 64 MiB |
+| Capabilities | `objectstore.ReadURL`, `WriteURL`, `OpenRead`, `OpenWrite`, `List`, `StartMultipart`, `PartURL`, `CompleteMultipart`, `AbortMultipart` | Signed URLs, streaming I/O, listing, and multipart uploads |
+| Routes | `objectroutes.New(stores)` | Signed-URL routes for memory/folder drivers |
+
+</TabItem>
+<TabItem label="Java">
+
+| Group | Symbol | Purpose |
+|---|---|---|
+| Declare & Build | `ObjectStores.declare(app)`, `ObjectStores.builder(boot)...build()`, `ObjectRoutes.mount(stores, routes)` (`framework-core` / `framework-http` / `framework-objectstore-s3`) | Configure stores (traced + metered automatically) and mount signed-URL routes |
+| Whole-value | `store.put(key, bytes, contentType)`, `store.get(key)`, `store.delete(key)` | Read/write values up to 64 MiB |
+| Capabilities | `ObjectStoreCapabilities.readUrl`, `writeUrl`, `openRead`, `openWrite`, `list`, `startMultipart`, `partUrl`, `completeMultipart`, `abortMultipart` | Signed URLs, streaming I/O, listing, and multipart uploads |
+
+</TabItem>
+<TabItem label="Rust">
+
+| Group | Symbol | Purpose |
+|---|---|---|
+| Build & Use | `fw_objectstore::{ObjectStores, ObjectStoresBuilder, MemoryStore, FolderStore, S3Store}` | Memory, folder (local/test only), and S3 drivers (`put`, `get`, `delete`) |
+
+</TabItem>
+</LangTabs>
 
 Specification: [Object stores](/framework/specs/object-stores/).

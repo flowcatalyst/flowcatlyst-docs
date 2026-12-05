@@ -11,9 +11,9 @@ sources:
   - "fw:go/auth/authredis"
   - "fw:go/auth/authtest"
   - "fw:go/auth/manager.go"
-  - "fw:framework-auth/src/main/java/io/flowcatalyst/framework/auth/SessionManager.java"
-  - "fw:framework-auth/src/main/java/io/flowcatalyst/framework/auth/AuthMiddleware.java"
-  - "fw:framework-auth/src/main/java/io/flowcatalyst/framework/auth/Platform.java"
+  - "fw:framework-http/src/main/java/io/flowcatalyst/framework/auth/SessionManager.java"
+  - "fw:framework-http/src/main/java/io/flowcatalyst/framework/auth/AuthMiddleware.java"
+  - "fw:framework-http/src/main/java/io/flowcatalyst/framework/auth/Platform.java"
   - "fw:go/auth/middleware.go"
   - "fw:go/auth/cookiestore.go"
   - "fw:go/auth/handles.go"
@@ -98,13 +98,13 @@ Package `auth` holds the module, relying party, token verifier and session store
 
 | Piece | Artifact |
 |---|---|
-| `AuthModule`: `/auth/login`, `/auth/callback`, `/auth/session`, `/auth/logout`, the `ContextResolver`, `Sessions`, `PlatformTokens` | `framework-auth` |
-| `AuthDatabaseModule`: the default session store (`fw_session`) | `framework-auth-database` |
-| `RedisSessionStore` | `framework-auth-redis` |
-| `MemorySessionStore`, `CookieSessionStore` | `framework-auth` |
-| `TestOidcProvider` (a real test identity provider) | `framework-auth` test-jar |
+| `Auth`: `/auth/login`, `/auth/callback`, `/auth/session`, `/auth/logout`, `AuthContextResolver`, `Sessions`, `PlatformTokens`, `AuthTesting` | `framework-http` |
+| `DatabaseSessionStore`: the default session store (`fw_session`) | `framework-data` |
+| `RedisSessionStore` | `framework-data` |
+| `MemorySessionStore`, `CookieSessionStore` | `framework-http` |
+| `TestOidcProvider` (a real test identity provider) | `framework-testing` (plain JAR, `scope=test`) |
 
-`framework-auth` depends on `framework-core`, `framework-http` and Jackson only, and brings no database. Calls to the
+`framework-http` depends on `framework-core` only and brings no database. Calls to the
 platform (discovery, keys, the token endpoint) use the JDK's HTTP client.
 
 </TabItem>
@@ -141,22 +141,28 @@ Go has no implicit default store: the store is named (`auth.SessionStore`). `Mod
 <TabItem label="Java">
 
 ```java
-App.builder()
-    .module(new JettyHttpModule())
-    .module(new DatabaseModule())
-    .module(new AuthDatabaseModule())              // the default store: fw_session in the default database
-    .module(AuthModule.builder()
-        .application(new ApplicationCode("orders"))
-        .permissions(PermissionMapper.scopes().and(PermissionMapper.byRole(Map.of(
-            "orders:clerk", Set.of("orders:thing:create", "orders:thing:view")))))
-        .build())
-    .module(new OrdersModule())
-    .start();
+// declare:
+Http.declare(app);
+Databases.declare(app);
+DatabaseSessionStore.declare(app);   // the default store: fw_session in the default database
+Auth.declare(app);
+
+// build(Boot boot):
+Database db = Databases.build(boot).defaultInstance();
+Http.Server http = Http.build(boot);
+DatabaseSessionStore sessions = DatabaseSessionStore.build(boot, db);
+Auth.Service auth = Auth.builder(boot)
+    .sessions(sessions)
+    .application(new ApplicationCode("orders"))
+    .permissions(PermissionMapper.scopes().and(PermissionMapper.byRole(Map.of(
+        "orders:clerk", Set.of("orders:thing:create", "orders:thing:view")))))
+    .build()
+    .mount(http);
 ```
 
-`AuthModule` provides the `ContextResolver`, so every route declared with `RouteOptions.requiresContext()` is now
-authenticated. Do not provide your own as well (two providers fail start-up); see [Your own
-resolver](#your-own-resolver).
+`auth.mount(http)` mounts the `/auth/*` routes and installs `auth.contextResolver()` on the HTTP
+server, so every route declared with `RouteOptions.requiresContext()` is now authenticated; see
+[Your own resolver](#your-own-resolver).
 
 </TabItem>
 </LangTabs>
@@ -265,7 +271,7 @@ auth.RedirectFailuresTo("/signed-out") // 302 /signed-out?error=CODE; the defaul
 <TabItem label="Java">
 
 ```java
-AuthModule.builder().loginFailure(LoginFailureHandler.redirectTo("/signed-out"))
+Auth.builder(boot).loginFailure(LoginFailureHandler.redirectTo("/signed-out"))
 // a failed sign-in now answers 302 /signed-out?error=LOGIN_REFUSED
 ```
 
@@ -389,7 +395,7 @@ service token), that identifier. Otherwise `_platform` ("no particular client"),
 A selector of your own can take the client from a header or a path:
 
 ```java
-AuthModule.builder().clients((principal, request) -> new ClientId(request.header("X-Client")))
+Auth.builder(boot).clients((principal, request) -> new ClientId(request.header("X-Client")))
 ```
 
 (Go: `auth.Clients(...)`.) Whatever it returns, the framework checks that the principal may act for it (its `clients`
@@ -443,8 +449,8 @@ switch (tokens.verify(bearer)) {
 ```
 
 `create` refuses an `http://` issuer (`IllegalArgumentException`). In a local or test environment use
-`PlatformTokens.createAllowingPlainHttp(issuer, timeout, clock)`; the call site is the opt-in. With `AuthModule`
-listed, take the provided verifier with `app.get(PlatformTokens.class)` instead of building another.
+`PlatformTokens.createAllowingPlainHttp(issuer, timeout, clock)`; the call site is the opt-in. With
+`Auth.Service` built, take the verifier with `auth.platformTokens()` instead of building another.
 
 </TabItem>
 </LangTabs>
@@ -557,10 +563,10 @@ only a random handle (or, with the cookie store, the sealed record itself).
 
 | Store | How | Revocable on logout |
 |---|---|---|
-| `database` | Java: list `AuthDatabaseModule` (the default). Go: `authdb.Factory(dbs)`. Table `fw_session`; the loop `auth-session-purge` deletes expired rows every 10 minutes, 1000 at a time | yes |
-| `redis` | Java: `.sessions(lookup -> RedisSessionStore.create(lookup.get(RedisConnections.class).defaultInstance(), lookup.get(InstantSource.class)))`. Go: `authredis.Factory(clients)`. Go needs Redis 6.2 or later (`GETDEL`) | yes |
+| `database` | Java: `DatabaseSessionStore.declare(app)` + `DatabaseSessionStore.build(boot, db)` (`framework-data`). Go: `authdb.Factory(dbs)`. Table `fw_session`; the loop `auth-session-purge` deletes expired rows every 10 minutes, 1000 at a time | yes |
+| `redis` | Java: `.sessions(RedisSessionStore.create(redis.defaultInstance(), boot.clock()))` (`framework-data`). Go: `authredis.Factory(clients)`. Go needs Redis 6.2 or later (`GETDEL`) | yes |
 | `cookie` | Java: `.cookieSessions()`. Go: `auth.CookieSessions()`. Needs `auth.cookie-keys` | **no**: a copy of the cookie taken before logout works until it expires |
-| `memory` | Java: `.sessions(lookup -> MemorySessionStore.create(lookup.get(InstantSource.class)))`. Go: `auth.MemoryStoreFactory()`. One process only | yes |
+| `memory` | Java: `.sessions(MemorySessionStore.create(boot.clock()))`. Go: `auth.MemoryStoreFactory()`. One process only | yes |
 
 The server stores keep only a SHA-256 of the cookie value (base64url), so a leaked table holds no usable cookie. A
 store that cannot answer fails the request with `500`, never "no session". The database table and the JSON records
@@ -649,7 +655,7 @@ application call the platform in a loop. `/auth/login` and `/auth/callback` are 
 minute, burst 20. Replace it to share it across replicas or to key by the forwarded address behind a proxy:
 
 ```java
-AuthModule.builder().rateLimit(RateLimit.by(
+Auth.builder(boot).rateLimit(RateLimit.by(
     RedisRateLimiter.create("auth", redis, RateLimitPolicy.of(20, Duration.ofMinutes(1))),
     KeyResolvers.forwardedFor(1)).build())
 ```
@@ -662,17 +668,15 @@ default limiter, the module logs one warning saying so.
 ## Your own resolver
 
 To accept credentials the framework does not know (a fixed operator token, say) next to platform tokens and
-sessions, turn off the provided resolver and delegate:
+sessions, mount only the auth routes and wrap `auth.contextResolver()` yourself:
 
 ```java
-.module(AuthModule.builder().provideContextResolver(false).build())
-// in your module's register:
-app.provide(ContextResolver.class, lookup -> {
-  AuthContextResolver platform = lookup.get(AuthContextResolver.class);
-  return request -> isOperatorToken(request)
-      ? Context.of(ClientSelector.PLATFORM).withPrincipal(new PrincipalId("operator")).withPermissions(Set.of("ingestor:*:*"))
-      : platform.resolve(request);
-});
+Auth.Service auth = Auth.builder(boot).sessions(sessions).application(APPLICATION).build();
+auth.mountRoutes(http.routes());
+AuthContextResolver platform = auth.contextResolver();
+http.contextResolver(request -> isOperatorToken(request)
+    ? Context.of(ClientSelector.PLATFORM).withPrincipal(new PrincipalId("operator")).withPermissions(Set.of("ingestor:*:*"))
+    : platform.resolve(request));
 ```
 
 In Go, pass your own resolver to `httpfw.WithResolver(...)` and delegate to `mod.Resolver()`.
@@ -730,7 +734,7 @@ String acmeCookie = auth.cookie(AuthTesting.clientUser("prn_C", "clt_1", "acme")
 </TabItem>
 </LangTabs>
 
-Java needs the `framework-auth` test-jar for this (`<type>test-jar</type>`, `<scope>test</scope>`).
+`AuthTesting` is in `framework-http` (no extra test-jar needed).
 
 **Bearer tokens and the login flow.** A test identity provider is a real HTTP server shaped like the platform
 (discovery, keys, authorize, token, end-session). It mints access tokens and can be told to misbehave.
@@ -759,7 +763,7 @@ provider.idTokenText(signed -> signed + "=");                    // send the nex
 provider.down(true);
 ```
 
-`TestOidcProvider` is in the `framework-auth` test-jar (`<type>test-jar</type>`, `<scope>test</scope>`).
+`TestOidcProvider` is in `framework-testing` (plain JAR, `<scope>test</scope>`).
 
 </TabItem>
 </LangTabs>
