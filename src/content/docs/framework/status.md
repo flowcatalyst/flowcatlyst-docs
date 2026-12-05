@@ -100,7 +100,8 @@ both; the shared Nuxt UI package is the second option. Either is a module an app
   built in Go and Java, and the platform's halves are built but not yet in a platform release; the
   client lifecycle is built in Go and Java; the application template is built for Go services (see
   [Start a service with fw new](/framework/new-service/)). The Go modules are released as
-  `go/v0.6.0`, `go/ui/v0.7.0`, `go/flowcatalyst/v0.4.0` and `go/ui/fwui/v0.1.0`.
+  `go/v0.6.0`, `go/ui/v0.7.0`, `go/flowcatalyst/v0.4.0` and `go/ui/fwui/v0.1.0`, and `fw` as
+  `go/fwcli/v0.1.0`.
 - **Cache** is not started.
 
 ## Things to know
