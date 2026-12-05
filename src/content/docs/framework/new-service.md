@@ -19,7 +19,7 @@ again. The only thing it replaces later is the framework's skills.
 
 :::note[Go only]
 `fw new` writes Go services. A Java template and a phone app for field workers are planned and not
-built. `fw` is not released yet: run it from a checkout of the framework repository (below).
+built.
 :::
 
 ## When to use it, and when not
@@ -74,11 +74,11 @@ tested against those versions.
 
 ## Writing a service
 
-From a checkout of the framework repository:
+`fw` is the module `github.com/flowcatalyst/framework/go/fwcli`, released with tags
+`go/fwcli/vX.Y.Z`. Run the version you want with `go run`; nothing needs installing:
 
 ```sh
-cd go/fwcli
-go run ./cmd/fw new ~/src/work-orders \
+go run github.com/flowcatalyst/framework/go/fwcli/cmd/fw@v0.1.0 new ~/src/work-orders \
   --module example.com/acme/work-orders --app work-orders --title "Work Orders" \
   --aggregate work-order --plural work-orders
 ```
@@ -133,7 +133,8 @@ deploy runs `<app> sync`. The list and the setting each value fills are in
 ## Keeping the skills current
 
 The skills in `.agents/skills/` and `.claude/skills/` describe the framework version in `go.mod`.
-After moving to a new version, run the matching `fw`'s `fw skills update`. It:
+After moving to a new version, run the matching `fw`'s `fw skills update`
+(`go run github.com/flowcatalyst/framework/go/fwcli/cmd/fw@vX.Y.Z skills update`). It:
 
 - replaces every `flowcatalyst-*` folder;
 - removes the ones that version no longer has;
