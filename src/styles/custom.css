@@ -52,9 +52,8 @@ pre.mermaid, .mermaid {
 	background: var(--sl-color-bg-nav);
 }
 
-/* Live UI kit previews & embedded gallery */
-.fc-kit-demo,
-.fc-kit-gallery {
+/* Live UI kit previews */
+.fc-kit-demo {
 	border: 1px solid var(--sl-color-hairline);
 	border-radius: 0.625rem;
 	overflow: hidden;
@@ -91,12 +90,6 @@ pre.mermaid, .mermaid {
 	font-size: 0.78rem;
 }
 
-.fc-kit-gallery-links {
-	display: flex;
-	align-items: center;
-	gap: 0.85rem;
-}
-
 .fc-kit-demo-link {
 	color: var(--sl-color-text-accent);
 	text-decoration: none;
@@ -111,15 +104,6 @@ pre.mermaid, .mermaid {
 .fc-kit-demo-frame {
 	display: block;
 	width: 100%;
-	border: 0;
-	background: transparent;
-}
-
-.fc-kit-gallery-frame {
-	display: block;
-	width: 100%;
-	height: min(82vh, 920px);
-	min-height: 540px;
 	border: 0;
 	background: transparent;
 }

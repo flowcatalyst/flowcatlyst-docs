@@ -113,7 +113,7 @@ and `go/ui`.
 Both modules need Go 1.27. Every package except `kit` is plain `net/http` and imports neither the framework's
 lifecycle nor its router. The import paths are `.../go/ui/kit`, `.../go/ui/views`, `.../go/ui/fwui` and so on.
 
-Both modules are released by tag: `go/ui/v0.8.0` (`go get github.com/flowcatalyst/framework/go/ui@v0.8.0`)
+Both modules are released by tag: `go/ui/v0.9.0` (`go get github.com/flowcatalyst/framework/go/ui@v0.9.0`)
 and `go/ui/fwui/v0.2.0` (`go get github.com/flowcatalyst/framework/go/ui/fwui@v0.2.0`). The templ files are compiled by `templ` (v0.3.1118, a `tool` of
 the module) and the generated `*_templ.go` files are committed. An application that takes this module takes its templ
 version too, and must regenerate its own `*_templ.go` files with it: see [What templ does to attribute
@@ -192,7 +192,8 @@ notices.
 
 The kit has one component per spec in the [UI kit](/framework/ui/ui-kit/) (buttons, inputs, tables,
 dialogs, drawers, pickers, the app shell, Markdown, the code editor and diagram islands, and more); the
-[component catalogue](/framework/ui/components/) lists them all. Every fixture of the kit renders
+[component catalogue](/framework/ui/components/) lists them all, and the
+[component gallery](/ui-kit-gallery/index.html) shows each one live. Every fixture of the kit renders
 identically in Go and Java after normalisation (attribute order and whitespace do not count).
 
 You call a component from your own templates with its props. The tabs show the same table row in each

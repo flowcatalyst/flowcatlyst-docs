@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-signals="{dark: new URLSearchParams(location.search).get('theme') === 'dark' || (new URLSearchParams(location.search).get('theme') !== 'light' && window.matchMedia('(prefers-color-scheme: dark)').matches), exampleTheme: new URLSearchParams(location.search).has('example-theme'), here: 'foundations', q: ''}" data-class:dark="$dark" data-on:message__window="evt.origin === location.origin && evt.data && typeof evt.data.dark === 'boolean' && ($dark = evt.data.dark)">
+<html lang="en" data-signals="{dark: new URLSearchParams(location.search).get('theme') === 'dark' || (new URLSearchParams(location.search).get('theme') !== 'light' && window.matchMedia('(prefers-color-scheme: dark)').matches), exampleTheme: new URLSearchParams(location.search).has('example-theme'), here: 'foundations', q: ''}" data-class:dark="$dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -19,6 +19,7 @@
     <h1 data-g>FlowCatalyst UI kit<span data-g>Component gallery</span></h1>
   </a>
   <div data-g class="g-versions"><span data-g>Datastar 1.0.5</span><span data-g>Tailwind 4.3.5</span></div>
+  <a data-g class="g-docs" href="/framework/ui/overview/" target="_top">Documentation</a>
   <div data-g class="g-switches">
     <label class="flex items-center gap-2 text-sm">Dark <span class="peer relative inline-flex shrink-0 has-[:disabled]:opacity-50"><input type="checkbox" role="switch" class="peer h-4.5 w-8 shrink-0 appearance-none rounded-full bg-foreground/20 shadow-xs transition-colors outline-none checked:bg-primary focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:pointer-events-none" data-bind:dark aria-label="Dark theme"><span class="pointer-events-none absolute top-1/2 left-0.5 size-3.5 -translate-y-1/2 rounded-full bg-background shadow-xs transition-transform peer-checked:translate-x-3.5"></span></span></label>
     <label class="flex items-center gap-2 text-sm" title="ui-kit/theme/example-theme.css, linked after the kit">Example theme <span class="peer relative inline-flex shrink-0 has-[:disabled]:opacity-50"><input type="checkbox" role="switch" class="peer h-4.5 w-8 shrink-0 appearance-none rounded-full bg-foreground/20 shadow-xs transition-colors outline-none checked:bg-primary focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:pointer-events-none" data-bind:example-theme aria-label="Example theme"><span class="pointer-events-none absolute top-1/2 left-0.5 size-3.5 -translate-y-1/2 rounded-full bg-background shadow-xs transition-transform peer-checked:translate-x-3.5"></span></span></label>
@@ -28,6 +29,7 @@
 <aside data-g class="g-side">
   <div data-g class="g-find"><input data-g type="search" placeholder="Find an example" aria-label="Find an example" data-bind:q></div>
   <nav data-g class="g-nav" aria-label="Sections">
+    <a data-g class="g-sec" href="#use" data-k="how to use the kit install add go java get started" data-show="!$q || el.dataset.k.includes($q.trim().toLowerCase())">How to use the kit</a>
     <p data-g class="g-group" data-show="!$q">Foundations</p>
     <a data-g class="g-sec" href="#foundations" data-k="tokens colour tokens type and radius" data-class:g-on="$here === 'foundations'" data-show="!$q || el.dataset.k.includes($q.trim().toLowerCase())">Tokens</a>
     <div data-g class="g-kids" data-show="$q || $here === 'foundations'" style="display: none">
@@ -189,6 +191,38 @@
     <a data-g href="/framework/ui/components/" target="_top">Component catalogue</a>
     <a data-g href="/framework/ui/server-rendered/#your-own-look-design-tokens" target="_top">Design tokens</a>
   </div>
+  <section data-g class="g-use" id="use" aria-labelledby="g-use-title">
+    <h3 data-g id="g-use-title">How to use the kit in your application</h3>
+    <p data-g>You do not copy markup from this page. The kit is a module of the FlowCatalyst framework, in Go and in Java. Add the module, and call a component from your own template with its props: it renders the markup shown here, and the module serves the stylesheet, the icons and Datastar. An example's title names its component: <b data-g>Button</b> is <code data-g>kit.Button</code> in Go and <code data-g>Kit.button</code> in Java.</p>
+    <div data-g class="g-use-cols">
+      <div data-g>
+        <h4 data-g>Go <span data-g>templ</span></h4>
+        <p data-g>1. Add the module (it needs no other framework module):</p>
+        <pre data-g><code data-g>go get github.com/flowcatalyst/framework/go/ui@latest</code></pre>
+        <p data-g>2. Call a component in a <code data-g>.templ</code> file:</p>
+        <pre data-g><code data-g>@kit.Button(kit.ButtonProps{Type: "submit", Variant: kit.ButtonPrimary, Size: kit.ButtonSm}) {
+	Save
+}</code></pre>
+      </div>
+      <div data-g>
+        <h4 data-g>Java <span data-g>JTE</span></h4>
+        <p data-g>1. Add the dependency (the framework's BOM sets the version):</p>
+        <pre data-g><code data-g>&lt;dependency&gt;
+  &lt;groupId&gt;io.flowcatalyst.framework&lt;/groupId&gt;
+  &lt;artifactId&gt;framework-ui&lt;/artifactId&gt;
+&lt;/dependency&gt;</code></pre>
+        <p data-g>2. Call a component from Java or from a template:</p>
+        <pre data-g><code data-g>Kit.button(new Props.Button("outline", null, null, null, false, "search", null, Markup.openModal("cmd")), Markup.text("Search"))</code></pre>
+      </div>
+    </div>
+    <p data-g>3. Serve the module's files and render a page: the guide has the few lines of set-up for each language, and the rules for forms, patches and the page policy.</p>
+    <div data-g class="g-facts">
+      <a data-g class="g-go" href="/framework/ui/server-rendered/" target="_top">Set-up guide: server-rendered pages</a>
+      <a data-g href="/framework/ui/components/" target="_top">Component catalogue</a>
+      <a data-g href="/framework/ui/server-rendered/#your-own-look-design-tokens" target="_top">Your own colours and shapes</a>
+      <a data-g href="/framework/new-service/" target="_top">Start a new service</a>
+    </div>
+  </section>
 </div>
 <div data-g class="g-sections">
 <section id="foundations" class="scroll-mt-20">

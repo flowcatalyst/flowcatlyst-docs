@@ -42,6 +42,9 @@ const without = (items, slugs) => items.filter((i) => !slugs.includes(i.slug));
 
 const words = (s) => s.replace(/-/g, ' ').replace(/^./, (c) => c.toUpperCase());
 
+// The server-rendered UI kit's gallery: generated into public/ by scripts/generate/ui-kit.mjs.
+const GALLERY = '/ui-kit-gallery/index.html';
+
 // One site-map entry as a Starlight sidebar item. A title the site map derived from the file name
 // ("Checked sql") is left out, so the sidebar shows the page's own title ("Checked SQL").
 function item(i, open) {
@@ -111,9 +114,13 @@ export const sidebars = {
 
 	'frameworks-guide': [
 		group('Start here', pagesOf(framework).filter((i) => i.slug !== 'framework/conformance'), true),
-		...['Core', 'Web', 'FlowCatalyst integration', 'UI', 'Testing', 'Tutorials'].map((label, n) =>
-			item(groupOf(framework, label), n === 0),
-		),
+		...['Core', 'Web', 'FlowCatalyst integration', 'UI', 'Testing', 'Tutorials'].map((label, n) => {
+			const g = item(groupOf(framework, label), n === 0);
+			// The gallery is a page of its own outside the docs' chrome (public/ui-kit-gallery), so it
+			// is a link, placed after the component catalogue.
+			if (label === 'UI') g.items.splice(2, 0, { label: 'Component gallery', link: GALLERY });
+			return g;
+		}),
 	],
 	'frameworks-specs': [
 		group('Specifications', groupOf(framework, 'Specifications').items, true),
@@ -161,6 +168,7 @@ export const products = [
 		tabs: [
 			{ label: 'Guide', sidebar: 'frameworks-guide' },
 			{ label: 'Tutorials', href: '/framework/tutorials/orders/', match: ['framework/tutorials/'] },
+			{ label: 'UI gallery', href: GALLERY, file: true },
 			{ label: 'Specifications', sidebar: 'frameworks-specs' },
 			{ label: 'Status', href: '/framework/status/', match: ['framework/status'] },
 		],
@@ -211,6 +219,7 @@ for (const product of products) {
 	for (const tab of product.tabs) {
 		tab.href ??= firstHref[tab.sidebar];
 		const slug = (tab.href ?? '').replace(/^\/|\/$/g, '');
+		if (tab.file) continue; // a file under public/, not a page
 		if (!tab.href || !pageFile(slug)) throw new Error(`nav: the tab "${product.label} / ${tab.label}" points at no page (${tab.href})`);
 	}
 	product.href = product.tabs[0].href;

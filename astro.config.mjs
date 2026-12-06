@@ -12,6 +12,8 @@ if (lost.length) throw new Error(`These pages of the site map are in no sidebar 
 // https://astro.build/config
 export default defineConfig({
 	site: process.env.SITE_URL ?? 'https://docs.flowcatalyst.tech',
+	// The framed gallery page is gone: the gallery is a page of its own.
+	redirects: { '/framework/ui/gallery': '/ui-kit-gallery/index.html' },
 	integrations: [
 		// Must come before Starlight so its remark plugin sees code fences first.
 		mermaid({ theme: 'neutral', autoTheme: true }),

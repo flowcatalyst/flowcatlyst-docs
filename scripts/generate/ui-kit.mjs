@@ -11,7 +11,8 @@
 //
 // Writes:
 //   public/ui-kit-assets/*         (copied verbatim; self-hosted, no external CDN)
-//   public/ui-kit-gallery/*.html   (asset paths rewritten + parent theme sync)
+//   public/ui-kit-gallery/*.html   (asset paths rewritten; the gallery is a page of its own, linked
+//                                   from the framework sidebar and the Frameworks tabs: src/nav.mjs)
 //   public/ui-kit-gallery/{kit.css,gallery.css,example-theme.css}
 //   src/data/ui-kit-fixtures.json  (map of "component/variant" -> HTML for inline <KitDemo>)
 //
@@ -55,9 +56,6 @@ const DARK_FROM_SYSTEM =
 	"dark: window.matchMedia('(prefers-color-scheme: dark)').matches || new URLSearchParams(location.search).get('theme') === 'dark'";
 const DARK_FROM_QUERY =
 	"dark: new URLSearchParams(location.search).get('theme') === 'dark' || (new URLSearchParams(location.search).get('theme') !== 'light' && window.matchMedia('(prefers-color-scheme: dark)').matches)";
-// The parent page posts { dark: boolean } when its mode changes. The shell pages already listen.
-const ON_PARENT_MESSAGE =
-	"data-on:message__window=\"evt.origin === location.origin && evt.data && typeof evt.data.dark === 'boolean' && ($dark = evt.data.dark)\"";
 
 // A rewrite that finds nothing is a gallery that changed under this generator: fail, so the copy
 // on the site is never a page that half works.
@@ -68,7 +66,7 @@ function swap(html, filename, from, to) {
 	return html.replaceAll(from, to);
 }
 
-// Rewrites gallery HTML to use the self-hosted assets and to follow the parent docs page's mode.
+// Rewrites gallery HTML to use the self-hosted assets and the site's own addresses.
 // Only the named pieces change: the page's other signals (the section in view, the search text,
 // the example theme) are the gallery's own and stay as they are.
 function rewriteGalleryHtml(html, filename) {
@@ -85,11 +83,8 @@ function rewriteGalleryHtml(html, filename) {
 		out = swap(out, filename, '<a data-g href="../theme/tokens.css">Design tokens</a>', '<a data-g href="/framework/ui/server-rendered/#your-own-look-design-tokens" target="_top">Design tokens</a>');
 		out = swap(out, filename, '    <a data-g href="CHECKS.md">Interaction checks</a>\n', '');
 		out = swap(out, filename, '    <a data-g href="../PORTING-NOTES.md">Porting notes</a>\n', '');
-		const tag = /<html [^>]*data-class:dark="\$dark"/.exec(out);
-		if (!tag) throw new Error('ui-kit: index.html has no <html ... data-class:dark="$dark">; update scripts/generate/ui-kit.mjs');
-		if (!tag[0].includes('data-on:message__window')) {
-			out = out.replace(tag[0], `${tag[0]} ${ON_PARENT_MESSAGE}`);
-		}
+		// The gallery's links to the documentation stay on this site, whatever host serves it.
+		out = swap(out, filename, 'href="https://docs.flowcatalyst.tech/', 'href="/');
 	}
 	if (/(href|src)="\.\.\//.test(out)) {
 		throw new Error(`ui-kit: ${filename} still links outside the gallery ("../"); update scripts/generate/ui-kit.mjs`);

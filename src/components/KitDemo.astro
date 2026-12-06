@@ -143,7 +143,7 @@ ${bodyContent}
 </html>`;
 
 const rawHtmlPreview = parts.map((p) => (parts.length > 1 ? `<!-- ${p.key} -->\n${p.html}` : p.html)).join('\n\n');
-const galleryHref = gallerySection ? `/ui-kit-gallery/index.html#${gallerySection}` : '/framework/ui/gallery/';
+const galleryHref = gallerySection ? `/ui-kit-gallery/index.html#${gallerySection}` : '/ui-kit-gallery/index.html';
 ---
 
 <div class="fc-kit-demo not-content" data-fc-demo-wrap>
