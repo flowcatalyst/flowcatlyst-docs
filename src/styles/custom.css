@@ -51,3 +51,103 @@ pre.mermaid, .mermaid {
 	margin-block: 1rem;
 	background: var(--sl-color-bg-nav);
 }
+
+/* Live UI kit previews & embedded gallery */
+.fc-kit-demo,
+.fc-kit-gallery {
+	border: 1px solid var(--sl-color-hairline);
+	border-radius: 0.625rem;
+	overflow: hidden;
+	margin-block: 1.25rem;
+	background: var(--sl-color-bg-nav);
+}
+
+.fc-kit-demo-bar {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.5rem 1rem;
+	padding: 0.55rem 0.9rem;
+	border-bottom: 1px solid var(--sl-color-hairline);
+	background: var(--sl-color-bg-sidebar);
+	font-size: 0.8125rem;
+}
+
+.fc-kit-demo-meta {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 0.25rem 0.75rem;
+}
+
+.fc-kit-demo-title {
+	font-weight: 600;
+	color: var(--sl-color-text);
+}
+
+.fc-kit-demo-caption {
+	color: var(--sl-color-gray-3);
+	font-size: 0.78rem;
+}
+
+.fc-kit-gallery-links {
+	display: flex;
+	align-items: center;
+	gap: 0.85rem;
+}
+
+.fc-kit-demo-link {
+	color: var(--sl-color-text-accent);
+	text-decoration: none;
+	font-weight: 500;
+	white-space: nowrap;
+}
+
+.fc-kit-demo-link:hover {
+	text-decoration: underline;
+}
+
+.fc-kit-demo-frame {
+	display: block;
+	width: 100%;
+	border: 0;
+	background: transparent;
+}
+
+.fc-kit-gallery-frame {
+	display: block;
+	width: 100%;
+	height: min(82vh, 920px);
+	min-height: 540px;
+	border: 0;
+	background: transparent;
+}
+
+.fc-kit-demo-source {
+	border-top: 1px solid var(--sl-color-hairline);
+	font-size: 0.8rem;
+}
+
+.fc-kit-demo-source > summary {
+	cursor: pointer;
+	padding: 0.45rem 0.9rem;
+	color: var(--sl-color-gray-3);
+	user-select: none;
+}
+
+.fc-kit-demo-source > summary:hover {
+	color: var(--sl-color-text);
+}
+
+.fc-kit-demo-source > pre {
+	margin: 0;
+	padding: 0.75rem 0.9rem;
+	border-top: 1px solid var(--sl-color-hairline);
+	overflow-x: auto;
+	max-height: 18rem;
+	font-size: 0.75rem;
+	line-height: 1.45;
+	background: var(--sl-color-bg);
+	color: var(--sl-color-text);
+}

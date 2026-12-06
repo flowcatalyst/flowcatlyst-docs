@@ -9,7 +9,7 @@ sources:
   - "fw:go/concurrency"
   - "fw:framework-http/src/main/java/io/flowcatalyst/framework/http/ratelimit"
   - "fw:framework-http/src/main/java/io/flowcatalyst/framework/http/concurrency"
-  - "fw:framework-ratelimit-redis"
+  - "fw:framework-data/src/main/java/io/flowcatalyst/framework/http/ratelimit/redis"
 ---
 
 import { TabItem } from '@astrojs/starlight/components';
@@ -111,9 +111,8 @@ RateLimiter login = RedisRateLimiter.create("login", app.get(RedisConnections.cl
 - `MemoryRateLimiter.create(name, policy)`, or `create(name, policy, maxKeys)` (default 100 000), or with a clock
   for tests.
 - `RedisRateLimiter.create(name, connection, policy)`, or with a key prefix as a fourth argument (default
-  `fw:rl:`), in artifact `framework-ratelimit-redis`. The connection comes from the Redis module (`RedisModule`;
-  the connection settings stay configuration, under `redis.instances`). Building it
-  loads the script, so build it in `boot` or a provider, when Redis is connected.
+  `fw:rl:`), in `framework-data`. The connection comes from `RedisConnections` (configured under
+  `redis.instances`). Building it loads the script, so build it inside `build(Boot)` once Redis is connected.
 
 </TabItem>
 </LangTabs>
@@ -166,20 +165,15 @@ Read your own settings in the build function (see [config](/framework/core/confi
 static final Setting<Integer> LIMIT = Setting.integer("ingest.rate-limit").withDefault(100);
 static final Setting<Duration> PERIOD = Setting.duration("ingest.rate-period").withDefault(Duration.ofMinutes(1));
 
-record Limiters(RateLimiter api) {}
+// declare:
+Declarer ingest = app.module("ingest");
+ingest.setting(LIMIT);
+ingest.setting(PERIOD);
 
-@Override
-public void register(AppBuilder app) {
-  app.declare(LIMIT);
-  app.declare(PERIOD);
-  app.provide(
-      Limiters.class,
-      lookup -> {
-        Config config = lookup.get(Config.class);
-        return new Limiters(
-            MemoryRateLimiter.create("api", RateLimitPolicy.of(config.get(LIMIT), config.get(PERIOD))));
-      });
-}
+// build(Boot boot):
+Config config = boot.config();
+RateLimiter api = MemoryRateLimiter.create(
+    "api", RateLimitPolicy.of(config.get(LIMIT), config.get(PERIOD)));
 ```
 
 `ingest.rate-limit: 20` in `application.yaml` (or `INGEST_RATE_LIMIT=20`) then gives 20 per minute.
@@ -451,3 +445,26 @@ In Java, `TestClient` calls come from `127.0.0.1` (`.remoteAddress("10.0.0.2")` 
 sleeping, including across a policy change (`RateLimitTest`). The Redis limiter is tested against a real Redis
 (`RedisRateLimiterTest`). In Go, `MemoryClock` does the same for the memory limiter, and `concurrency.WithClock` sets the clock a
 concurrency limiter's wait timer and once-a-minute warning read.
+
+## API at a glance
+
+<LangTabs>
+<TabItem label="Go">
+
+| Group | Symbol | Purpose |
+|---|---|---|
+| Policy & Limiters | `ratelimit.NewPolicy` / `MustPolicy`, `ratelimit.NewMemory`, `ratelimit.NewRedis` | Define fixed/sliding window limits over memory or Redis |
+| HTTP Middleware | `ratelimit.Middleware(limiter, keyFn, opts...)` with `Principal()`, `Client()`, `IP()` | Attach per-route rate limiting (always route-level when keying by client/principal) |
+| Concurrency | `concurrency.NewLimiter(limit, opts...)`, `lim.Acquire(ctx)` | Bound concurrent work with wait timer and metrics |
+
+</TabItem>
+<TabItem label="Java">
+
+| Group | Symbol | Purpose |
+|---|---|---|
+| Policy & Limiters | `RateLimitPolicy.of(limit, period)`, `MemoryRateLimiter.create(...)` (`framework-http`), `RedisRateLimiter.create(...)` (`framework-data`) | Define limits over memory or Redis (`RateLimiter.acquire` is `@CheckReturnValue`) |
+| HTTP Middleware | `RateLimit.by(limiter, KeyResolvers.principal() \| client() \| ip()).build()` | Attach per-route rate limiting via `RouteOptions.none().with(...)` |
+| Concurrency | `ConcurrencyLimiter.create(name, ConcurrencyPolicy.of(max))` (`framework-http`) | Bound concurrent work with wait timer and metrics |
+
+</TabItem>
+</LangTabs>

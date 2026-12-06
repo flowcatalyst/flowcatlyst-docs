@@ -10,7 +10,7 @@ FlowCatalyst is an event-driven integration platform. Applications publish busin
 it; it routes them through subscriptions and delivers them as signed HTTP requests with retries,
 ordering within message groups, rate limits and a full audit trail. Beside that messaging core it
 is the identity provider the same applications share. SDKs in six languages, field-device
-libraries and an application framework in Java and Go connect applications to it.
+libraries and an application framework in Go, Java and Rust connect applications to it.
 
 Read these pages in order on a first visit:
 

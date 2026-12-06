@@ -6,8 +6,7 @@ sources:
   - "fw:docs/contracts/resilience.md"
   - "fw:go/httpclient"
   - "fw:go/httpclient/module"
-  - "fw:framework-httpclient"
-  - "fw:framework-httpclient-module"
+  - "fw:framework-http/src/main/java/io/flowcatalyst/framework/httpclient"
 ---
 
 import { TabItem } from '@astrojs/starlight/components';
@@ -23,10 +22,9 @@ clearly down. Written by hand, each of these is easy to get slightly wrong, and 
 differently.
 
 The framework's HTTP client puts all of that into one **service client** per service you call. In Java it
-is a blocking client built for virtual threads on Vert.x (`framework-httpclient`, with
-`framework-httpclient-module` as the framework adapter). In Go it is package `httpclient` on `net/http`,
-with `httpclient/module` as the adapter. Both libraries import nothing else of the framework, so they work
-outside it. The normative text is the [HTTP client specification](/framework/specs/http-client/).
+is a blocking client built for virtual threads on Vert.x 5 inside `framework-http` (`HttpClients` and
+`ServiceClients`). In Go it is package `httpclient` on `net/http`,
+with `httpclient/module` as the adapter. The normative text is the [HTTP client specification](/framework/specs/http-client/).
 
 One **service client** exists per service you call, each with its base URL, timeouts, retry policy and
 authentication. Behaviour is the same in both languages unless a section says otherwise.
@@ -129,10 +127,13 @@ and `Names()` look clients up. The engine is closed at shutdown.
 <TabItem label="Java">
 
 ```java
-HttpClientModule module =
-    HttpClientModule.builder()
-        .client("billing", HttpClientOptions.defaults().withAuth(ClientAuth.clientCredentials().withScope("api")))
-        .build();
+// declare:
+ServiceClients.declare(app);
+
+// build(Boot boot):
+ServiceClients clients = ServiceClients.builder(boot)
+    .client("billing", HttpClientOptions.defaults().withAuth(ClientAuth.clientCredentials().withScope("api")))
+    .build();
 ```
 
 ```yaml
@@ -168,8 +169,8 @@ from the context (the client id is not sent to other services).
 | `withAuth(ClientAuth)` | `ClientAuth.none()` | The strategy. Its credentials come from configuration |
 
 The strategies are `ClientAuth.none()`, `bearer()`, `basic()`, `header(name)` and `clientCredentials()` (then
-`withScope`, `withAudience`, `withMethod(POST or BASIC)`). `.client(name, config -> ...)` computes the options from a
-setting of your own. `new HttpClientModule()` is the engine defaults with no named client.
+`withScope`, `withAudience`, `withMethod(POST or BASIC)`). `ServiceClients.builder(boot).build()` gives the
+engine defaults with no pre-named client.
 
 </TabItem>
 </LangTabs>
@@ -231,11 +232,10 @@ api, err := clients.Register("platform", baseURL, /* options */)
 
 ```java
 ServiceClient api =
-    app.get(ServiceClients.class)
-        .register(
-            ServiceOptions.builder("platform", app.config().get(FlowCatalystModule.BASE_URL))
-                .auth(Auth.bearer(platformClient::accessToken, platformClient::clearToken))
-                .build());
+    clients.register(
+        ServiceOptions.builder("platform", boot.config().get(FlowCatalyst.BASE_URL))
+            .auth(Auth.bearer(platformClient::accessToken, platformClient::clearToken))
+            .build());
 ```
 
 </TabItem>
@@ -560,5 +560,5 @@ client after that is `IllegalStateException`.
 ## Testing
 
 The framework's own tests run the client against a fake server on a free local port (in Java, `FakeServer` on the
-JDK's `com.sun.net.httpserver`, in `framework-httpclient`'s tests). TLS is not covered by a test: `https` uses the
+JDK's `com.sun.net.httpserver`, in `framework-http`'s tests). TLS is not covered by a test: `https` uses the
 runtime's TLS (Vert.x's in Java) with host verification and the default trust store (the JDK's in Java).

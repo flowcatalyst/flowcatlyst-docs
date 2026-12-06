@@ -13,10 +13,10 @@ sources:
   - "fw:go/flowcatalyst/platformsecretswrite.go"
   - "fw:go/flowcatalyst/platformsecretswrite_test.go"
   - "fw:conformance/protect"
-  - "fw:framework-protect"
-  - "fw:framework-protect/src/test/java/io/flowcatalyst/framework/protect/ProtectorTest.java"
-  - "fw:framework-protect/src/test/java/io/flowcatalyst/framework/protect/ProtectedValueTest.java"
-  - "fw:framework-protect/src/test/java/io/flowcatalyst/framework/protect/Fleet.java"
+  - "fw:framework-core/src/main/java/io/flowcatalyst/framework/protect"
+  - "fw:framework-core/src/test/java/io/flowcatalyst/framework/protect/ProtectorTest.java"
+  - "fw:framework-core/src/test/java/io/flowcatalyst/framework/protect/ProtectedValueTest.java"
+  - "fw:framework-core/src/test/java/io/flowcatalyst/framework/protect/Fleet.java"
   - "fw:framework-core/src/main/java/io/flowcatalyst/framework/secrets"
   - "fw:framework-flowcatalyst/src/test/java/io/flowcatalyst/framework/flowcatalyst/PlatformSecretsWriteTest.java"
 ---
@@ -42,10 +42,10 @@ touching a row.
 This page explains when to protect a field, where the key lies, how to seal, open and search, how to
 rotate a key, and what erasure does and does not cover.
 
-:::note[Preview]
-The module is built in Go (`go/protect`) and in Java (`framework-protect`) and is not yet in a
-release. The two share the stored form: a Java replica opens what a Go replica sealed, and the
-reverse.
+:::note[Released]
+Data protection is built in Go (`go/protect`, `go/v0.7.0`) and in Java (`Protector` in
+`framework-core`, `v0.4.3`). The two share the stored form: a Java replica opens what a Go replica
+sealed, and the reverse.
 :::
 
 ## When to protect a field, and when not to
@@ -205,7 +205,10 @@ holds the clients' keys. This example keeps the keys on the platform:
     	if err != nil {
     		return nil, err
     	}
-    	lock, _ := all.Default()
+    	lock, err := all.RequireDefault()
+    	if err != nil {
+    		return nil, err
+    	}
     	protector, err = protect.Build(ctx, b, pd, resolver, protect.WithLock(lock))
     	return nil, err
     })
@@ -213,18 +216,20 @@ holds the clients' keys. This example keeps the keys on the platform:
   </TabItem>
   <TabItem label="Java">
     ```java
-    app =
-        App.builder()
-            .configDirectory(dir)
-            .environment(env)
-            .instantSource(() -> now)
-            .module(Receiving.routes())
-            .module(new FlowCatalystModule())
-            .module(SecretsModule.builder().store("platform", PlatformSecrets.store()).build())
-            .module(LocksModule.builder().store("main", LockStores.memory()).build())
-            .module(ProtectModule.builder().field(IDENTITY_NUMBER).locks().build())
-            .start();
-    Protector protector = app.get(Protector.class);
+    // declare:
+    FlowCatalyst.declare(app);
+    SecretResolver.declare(app);
+    Locks.declare(app);
+    Protector.declare(app);
+
+    // build(Boot boot):
+    SecretResolver secrets = SecretResolver.builder(boot)
+        .store("platform", PlatformSecrets.store())
+        .build();
+    Protector protector = Protector.builder(boot, secrets)
+        .field(IDENTITY_NUMBER)
+        .locks(Locks.memory(boot)) // DatabaseLockStores.store(db, boot) in production
+        .build();
     ```
   </TabItem>
 </LangTabs>
@@ -572,7 +577,9 @@ No label carries a value or a client. See [Background work and metrics](/framewo
   client's row usually reads as erased there, because that client has no key with that id. It never
   opens, which is the guarantee.
 - **Logging what `Reveal` returned.** The value type cannot follow the string. Reveal as late as
-  possible, into the response.
+  possible, into the response. In Go, `fwvet`'s `nosink` analyzer (and in Java,
+  `framework-errorprone`'s `NoSink` checker) flags passing revealed values into logs, spans, or
+  error constructors at compile/lint time.
 - **Putting a revealed value in an event or an audit record.** Put the sealed text there, or nothing.
 - **Using the in-memory lock store in a service with more than one replica.** The lock must be one
   the whole fleet shares, or two replicas can each create a key and one overwrites the other's.
@@ -605,7 +612,10 @@ written to, so the first write creates a key as it does in production; start-up 
     	if err != nil {
     		return nil, err
     	}
-    	lock, _ := all.Default()
+    	lock, err := all.RequireDefault()
+    	if err != nil {
+    		return nil, err
+    	}
     	p, err = protect.Build(ctx, b, pd, resolver, protect.WithLock(lock))
     	return nil, err
     })
@@ -614,22 +624,32 @@ written to, so the first write creates a key as it does in production; start-up 
   <TabItem label="Java">
     ```java
     MemorySecretStore keys = new MemorySecretStore();
-    try (App app =
-        App.builder()
-            .configDirectory(dir)
-            .environment(Map.of("APP_ENV", "test"))
-            .module(SecretsModule.builder().store("keys", SecretStores.memory(keys)).build())
-            .module(LocksModule.builder().store("main", LockStores.memory()).build())
-            .module(ProtectModule.builder().field(IDENTITY_NUMBER).field(EMAIL).locks().build())
-            .start()) {
-      Protector protector = app.get(Protector.class);
+    App app = App.create("test", AppOptions.builder()
+        .configDirectory(dir)
+        .environment(Map.of("APP_ENV", "test"))
+        .build());
+    SecretResolver.declare(app);
+    Locks.declare(app);
+    Protector.declare(app);
+
+    try (Running<Protector> running = app.start(boot -> {
+      SecretResolver secrets = SecretResolver.builder(boot)
+          .store("keys", SecretStores.memory(keys))
+          .build();
+      return Protector.builder(boot, secrets)
+          .field(IDENTITY_NUMBER)
+          .field(EMAIL)
+          .locks(Locks.memory(boot))
+          .build();
+    })) {
+      Protector protector = running.services();
       Context cx = Context.of(ACME);
 
       String sealed = protector.seal(cx, IDENTITY_NUMBER, ProtectedValue.of(NUMBER));
       // the test reads what the code under test stored: one key for the client
-      assertThat(keys.lookup(ACME, ProtectModule.DEFAULT_KEY_NAME)).isPresent();
+      assertThat(keys.lookup(ACME, Protector.DEFAULT_KEY_NAME)).isPresent();
       // and plays the operator: a client whose key is gone reads as erased
-      keys.delete(ACME, ProtectModule.DEFAULT_KEY_NAME);
+      keys.delete(ACME, Protector.DEFAULT_KEY_NAME);
       assertThat(protector.open(cx, IDENTITY_NUMBER, sealed)).isInstanceOf(Opening.Erased.class);
     }
     ```
@@ -659,6 +679,29 @@ framework repository), which both run, so a Java replica opens what a Go replica
   recovery of an erased client, and reading the age of a client's key.
 - **Decoding a request straight into a protected value.** `protect.Value` cannot be read from JSON;
   wrap the request's string with `protect.NewValue` (Java `ProtectedValue.of`).
+
+## API at a glance
+
+<LangTabs>
+<TabItem label="Go">
+
+| Group | Symbol | Purpose |
+|---|---|---|
+| Declare & Build | `protect.Declare(app)` / `protect.Build(ctx, b, d, resolver, opts...)` | Declare `protect.*` key config and build `*protect.Protector` |
+| Protect & Reveal | `p.Seal(ctx, cx, field, val)`, `p.Open(ctx, cx, field, ciphertext)`, `protect.NewValue(s)` (`v.Reveal()`) | Encrypt/decrypt per-client PII with AAD binding (checked by `fwvet` `nosink`) |
+| Blind index | `p.Index(ctx, cx, field, val)`, `p.SearchValues(ctx, cx, field, val)` | Deterministic equality search token across key versions |
+
+</TabItem>
+<TabItem label="Java">
+
+| Group | Symbol | Purpose |
+|---|---|---|
+| Declare & Build | `Protector.declare(app)`, `Protector.builder(boot, secrets).field(...).locks(lock).build()` (`framework-core`) | Configure key management and per-client envelope encryption |
+| Protect & Reveal | `protector.seal(cx, field, ProtectedValue.of(s))`, `protector.open(cx, field, sealed)` (`@CheckReturnValue`; `NoSink` checked) | Encrypt/decrypt per-client PII with AAD binding |
+| Blind index | `protector.index(cx, field, val)`, `protector.searchValues(cx, field, val)` | Equality search index across key versions |
+
+</TabItem>
+</LangTabs>
 
 Specification: the data-protection contract, `docs/contracts/data-protection.md` in the framework
 repository (not yet mirrored on this site).

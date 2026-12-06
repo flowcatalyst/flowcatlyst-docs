@@ -1,15 +1,15 @@
 ---
 title: "Framework configuration keys"
-description: "Every configuration key the application framework declares, per module, with type, default and meaning, plus the named instance sections for databases, Redis and HTTP clients, how keys map to environment variables, and the differences between the Java and Go frameworks."
+description: "Every configuration key the application framework declares, per module, with type, default and meaning, plus the named instance sections for databases, Redis and HTTP clients, how keys map to environment variables, and the differences across the Go, Java, and Rust frameworks."
 sources:
   - "fw:docs/contracts/config-and-code.md"
-  - "fw:framework-core/src/main/java/io/flowcatalyst/framework/core/CoreModule.java"
-  - "fw:framework-http-jetty/src/main/java/io/flowcatalyst/framework/http/jetty/JettyHttpModule.java"
-  - "fw:framework-flowcatalyst (FlowCatalystModule settings)"
-  - "fw:framework-auth/src/main/java/io/flowcatalyst/framework/auth/AuthModule.java"
-  - "fw:framework-push (PushModule settings)"
-  - "fw:framework-idempotency-database"
-  - "fw:framework-httpclient-module"
+  - "fw:framework-core/src/main/java/io/flowcatalyst/framework/core/App.java"
+  - "fw:framework-http/src/main/java/io/flowcatalyst/framework/http/Http.java"
+  - "fw:framework-flowcatalyst/src/main/java/io/flowcatalyst/framework/flowcatalyst/FlowCatalyst.java"
+  - "fw:framework-http/src/main/java/io/flowcatalyst/framework/auth/Auth.java"
+  - "fw:framework-data/src/main/java/io/flowcatalyst/framework/push/Pushes.java"
+  - "fw:framework-data/src/main/java/io/flowcatalyst/framework/idempotency/database/DatabaseIdempotencyStore.java"
+  - "fw:framework-http/src/main/java/io/flowcatalyst/framework/httpclient/module/ServiceClients.java"
   - "fw:go/fw/app.go"
   - "fw:go/httpfw/declare.go"
   - "fw:go/httpfw/cors.go"
@@ -19,9 +19,12 @@ sources:
   - "fw:go/database/database.go"
   - "fw:go/redisfw/redisfw.go"
   - "fw:go/httpclient/module/module.go"
+  - "fw:rust/crates/fw-core/src/lib.rs"
+  - "fw:rust/crates/fw-db/src/lib.rs"
+  - "fw:rust/crates/fw-redis/src/lib.rs"
 ---
 
-The application framework (Java, with a Go port) keeps **service settings and connections** in configuration
+The application framework (Go, Java, and Rust) keeps **service settings and connections** in configuration
 and the things an application can have many of (rate limiters, background loops, lock stores, named HTTP
 clients, and which driver backs each) in code. This page lists every key the framework itself declares. The
 rule for what belongs where, and how to declare a setting of your own, is in the framework's
@@ -81,6 +84,7 @@ variable (`a.b-c` and `a.b_c`) fail start-up; rename one.
 | `http.port` | integer, 0 to 65535 | `8080` | Port; `0` picks any free port. |
 | `http.max-body-bytes` | long | `5242880` (5 MiB) | Largest request body accepted; larger requests get `413`. |
 | `http.request-timeout` | duration | `30s` | Idle timeout while a request is read or a response written. |
+| `http.max-connections` | integer, `0` or positive | `0` (unlimited) | Maximum concurrent TCP connections accepted by the server; `0` leaves connections unlimited. |
 | `http.shutdown-grace` | duration | `app.shutdown.drain` | Time in-flight requests may take on shutdown. |
 | `http.metrics.enabled` | boolean | `false` | Mount the Prometheus endpoint. |
 | `http.metrics.path` | string | `/metrics` | Its path: literal segments, no trailing slash. |
@@ -164,7 +168,7 @@ The push module (server-sent events to clients; see [Push wire format](/referenc
 | `push.stream.secret` | secret | none | at least 32 chars | **Required** (not with `platform`). Signs stream tokens (HMAC-SHA256); the same on every instance. |
 | `push.ticket.key` | secret | none | | **Required.** Ticket signing keys `<kid>:<base64url of a 32-byte Ed25519 seed>`, comma-separated, the current key first, then the previous one. |
 
-## MCP tools (`mcp.*`) (Go)
+## MCP tools (`mcp.*`)
 
 The MCP module (typed operations served to agents as tools; see [MCP tools for agents](/framework/web/mcp-tools/)). The tools, the
 instructions text, the version and the rate limit are code.
@@ -178,7 +182,7 @@ instructions text, the version and the rate limit are code.
 | `mcp.allowed-origins` | list of string | none | `scheme://host[:port]` | Origins a browser-based MCP client may call from; a request with any other `Origin` is refused. |
 | `mcp.max-result-bytes` | integer | `262144` | 1024 to 4194304 | Largest tool result returned, in bytes. |
 
-## Long-running operations (`longrun.*`) (Go)
+## Long-running operations (`longrun.*`)
 
 The long-running operations module (see [Long-running operations](/framework/core/long-running-operations/)). The kinds with
 their limits, the routes' base path, the permissions, the table's retention, the locks the repair loop
@@ -195,7 +199,7 @@ runs behind and the local driver are code.
 | `longrun.repair-interval` | duration | `1h` | `0s`, or `1m` to `24h` | How often the repair loop looks for runs that nothing ended at their deadline. `0s` turns the loop off. |
 | `longrun.repair-grace` | duration | `10m` | `1m` to `24h` | How long past its deadline a run must be before the repair loop ends it. |
 
-## Object stores (`object-stores.*`) (Go)
+## Object stores (`object-stores.*`)
 
 The object stores module (see [Object stores](/framework/core/object-stores/)). Which stores exist, their drivers, buckets and
 limits are code. These settings are for the signed URLs of the memory and folder drivers and for the clean-up of abandoned
@@ -211,7 +215,7 @@ multipart uploads; an application whose stores are all S3 needs none of the firs
 
 ## Idempotency (`idempotency.*`) (Java)
 
-From `framework-idempotency-database`, for idempotency keys on HTTP writes.
+From `framework-data` (`DatabaseIdempotencyStore`), for idempotency keys on HTTP writes.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
@@ -264,13 +268,13 @@ in the environment **fails start-up** naming where it went: lock stores, secret 
 background loops and named HTTP clients are defined in code, and an application that wants a value to differ per
 deployment declares a setting of its own and reads it where the thing is built.
 
-## Java and Go differences
+## Differences across languages
 
-| Item | Java | Go |
-|---|---|---|
-| `http.sse.heartbeat` | declared | not declared |
-| `http-client.event-loops` | declared | not declared (fails as unknown) |
-| `idempotency.*` | declared by `framework-idempotency-database` | no module |
-| `push.driver` | `postgres`, `redis` | `postgres`, `redis`, `platform` |
-| Database `url` | JDBC URL | `jdbc:postgresql://` or `postgres://` URL |
-| Modules without settings | locks, secrets, named HTTP clients, object stores, client settings (named in code) | same |
+| Item | Go | Java | Rust |
+|---|---|---|---|
+| `http.sse.heartbeat` | not declared | declared | HTTP crate not built yet |
+| `http-client.event-loops` | not declared (fails as unknown) | declared | HTTP client crate not built yet |
+| `idempotency.*` | no module | declared by `framework-data` (`DatabaseIdempotencyStore`) | not built yet |
+| `push.driver` | `postgres`, `redis`, `platform` | `postgres`, `redis` | not built yet |
+| Database `url` | `jdbc:postgresql://` or `postgres://` URL | JDBC URL | `jdbc:postgresql://` or `postgres://` URL |
+| Modules without settings | locks, secrets, named HTTP clients, object stores, client settings (named in code) | same | locks, object stores (`fw-locks`, `fw-objectstore`) |

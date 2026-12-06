@@ -15,17 +15,18 @@ sources:
   - "go:clients/*/README.md"
   - "go:clients/*/VERSION"
   - "fw:docs/STATUS.md"
-  - "fw: git tags (v0.1.x, go/v0.x, go/flowcatalyst/v0.x, go/ui/v0.x)"
+  - "fw: git tags (v0.1.x to v0.4.3, go/v0.7.0, go/flowcatalyst/v0.5.0, go/ui/v0.8.0, go/ui/fwui/v0.2.0, go/fwcli/v0.3.2)"
 ---
 
-:::note[Dated 2026-11-12]
-This page records the state of each part on **12 November 2026**, checked against the code, the
-release tags and the release workflows on that day. Everything is pre-1.0: version numbers starting
-with `0.` make no compatibility promise beyond what the [wire contract](/concepts/api-surfaces/)
-guarantees for the platform's HTTP API. The `fcdev` line, the application-framework lines, the Go, TypeScript, PHP and Java SDK lines and the `field-android` and
-native iOS field entries were refreshed on 15 November 2026, and the React Native and iOS field entries on 16 November 2026 (framework releases up to Java `v0.2.0`, `go/v0.4.2`,
-`go/ui/v0.5.0` and `go/flowcatalyst/v0.3.3`; `fcdev` v0.26.0);
-the other lines are as of 12 November. The version numbers in the tables below were refreshed from the release tags on 2 December 2026; the status of each part is as of the dates above, except three statements corrected against the code on 2 December 2026: the older single-page console is removed, `fcdev outbox` and `fc-server` read MySQL and SQLite as well, and wasmtime is parked.
+:::note[Dated 2026-12-05]
+This page records the state of each part, checked against the code, the release tags and the release
+workflows. Everything is pre-1.0: version numbers starting with `0.` make no compatibility promise
+beyond what the [wire contract](/concepts/api-surfaces/) guarantees for the platform's HTTP API. The
+platform, SDK and field lines were refreshed on 2 December 2026 (including the removal of the older
+single-page console, MySQL/SQLite outbox support in `fcdev outbox` and `fc-server`, and parking
+wasmtime); the application-framework lines below were refreshed on **5 December 2026** (Java
+`v0.4.3`, `go/v0.7.0`, `go/ui/v0.8.0`, `go/flowcatalyst/v0.5.0`, `go/ui/fwui/v0.2.0` and
+`go/fwcli/v0.3.2`).
 :::
 
 **Status values**
@@ -114,12 +115,12 @@ registry release is confirmed.
 
 | Part | Status | Distribution | Latest |
 |---|---|---|---|
-| Java framework | **Built** (pre-release) | GitHub Packages, `https://maven.pkg.github.com/flowcatalyst/framework`; import `framework-bom` | v0.2.2. Do not use v0.1.0 (partly uploaded) or v0.1.3 (its publish failed) |
-| Go framework | **Built** (pre-release) | Go module `github.com/flowcatalyst/framework/go` | go/v0.4.4; the platform-integration module `go/flowcatalyst` is v0.3.5 |
-| Go server-rendered UI module (`go/ui`) | **Built** | Go module `github.com/flowcatalyst/framework/go/ui` | v0.6.0 |
-| Java server-rendered UI (`framework-ui`, JTE) | **Built** | With the Java framework | |
+| Java framework | **Built** (pre-release) | GitHub Packages, `https://maven.pkg.github.com/flowcatalyst/framework`; import `framework-bom` or inherit `framework-app-parent` | v0.4.3 (12 consolidated Maven modules + `framework-testing` plain JAR; Vert.x 5; linear `App.create` -> `Boot` API; Error Prone guardrails). Do not use v0.1.0 (partly uploaded) or v0.1.3 (its publish failed) |
+| Go framework | **Built** (pre-release) | Go module `github.com/flowcatalyst/framework/go` | go/v0.7.0; `go/flowcatalyst` is v0.5.0; `fw` CLI (`go/fwcli`) is v0.3.2 (supports Go and Java via `fw new --lang java`) |
+| Go server-rendered UI (`go/ui`, `go/ui/fwui`) | **Built** | Go modules `github.com/flowcatalyst/framework/go/ui` and `github.com/flowcatalyst/framework/go/ui/fwui` | go/ui/v0.8.0; go/ui/fwui/v0.2.0 |
+| Java server-rendered UI (`framework-ui`, JTE) | **Built** | With the Java framework (`v0.4.3`) | |
 | `@flowcatalyst/ui`, `@flowcatalyst/api-runtime` and `@flowcatalyst/push` | **Built** | Not published; link by path from a checkout of the framework repository | `@flowcatalyst/push` is the push reader core (the field libraries carry copies of it); `@flowcatalyst/ui/push` keeps lists and records current over push |
-| Rust framework | **Parked** (2026-10-13) | Not published | Foundation, write path, checked SQL and object stores built |
+| Rust framework (`fw-core`, `fw-db`, `fw-redis`, `fw-locks`, `fw-objectstore`, `fw-usecase`, `fw-test`) | **Preview** | Not yet published to crates.io (use from workspace checkout `rust/crates/*`) | Active peer implementation alongside Go and Java. Foundation, PostgreSQL & migrations, Redis, locks, object stores, write path/outbox, and test kit are built and conformance-tested; HTTP, UI, and FlowCatalyst integration crates are still ahead |
 | TypeScript framework | **Parked** (2026-10-13) | | Design only; nothing built |
 
 Planned for the frameworks and, where they need a shared service, the platform (owner rulings,

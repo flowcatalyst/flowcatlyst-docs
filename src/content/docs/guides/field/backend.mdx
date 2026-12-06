@@ -210,14 +210,16 @@ scheme; `Build` fails when only one of the two is given.
   </TabItem>
   <TabItem label="Java">
 ```java
-AuthModule.builder()
+Auth.builder(boot)
+    .sessions(sessions)
     .application(new ApplicationCode("orders"))     // a token's audience must equal this
     .fieldWorkers(FieldOptions.builder()
         .permissions(FieldPermissions.byDeviceMode(
             Set.of("orders:gate:open", "orders:gate:view"), Set.of("orders:gate:view")))
-        .replayCache(lookup -> RedisFieldReplayCache.create(lookup.get(RedisConnections.class).defaultInstance()))
+        .replayCache(RedisFieldReplayCache.create(redis.defaultInstance()))
         .build())
     .build()
+    .mount(http);
 ```
   </TabItem>
 </LangTabs>

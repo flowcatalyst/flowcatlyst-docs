@@ -5,7 +5,8 @@ sources:
   - "fw:docs/contracts/write-path.md"
   - "fw:go/usecase"
   - "fw:go/event"
-  - "fw:framework-usecase/src/main/java/io/flowcatalyst/framework/usecase"
+  - "fw:framework-data/src/main/java/io/flowcatalyst/framework/usecase"
+  - "fw:rust/crates/fw-usecase/src/lib.rs"
   - "fw:examples/orders-demo"
   - "fw:go/examples/orders-demo"
 ---
@@ -69,8 +70,8 @@ public record OrderPlaced(EventMetadata metadata, String orderId, String custome
     implements DomainEvent {}
 ```
 
-`events.metadata(context, OrderEvents.PLACED, order.id())` (from `Events`, provided by
-`UseCaseModule`) fills the metadata. The event's **data payload is the record's own fields** as JSON
+`events.metadata(context, OrderEvents.PLACED, order.id())` (from `Events.create(boot)` in
+`framework-data`) fills the metadata. The event's **data payload is the record's own fields** as JSON
 (Jackson 3; records only), excluding `metadata`. Keep event records plain: strings, numbers, nested
 records, and lists.
 

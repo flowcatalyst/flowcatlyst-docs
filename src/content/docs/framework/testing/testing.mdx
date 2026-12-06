@@ -2,16 +2,20 @@
 title: "Testing"
 description: "Testing a framework service against real PostgreSQL and Redis: test fixtures, whole-application tests, use cases, HTTP handlers, the fake platform, locks and replacing services."
 sources:
-  - "fw:framework-database/src/test/java/io/flowcatalyst/framework/database/PostgresFixture.java"
-  - "fw:framework-core/src/test/java/io/flowcatalyst/framework/core/OverrideTest.java"
+  - "fw:framework-testing/src/main/java/io/flowcatalyst/framework/database/PostgresFixture.java"
+  - "fw:framework-testing/src/main/java/io/flowcatalyst/framework/redis/RedisFixture.java"
+  - "fw:framework-testing/src/main/java/io/flowcatalyst/framework/flowcatalyst/FakePlatform.java"
+  - "fw:framework-testing/src/main/java/io/flowcatalyst/framework/auth/TestOidcProvider.java"
   - "fw:docs/contracts/write-path.md"
   - "fw:go/fwtest"
   - "fw:go/internal/pgembed/pgembed.go"
-  - "fw:framework-auth/src/test/java/io/flowcatalyst/framework/auth/Respellings.java"
+  - "fw:framework-http/src/main/java/io/flowcatalyst/framework/auth/AuthTesting.java"
+  - "fw:framework-data/src/main/java/io/flowcatalyst/framework/usecase/OutboxTesting.java"
   - "fw:go/usecase/usecasetest"
   - "fw:go/flowcatalyst/fakeplatform"
   - "fw:go/auth/authtest"
   - "fw:go/locks/lockstest"
+  - "fw:rust/crates/fw-test/src/lib.rs"
   - "fw:examples/orders-demo"
   - "fw:go/examples/orders-demo"
 ---
@@ -41,10 +45,12 @@ what its author expected. The write path relies on PostgreSQL's own behaviour at
 - **Migrations, `CHECK` constraints, the client filter in every query and checked SQL** all meet the
   real schema only on a real server.
 
-Both languages make this cheap. Go starts one embedded PostgreSQL per test binary and gives each test
-its own database cloned from a template, so tests run in parallel and need no Docker. Java starts a
-container per test class. The price is a slower first start, which is far less than the price of a
-test suite that passes while the service loses events.
+All three languages make this cheap. Go and Java both run an embedded PostgreSQL 18 per test binary or
+JVM and give each test or test class its own isolated database, so tests need **no Docker** by default.
+Rust (`fw-test`) shares one PostgreSQL 18 and one Redis server per test binary (from
+`FW_TEST_DATABASE_URL` / `FW_TEST_REDIS_URL` or Testcontainers) and gives each test a fresh database. The
+price is a slower first start, which is far less than the price of a test suite that passes while the
+service loses events.
 
 ## What to test at which level
 
@@ -97,38 +103,49 @@ provider) and `locks/lockstest` (the lock driver contract suite).
 </TabItem>
 <TabItem label="Java">
 
-JUnit 5 and AssertJ, with Testcontainers (one container per test class). A test needs Docker.
-`TestClient` is in `framework-http`'s ordinary jar; the rest are published as test-jars.
+JUnit 6 and AssertJ. `PostgresFixture` starts one embedded PostgreSQL 18 per JVM (Zonky `embedded-postgres`,
+**no Docker needed**; or uses `FW_TEST_DATABASE_URL` when set) and gives each test class an isolated database.
+`RedisFixture` prefers `FW_TEST_REDIS_URL`, then a local `redis-server` or `valkey-server` on `PATH` (no
+Docker needed), falling back to Testcontainers only if neither is installed.
+
+All external test fixtures live in a single plain test-scoped JAR, **`framework-testing`** — no
+`<type>test-jar</type>` classifier is needed anywhere. In-process test helpers (`TestClient`, `AuthTesting`,
+`OpenApiTesting`, `OutboxTesting`, `ReceiverTesting`) ship in the main JARs of the modules they belong to:
 
 | Helper | Artifact | Gives you |
 |---|---|---|
-| `TestClient`, `TestResponse` | `framework-http` (main) | the full HTTP pipeline in-process, no socket |
-| `PostgresFixture` | test-jar of `framework-database` | a real PostgreSQL 18 for one test class |
-| `RedisFixture` | test-jar of `framework-redis` | a real Redis for one test class |
-| `FakePlatform`, `ReceiverTesting` | test-jar of `framework-flowcatalyst` | an in-process stand-in for the platform; signed dispatch and scheduled-job deliveries for the receivers, built from your outbox rows |
-| `LockStoreContract`, `AdjustableClock` | test-jar of `framework-locks` | the lock driver contract suite; a movable monotonic clock |
-| `AuthTesting`, `TestOidcProvider` | test-jar of `framework-auth` | a real session cookie; a test OIDC provider |
-| `Respellings` | test-jar of `framework-auth` | for testing a verifier of your own against the [token spelling contract](/framework/specs/token-spelling/): every other spelling of a base64url value (`of`: another last character for the same bytes, padding, the standard alphabet, whitespace and line breaks), changes that certainly alter the value (`tampered`), and a signed part re-spelled and signed again (`resigned`), which a lenient decoder would accept |
+| `PostgresFixture` | `framework-testing` | an embedded PostgreSQL 18 database for one test class (zero Docker) |
+| `RedisFixture` | `framework-testing` | a real Redis for one test class (`FW_TEST_REDIS_URL`, local binary, or Testcontainers) |
+| `FakePlatform` | `framework-testing` | an in-process stand-in for the FlowCatalyst platform (token, sync, and job callback endpoints) |
+| `TestOidcProvider`, `E2eLauncher` | `framework-testing` | a test OIDC provider and the Playwright E2E backend launcher |
+| `TestClient`, `TestResponse`, `OpenApiTesting` | `framework-http` | the full Vert.x HTTP pipeline in-process (no socket) and OpenAPI drift checks |
+| `AuthTesting` | `framework-http` | a real session cookie in the configured store (requires `APP_ENV=test`) |
+| `OutboxTesting` | `framework-data` | typed assertions over committed `outbox_messages` rows (`assertEmitted`, `eventsOf`, `auditLogs`) |
+| `ReceiverTesting` | `framework-flowcatalyst` | signed dispatch and scheduled-job deliveries for the receivers, built from your outbox rows |
 
-Dependencies for a test-jar (the BOM import manages the version, see [Getting
-started](/framework/getting-started/)):
+Add `framework-testing` as an ordinary test dependency (the BOM or `framework-app-parent` manages the
+version; see [Getting started](/framework/getting-started/)):
 
 ```xml
 <dependency>
   <groupId>io.flowcatalyst.framework</groupId>
-  <artifactId>framework-database</artifactId>
-  <type>test-jar</type>
-  <scope>test</scope>
-</dependency>
-<dependency>
-  <groupId>org.testcontainers</groupId>
-  <artifactId>testcontainers-postgresql</artifactId>
+  <artifactId>framework-testing</artifactId>
   <scope>test</scope>
 </dependency>
 ```
 
-This combination (the test-jar plus `testcontainers-postgresql`) has been resolved and run from a scratch
-application outside the framework's build.
+</TabItem>
+<TabItem label="Rust">
+
+The `fw-test` workspace crate provides one shared PostgreSQL 18 server and one shared Redis server per
+test binary, with isolation per test so `#[tokio::test]` cases run in parallel:
+
+- **PostgreSQL:** `fw_test::postgres().await?` returns a `&'static PgServer` (from `FW_TEST_DATABASE_URL`
+  or a `postgres:18-alpine` Testcontainers instance cleaned up on process exit). Call
+  `server.fresh_database().await?` for a `TestDatabase` (`name`, `url`, `jdbc_url`, `username`, `password`)
+  with a unique database name per test.
+- **Redis:** `fw_test::redis().await?` returns a `&'static RedisServer` (from `FW_TEST_REDIS_URL` or a
+  `redis:8-alpine` container). Call `server.unique_prefix()` for a per-test key prefix (`fwtest:<pid>:<n>:`).
 
 </TabItem>
 </LangTabs>
@@ -191,6 +208,7 @@ From `examples/orders-demo`'s `OrdersDemoTest`:
 
 ```java
 static PostgresFixture pg;
+Running<OrdersDemo.Services> running;
 
 @BeforeAll
 static void startPostgres() {
@@ -205,33 +223,37 @@ static void stopPostgres() {
 @BeforeEach
 void start() {
   pg.reset();
-  app =
-      OrdersDemo.builder()
-          .configDirectory(Path.of("config"))
-          .environment(
-              Map.of(
-                  "DATABASE_INSTANCES_MAIN_URL", pg.jdbcUrl(),
-                  "DATABASE_INSTANCES_MAIN_USERNAME", pg.username(),
-                  "DATABASE_INSTANCES_MAIN_PASSWORD", pg.password()))
-          .instantSource(() -> NOW)
-          .start();
+  running =
+      OrdersDemo.start(
+          AppOptions.builder()
+              .configDirectory(Path.of("config"))
+              .environment(
+                  Map.of(
+                      "APP_ENV", "test",
+                      "DATABASE_INSTANCES_MAIN_URL", pg.jdbcUrl(),
+                      "DATABASE_INSTANCES_MAIN_USERNAME", pg.username(),
+                      "DATABASE_INSTANCES_MAIN_PASSWORD", pg.password()))
+              .instantSource(() -> NOW)
+              .build());
 }
 
 @AfterEach
 void stop() {
-  app.close();
+  running.close();
 }
 ```
 
-- `builder.environment(Map)` replaces the process environment, so tests never read the real one
+- `AppOptions.builder().environment(Map)` replaces the process environment, so tests never read the real one
   ([Configuration](/framework/core/config/)). It also supplies `APP_ENV`: when the map has no
   `APP_ENV`, the environment is `local`, and `local` (like `test`) **reads `config/secrets.local.yaml`**
   from the config directory. With `configDirectory(Path.of("config"))` a test therefore reads the
   developer's own secrets file unless the map sets `APP_ENV` to something else (a name for which that
   file is ignored, such as `ci`), or the test points `configDirectory` at a directory of its own.
   Include an `APP_ENV` entry in the map to make the config the same on every machine.
-- `builder.instantSource(() -> NOW)` fixes the clock; event times and audit rows follow it.
-  `builder.monotonicClock(...)` does the same for locks and timeouts.
+- `AppOptions.builder().instantSource(() -> NOW)` fixes the clock; event times and audit rows follow it.
+  `monotonicClock(...)` does the same for locks and timeouts.
+- `running.services()` gives you the typed record of services returned by your build function (`db()`,
+  `useCases()`, `orders()`, etc.) with no service-locator lookups.
 - `pg.reset()` drops and recreates the `public` schema, so each test starts clean and migrations re-run
   on `start()`.
 - `PostgresFixture` also has `jdbcUrl(database)`, `execute(sql)`, `createDatabase(name)` and
@@ -322,13 +344,14 @@ Calls: `get`, `post`, `put`, `patch`, `delete`, `request(Method, target)`, then 
 `body()`, `json(Class)` and `tree()`. `TestClient.of` compiles the routes, so duplicate routes and
 routes needing a missing `ContextResolver` fail there as `StartupException`.
 
-**Signed-in requests.** With `AuthModule` listed, `AuthTesting.of(app).cookie(principal)` gives a real
-session cookie in the configured store, and `TestOidcProvider` mints platform access tokens and plays the
-platform for the login flow. See [Sessions and login](/framework/web/sessions-and-login/).
+**Signed-in requests.** With `Auth.Service auth`, `AuthTesting.of(auth).cookie(principal)` gives a real
+session cookie in the configured store (requires `APP_ENV=test`), and `TestOidcProvider` (in
+`framework-testing`) mints platform access tokens and plays the platform for the login flow. See
+[Sessions and login](/framework/web/sessions-and-login/).
 
 For a real socket on a free port (virtual-thread behaviour, body limits, health endpoints, graceful
-shutdown) start the app with `JettyHttpModule` and `HTTP_PORT=0`, and read the port from
-`app.get(HttpServer.class).port()`; `framework-http-jetty`'s own tests show the pattern.
+shutdown) start the app with `Http.serve(boot, routes)` and `HTTP_PORT=0`, and read the port from
+the returned `HttpServer.port()`; `framework-http`'s own tests show the pattern.
 
 </TabItem>
 </LangTabs>
@@ -413,56 +436,38 @@ framework's three lock drivers are tested this way.
 ## Replacing a service
 
 Sometimes a test needs a collaborator that is not real: a service that would call the outside world, or
-one that should fail on purpose. Prefer passing the fake to the object under test; replace a service
-in the running application only when the object is built deep inside a module.
+one that should fail on purpose. Neither Go nor Java uses a DI container or service locator — you wire
+services linearly in your own build function, so replacing a collaborator in a test is ordinary
+constructor or parameter injection.
 
 <LangTabs>
 <TabItem label="Go">
 
-Go has no service container to override. Dependencies are passed to constructors, so a test builds the
-object under test with a fake or a real collaborator: `orders.NewService(runner, ids, events)` takes
-whatever runner you built on a test database. Set the clock with `fw.WithClock` and the environment with
-`fw.WithEnvironment`, and use the real database (`fwtest.NewDatabase`) rather than a fake.
+Dependencies are passed to constructors, so a test builds the object under test with a fake or a real
+collaborator: `orders.NewService(runner, ids, events)` takes whatever runner you built on a test
+database. Set the clock with `fw.WithClock` and the environment with `fw.WithEnvironment`, and use the
+real database (`fwtest.NewDatabase`) rather than a fake.
 
 </TabItem>
 <TabItem label="Java">
 
-`AppBuilder.override(type, instance)` replaces the service a module provides for `type`. The module's
-provider is not run, and every lookup of `type` gets your instance, including other providers that ask
-for it. From `framework-core`'s `OverrideTest`:
+Because Java uses the same linear Declare → Build style (`App.create(options)` → `app.start(boot -> ...)`),
+there is no service container to override. Pass test collaborators or a customizer callback straight into
+your `start(...)` helper, or construct the class under test directly:
 
 ```java
-FakeMailer fake = new FakeMailer();
-try (App app = builder("test").module(mailModule()).override(Mailer.class, fake).start()) {
-  assertThat(app.get(Mailer.class)).isSameAs(fake);
-  // Another provider that asked for Mailer got the override too.
-  assertThat(app.get(Notifier.class).mailer()).isSameAs(fake);
-  assertThat(providerRuns).hasValue(0);
-}
+// Pass a customizer to your app's start helper (as OrdersE2e does):
+Running<OrdersWeb.Services> running =
+    OrdersWeb.start(
+        AppOptions.builder().configDirectory(Path.of("config")).environment(env).build(),
+        auth -> auth.rateLimit(switchable));
 ```
 
-where `builder("test")` is `App.builder().configDirectory(dir).environment(Map.of("APP_ENV", "test"))`.
-
-- **Test mode is `APP_ENV=test`** in the environment the builder reads. With any override in another
-  environment, including the default `local`, `start()` (and `launch`) fails with a `StartupException`
-  before any module is registered: an override can never reach a deployed application. `test`, like
-  `local`, also reads `config/secrets.local.yaml` (see the note on `APP_ENV` above).
-- Override the **type modules look up** (`Mailer`, not `SmtpMailer`): overriding a type no module
-  provides fails start-up, because it would otherwise change nothing. The framework's own types
-  (`Config`, `InstantSource`, `Ids`, `MonotonicClock`) cannot be overridden; use `instantSource(...)`,
-  `monotonicClock(...)` and `environment(...)`.
-- Overriding one type twice, or with an instance of the wrong type, throws `IllegalArgumentException` at
-  once.
-- The application does **not** close an override at shutdown; the test owns it. Each override is logged
-  at WARN.
-- Commands started with `launch` see the overrides too.
-
-Driver names are unique per capability, so a framework *driver* cannot be replaced by name, and the
-framework's registries (`Locks`, `Databases`, `RedisConnections`) cannot be built around a fake either;
-configure a test instance instead (a memory lock store). Other techniques are often simpler: construct the
-object under test yourself (`OrdersDemoTest` builds `new OrderUseCases(...)` with a different repository and
-conflict policy, taking `Databases`, `Events` and `Ids` from the running app), start fewer modules, or use
-the real thing in a container.
+Or build the object under test yourself (`OrdersDemoTest` builds `new OrderUseCases(...)` with a
+different repository and conflict policy, taking `db()`, `events()` and `ids()` from
+`running.services()`). Set the clock with `AppOptions.builder().instantSource(...)` /
+`monotonicClock(...)`, the environment with `environment(...)`, and configure test instances (such as a
+memory lock store) rather than mocking databases or registries.
 
 </TabItem>
 </LangTabs>
@@ -471,19 +476,52 @@ the real thing in a container.
 
 - **Reading the developer's secrets in a test.** `local` and `test` both read
   `config/secrets.local.yaml`, and when the environment map has no `APP_ENV`, it is `local`. Set
-  `APP_ENV` in the map you pass (`fw.WithEnvironment` or `builder.environment`), or point the test at a
-  config directory of its own, so the test behaves the same on every machine.
+  `APP_ENV` in the map you pass (`fw.WithEnvironment` or `AppOptions.builder().environment`), or point the
+  test at a config directory of its own, so the test behaves the same on every machine.
 - **Forgetting `fwtest.Main` (Go).** `fwtest.NewDatabase` fails the test and tells you to add it to
   `TestMain`.
 - **Expecting Redis tests to skip.** Without `redis-server`, `valkey-server` or `FW_TEST_REDIS_URL`, a
-  Go test that asks for Redis fails, on purpose: Redis tests need real Lua semantics. Java tests need
-  Docker for the same reason.
+  Go test that asks for Redis fails, on purpose: Redis tests need real Lua semantics. Java's `RedisFixture`
+  uses `FW_TEST_REDIS_URL`, a local `redis-server`/`valkey-server`, or Testcontainers as a fallback.
 - **Pointing tests at the platform's development database.** A `FW_TEST_DATABASE_URL` on port 15432 is
   refused, and no helper binds port 8080.
 - **Reading the clock in your code.** A test can only fix time if the code takes it from the injected
-  clock (`fw.WithClock` and `fwtest.NewClock` in Go, `instantSource(...)` in Java). Code that reads the
-  system clock produces event times and audit rows a test cannot predict.
-- **Overriding a service outside test mode (Java).** `override` is refused unless `APP_ENV` is `test`,
-  and overriding an implementation class instead of the type modules look up fails start-up.
+  clock (`fw.WithClock` and `fwtest.NewClock` in Go, `AppOptions.builder().instantSource(...)` in Java).
+  Code that reads the system clock produces event times and audit rows a test cannot predict.
 - **Mocking the repository to test a use case.** It hides the version check, the client filter and the
   rollback, which are what the test is for. Use the real repository on a test database.
+
+## API at a glance
+
+<LangTabs>
+<TabItem label="Go">
+
+| Group | Symbol | Purpose |
+|---|---|---|
+| Databases & Redis | `fwtest.Main(m, fwtest.Template(...))`, `fwtest.NewDatabase(t)`, `fwtest.NewRedis(t)` | Embedded PostgreSQL 18 (cloned per test) and Redis with per-test prefix |
+| Time & Ports | `fwtest.NewClock(start)` (`Set`, `Advance`), `fwtest.FreePort()` | Deterministic clock and free localhost ports |
+| HTTP & OpenAPI | `fwtest.NewClient(handler)` (`As`, `WithBearer`, `SameOrigin`, `AssertOK`, `AssertError`, `DecodeJSON[T]`), `fwtest.OpenAPI(t, web)` | In-memory HTTP test client with cookie jar and OpenAPI drift check |
+| Use cases & Outbox | `usecasetest.AssertEmitted[E]`, `OutboxEvents[E]`, `AssertNoneEmitted`, `AuditLogs`, `Repository`, `Begin` | Typed outbox/audit assertions and repository contract suite |
+| Auth & Platform | `authtest.Start(clock)`, `fakeplatform.Start()`, `JobFromOutbox`, `Deliver`, `DeliverTo` | Test OIDC provider, session cookies, and signed platform deliveries |
+
+</TabItem>
+<TabItem label="Java">
+
+| Group | Symbol | Purpose |
+|---|---|---|
+| Databases & Redis | `PostgresFixture` (`start`, `reset`, `query`), `RedisFixture` (`framework-testing`) | Embedded PostgreSQL 18 (zero Docker) and local/Testcontainers Redis fixtures |
+| HTTP & OpenAPI | `TestClient.of(routes[, resolver])`, `TestResponse`, `OpenApiTesting.assertCommitted` / `assertBuilds` (`framework-http`) | In-process Vert.x HTTP pipeline client and OpenAPI drift check |
+| Use cases & Outbox | `OutboxTesting.assertEmitted`, `eventsOf`, `assertNoneEmitted`, `auditLogs` (`framework-data`) | Typed assertions over committed `outbox_messages` rows |
+| Auth & Platform | `AuthTesting.of(auth).cookie(...)`, `TestOidcProvider`, `FakePlatform`, `ReceiverTesting.deliver` | Session cookies, OIDC provider, and signed dispatch/event deliveries |
+| Options & Clocks | `AppOptions.builder().environment(...)`, `instantSource(...)`, `monotonicClock(...)` (`framework-core`) | Isolated test environments and controllable clocks for linear `App.create` builds |
+
+</TabItem>
+<TabItem label="Rust">
+
+| Group | Symbol | Purpose |
+|---|---|---|
+| PostgreSQL | `fw_test::postgres()`, `PgServer::fresh_database()`, `TestDatabase` (`url`, `jdbc_url`, `name`) | Shared PostgreSQL 18 per test binary (`FW_TEST_DATABASE_URL` or Testcontainers), fresh DB per test |
+| Redis | `fw_test::redis()`, `RedisServer::url()`, `RedisServer::unique_prefix()` | Shared Redis per test binary (`FW_TEST_REDIS_URL` or Testcontainers) with per-test key prefix |
+
+</TabItem>
+</LangTabs>

@@ -14,7 +14,7 @@ sources:
   - "go:clients/laravel-sdk/src/Auth/Support/JwtSignature.php, IdTokenValidator.php"
   - "go:clients/typescript-sdk/src/fastify/oidc/discovery.ts"
   - "fw:go/auth/jwt.go (origin/main)"
-  - "fw:framework-auth/src/main/java/io/flowcatalyst/framework/auth/Jwt.java (origin/main)"
+  - "fw:framework-http/src/main/java/io/flowcatalyst/framework/auth/Jwt.java (origin/main)"
 ---
 
 import { TabItem } from '@astrojs/starlight/components';
@@ -76,14 +76,21 @@ to the application. Then, under **OAuth clients**:
     refresh, revoke, userinfo, logout URL).
   </TabItem>
   <TabItem label="Java">
-    The application framework's `AuthModule` (`framework-auth`) is the Java relying party:
+    The application framework's `Auth` (`framework-http`) with `DatabaseSessionStore` (`framework-data`) is the Java relying party:
     ```java
-    .module(new AuthDatabaseModule())
-    .module(AuthModule.builder()
+    // Declare:
+    DatabaseSessionStore.declare(app);
+    Auth.declare(app);
+
+    // Build:
+    DatabaseSessionStore sessions = DatabaseSessionStore.build(boot, db);
+    Auth.builder(boot)
+        .sessions(sessions)
         .application(new ApplicationCode("orders"))
         .permissions(PermissionMapper.scopes().and(PermissionMapper.byRole(Map.of(
             "orders:clerk", Set.of("orders:sales:order:view")))))
-        .build())
+        .build()
+        .mount(http);
     ```
     Configuration: `AUTH_ISSUER`, `AUTH_CLIENT_ID`, `AUTH_CLIENT_SECRET` (confidential only),
     `AUTH_PUBLIC_BASE_URL`. Endpoints: `/auth/login`, `/auth/callback`, `/auth/session`,
@@ -155,7 +162,7 @@ framework verify, from their source:
 | Relying party | Verifies |
 |---|---|
 | PHP SDK (Laravel bridge) | `RS256` and `EdDSA` (it needs `ext-sodium`). It refuses `ML-DSA-65` with a message that says to use `RS256` or `EdDSA`. |
-| Application framework, Go (`auth` module) and Java (`framework-auth`) | `RS256` only. Leave the client on `RS256`. |
+| Application framework, Go (`auth` module) and Java (`framework-http` `Auth`) | `RS256` only. Leave the client on `RS256`. |
 | TypeScript SDK (Fastify plugin) | Verification is by the `jose` library with no algorithm restriction, so it accepts what the installed `jose` version supports for the key in the platform's JWKS. It has not been checked end to end against `EdDSA` or `ML-DSA-65` tokens. |
 
 For other libraries, check the library's own documentation. The signing keys and their rotation are

@@ -3,10 +3,10 @@ title: "Your first service on the framework"
 description: "A guided tour of a small orders service on the application framework, in Java or Go: the application and its modules, a use case that writes its change and event in one transaction, a typed HTTP operation in the OpenAPI document, a receiver for platform deliveries, and the single-page application, with the configuration to run it."
 sources:
   - "go:docs/releasing.md (Published artifacts; Java SDK (GitHub Packages))"
-  - "fw:examples/orders-demo (OrdersDemo, OrdersModule, OrderUseCases, OrdersApi, OrdersApiModule, OrdersSpaModule, config/application.yaml)"
+  - "fw:examples/orders-demo (OrdersDemo, OrdersWeb, OrderUseCases, OrdersApi, config/application.yaml)"
   - "fw:go/examples/orders-demo (main.go, ordersweb/app.go, orders/usecases.go, orders/api.go)"
   - "fw:docs/go/orders-showcase.md"
-  - "fw: git tags (v0.2.2, go/v0.4.4, go/flowcatalyst/v0.3.5, go/ui/v0.6.0)"
+  - "fw: git tags (v0.4.3, go/v0.7.0, go/flowcatalyst/v0.5.0, go/ui/v0.8.0, go/ui/fwui/v0.2.0, go/fwcli/v0.3.2)"
 ---
 
 import { TabItem } from '@astrojs/starlight/components';
@@ -14,13 +14,14 @@ import LangTabs from '../../../components/LangTabs.astro';
 
 The [application framework](/framework/) is for building **business services** that live beside the
 platform: their own database, their own HTTP API and screens, and FlowCatalyst for events, delivery,
-identity and configuration. Java is the reference implementation; Go is an interchangeable one (a Go
-service can take over a Java service's database, because both write the same tables, outbox rows and
-ids).
+identity and configuration. Go, Java and Rust are equal peer implementations of the same written
+contracts (a service in one language can take over another's database, because all write the same
+tables, outbox rows and ids).
 
-This tutorial walks through a shortened **orders** service, the framework's own `orders-demo`
-example, piece by piece. Each piece is real code from the example; the example itself is the
-complete, runnable version.
+To scaffold a runnable Go or Java service right away with `fw new` (default port `8092`), see
+[Start a service with fw new](/framework/new-service/). This tutorial walks through a shortened
+**orders** service, the framework's own `orders-demo` example, piece by piece. Each piece is real
+code from the example; the example itself is the complete, runnable version.
 
 ```mermaid
 flowchart LR
@@ -36,21 +37,23 @@ flowchart LR
 
 <LangTabs>
   <TabItem label="Go">
-    Go 1.27. The core module is `github.com/flowcatalyst/framework/go` (current tag `go/v0.4.4`):
+    Go 1.27. The core module is `github.com/flowcatalyst/framework/go` (current tag `go/v0.7.0`):
     ```sh
-    go get github.com/flowcatalyst/framework/go@v0.4.4
+    go get github.com/flowcatalyst/framework/go@v0.7.0
     ```
     The FlowCatalyst module (`github.com/flowcatalyst/framework/go/flowcatalyst`, receivers and sync)
-    is a separate Go module with its own tags (current `go/flowcatalyst/v0.3.5`):
-    `go get github.com/flowcatalyst/framework/go/flowcatalyst@v0.3.5`.
+    is a separate Go module with its own tags (current `go/flowcatalyst/v0.5.0`):
+    `go get github.com/flowcatalyst/framework/go/flowcatalyst@v0.5.0`. To scaffold a new service in
+    one command (default port `8092`), run `go run github.com/flowcatalyst/framework/go/fwcli/cmd/fw@v0.3.2 new ...`.
   </TabItem>
   <TabItem label="Java">
-    JDK 25 and Maven 3.9. The framework is published to GitHub Packages (`framework-bom`, current
-    release `0.2.2`; reading needs a GitHub token with `read:packages`). The FlowCatalyst module
-    also needs the platform's Java SDK, which is published from 0.0.30 to the platform repository's GitHub
-    Packages Maven registry (`https://maven.pkg.github.com/flowcatalyst/flowcatalyst`, same token): add that repository, or build the tag
-    `java-sdk/v0.0.31` into your local Maven repository. The
-    [framework's getting-started page](/framework/getting-started/) has the details.
+    JDK 25 and Maven 3.9. The framework is published to GitHub Packages (`framework-app-parent` or
+    `framework-bom`, current release `0.4.3`; reading needs a GitHub token with `read:packages`).
+    `framework-flowcatalyst` brings `framework-data`, `framework-http`, and `framework-core`, and
+    also needs the platform's Java SDK from `https://maven.pkg.github.com/flowcatalyst/flowcatalyst`
+    (same token). To scaffold a new Java 25 service in one command (default port `8092`), run
+    `go run github.com/flowcatalyst/framework/go/fwcli/cmd/fw@v0.3.2 new --lang java ...`. The
+    [framework's getting-started page](/framework/getting-started/) has the full setup.
   </TabItem>
 </LangTabs>
 
@@ -93,34 +96,25 @@ auto-configuration: what is not listed does not run.
   </TabItem>
   <TabItem label="Java">
     ```java
-    public static AppBuilder builder() {
-      return App.builder()
-          .module(new DatabaseModule())      // PostgreSQL, migrations
-          .module(new OutboxModule())        // outbox_messages in this database
-          .module(new UseCaseModule())       // the write path
-          .module(new OrdersModule());       // the service's own module
+    public static void declare(App app) {
+      Databases.declare(app);              // PostgreSQL, migrations
+      UseCases.declare(app);               // outbox_messages + write path
+      MigrationSet.contribute(app.module("orders"), OrdersDemo.class, "db/migration/orders");
     }
 
-    try (App app = builder().shutdownHook(true).start()) { ... }
-    ```
-    A module contributes its migrations and its services:
-    ```java
-    public final class OrdersModule implements Module {
-      public static final String ID = "orders";
-
-      @Override public String id() { return ID; }
-
-      @Override
-      public void register(AppBuilder app) {
-        MigrationSet.contribute(app, OrdersModule.class, "db/migration/orders");
-        app.provide(OrderUseCases.class, lookup -> new OrderUseCases(
-            new OrderRepository(),
-            lookup.get(Databases.class).defaultInstance(),
-            lookup.get(Events.class),
-            lookup.get(Ids.class),
-            OrderUseCases.Policies.defaults()));
-      }
+    public static Services build(Boot boot) {
+      Databases databases = Databases.build(boot);
+      Database db = databases.defaultInstance();
+      UseCases useCases = UseCases.build(boot, db);
+      Events events = Events.create(boot);
+      OrderUseCases orders = new OrderUseCases(
+          new OrderRepository(), db, events, boot.ids(), OrderUseCases.Policies.defaults());
+      return new Services(databases, db, useCases, events, orders);
     }
+
+    App app = App.create("orders-demo", AppOptions.builder().shutdownHook(true).build());
+    declare(app);
+    try (Running<Services> running = app.start(OrdersDemo::build)) { ... }
     ```
   </TabItem>
 </LangTabs>
@@ -233,7 +227,8 @@ and writes the service's OpenAPI document, so the document cannot drift from the
         if err != nil {
             return OrderView{}, err
         }
-        return a.view(ctx, cx, done.Event().OrderID.String())
+        ev, _ := done.Event()
+        return a.view(ctx, cx, ev.OrderID.String())
     }
     ```
   </TabItem>
@@ -248,18 +243,18 @@ and writes the service's OpenAPI document, so the document cannot drift from the
             .permission(MANAGE)
             .build();
 
-    // in the API module's boot()
-    routes.bind(OrdersApi.PLACE, r -> then(
-        useCases.run(orders.placeOrder(), r.context(), new PlaceOrder(r.body().customer())),
-        placed -> view(repository, db, r.context(), placed.orderId())));
+    // in build(Boot):
+    routes.bind(OrdersApi.PLACE, r ->
+        useCases.run(orders.placeOrder(), r.context(), new PlaceOrder(r.body().customer()))
+            .fold(placed -> view(repository, db, r.context(), placed.orderId()), Outcome::failed));
     ```
   </TabItem>
 </LangTabs>
 
 A failed use case answers with its error kind and code (`400 CUSTOMER_REQUIRED`, `403`, `409
 STALE_AGGREGATE`), in the same error envelope the platform uses. The permission (`MANAGE`) is checked
-against the request's context, which the **auth module** fills from a session cookie or a platform
-bearer token: see [sign users in](/start/sign-in-users/) for wiring `AuthModule` / `auth.Declare` to
+against the request's context, which the **auth capability** fills from a session cookie or a platform
+bearer token: see [sign users in](/start/sign-in-users/) for wiring `Auth.declare` / `auth.Declare` to
 your login client, and [typed operations and OpenAPI](/framework/web/typed-operations-and-openapi/).
 
 ## 4. A receiver for platform deliveries
@@ -284,9 +279,13 @@ handler as the application's **service principal**, with the delivered message a
   </TabItem>
   <TabItem label="Java">
     ```java
-    // in your module's boot(); list FlowCatalystModule in the application
-    Receivers receivers = app.get(Receivers.class);
-    receivers.onDispatch("orders:billing:invoice:paid", (Context ctx, DispatchDelivery d) -> {
+    // declare: FlowCatalyst.declare(app);
+    // in build(Boot):
+    FlowCatalyst.Service fc = FlowCatalyst.builder(boot)
+        .database(db)
+        .routes(routes)
+        .build();
+    fc.receivers().onDispatch("orders:billing:invoice:paid", (Context ctx, DispatchDelivery d) -> {
       d.once(db, "mark-paid", tx -> markPaid(tx, d.jobId()));   // at most once per job
       return DispatchResult.ack();
     });
@@ -320,14 +319,8 @@ service's OpenAPI document.
   </TabItem>
   <TabItem label="Java">
     ```java
-    public final class OrdersSpaModule implements Module {
-      @Override public String id() { return "orders-spa"; }
-
-      @Override
-      public void boot(App app) {
-        app.get(Routes.class).forModule("orders-spa").spa(Spa.classpath("fw-spa").build());
-      }
-    }
+    // in build(Boot):
+    routes.forModule("orders-spa").spa(Spa.classpath("fw-spa").build());
     ```
   </TabItem>
 </LangTabs>
@@ -359,4 +352,4 @@ checked SQL, an admin area, and tests against a real PostgreSQL. Java: `examples
   [the write path](/framework/core/write-path/), [HTTP](/framework/web/http/),
   [sessions and login](/framework/web/sessions-and-login/),
   [the FlowCatalyst module](/framework/flowcatalyst/module/).
-- Decision: [Java is the reference, Go is interchangeable](/decisions/0044-framework-java-reference-go-interchangeable/).
+- Decision: [Go, Java and Rust as equal interchangeable peers](/decisions/0044-framework-java-reference-go-interchangeable/).

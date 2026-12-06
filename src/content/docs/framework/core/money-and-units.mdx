@@ -4,7 +4,7 @@ description: "Exact decimals, money in a currency with allocation and exchange r
 sources:
   - "fw:docs/contracts/measure.md"
   - "fw:docs/money-and-units-plan.md"
-  - "fw:framework-measure/src/main/java/io/flowcatalyst/framework/measure"
+  - "fw:framework-core/src/main/java/io/flowcatalyst/framework/measure"
   - "fw:go/decimal"
   - "fw:go/money"
   - "fw:go/units"
@@ -69,9 +69,8 @@ Compare money with `Equal`, not `==`.
 </TabItem>
 <TabItem label="Java">
 
-The module is `framework-measure`, with packages `io.flowcatalyst.framework.measure.money` and
-`io.flowcatalyst.framework.measure.units`. It depends on nothing but the JDK. The typed-operation
-mapper in `framework-http` depends on it and puts the types on the wire.
+The packages `io.flowcatalyst.framework.measure.money` and `io.flowcatalyst.framework.measure.units`
+live in `framework-core`. The typed-operation mapper in `framework-http` puts the types on the wire.
 
 </TabItem>
 </LangTabs>
@@ -436,8 +435,8 @@ checked there too (`TestMeasureValuesRoundTripThroughPostgres`).
 
 ## Common mistakes
 
-- **Comparing with `==` in Go.** A `Decimal` holds a pointer to its digits, so `==` on a `Decimal` or a
-  `Money` compares pointers, not values. Use `Equal` (or `Cmp`).
+- **Comparing with `==` in Go.** `Decimal` is uncomparable, so `==` on a `Decimal`, `Money` or
+  `Quantity` is a compile error. Use `Equal` (or `Cmp`).
 - **Comparing `BigDecimal` with `equals` in Java.** `BigDecimal.equals` also compares the scale, so `2.0`
   and `2.00` are not equal; use `compareTo`. `Money` itself compares numerically.
 - **Expecting quantities in different units to be equal.** `1000 GRM` and `1 KGM` compare equal with
@@ -458,3 +457,26 @@ checked there too (`TestMeasureValuesRoundTripThroughPostgres`).
   integers and refuses a float.
 - **Converting currencies without keeping the rate.** Store the rate you used, and its date, next to the
   converted amount, so the conversion can be explained later.
+
+## API at a glance
+
+<LangTabs>
+<TabItem label="Go">
+
+| Group | Symbol | Purpose |
+|---|---|---|
+| Money | `money.Parse(amount, code)` / `MustParse`, `money.FromMinorUnits`, `money.Zero` | Construct exact decimal money values with ISO 4217 currencies |
+| Money math | `m.Add`, `m.Sub`, `m.Mul`, `m.Allocate(ratios...)`, `m.Convert(target, rate)` | Currency-checked arithmetic, lossless allocation, and FX conversion |
+| Units | `units.ParseQuantity(amount, unit)` / `MustParseQuantity`, `q.In(unit)`, `q.Add`, `q.Sub` | Dimension-safe physical quantities and conversions |
+
+</TabItem>
+<TabItem label="Java">
+
+| Group | Symbol | Purpose |
+|---|---|---|
+| Money | `Money.of(amount, Currency.of(code))`, `Money.ofMinorUnits(...)`, `Money.zero(...)` (`framework-core`) | Construct exact `BigDecimal` money values with ISO 4217 currencies |
+| Money math | `m.add`, `m.subtract`, `m.multiply`, `m.allocate(...)`, `m.convert(target, rate)` | Currency-checked arithmetic, lossless allocation, and FX conversion |
+| Units | `Quantity.of(amount, Unit.of(code))`, `q.in(unit)`, `q.add`, `q.subtract` | Dimension-safe physical quantities and conversions |
+
+</TabItem>
+</LangTabs>

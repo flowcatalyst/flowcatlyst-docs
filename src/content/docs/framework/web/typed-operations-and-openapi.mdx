@@ -101,7 +101,7 @@ PlaceOrderOp = httpfw.Post[PlaceOrderBody, OrderView]("/api/orders", placeOrderR
 validator and the response type. A response of `httpfw.NoBody` is `204`.
 
 - The id is `[a-z][A-Za-z0-9]*` and unique (it becomes the TypeScript function name). Tags are `[a-z][a-z0-9-]*`.
-- `Status` is 200, 201, 202 or 204. `Error(status, code, message)` documents an expected failure.
+- `Status` is 200, 201, 202 or 204. `Error(status, code, message)` (or `ErrorSpec(spec)` with a shared `usecase.ErrorSpec`) documents an expected failure.
 - `RequiresContext()` resolves the `fw.Context` and documents the security schemes and the 401 and 403.
   `Permission(p)` implies it, is enforced (`403 FORBIDDEN`) before anything about the request is read, and is
   written into the document as `x-fw-permission`.
@@ -113,8 +113,9 @@ validator and the response type. A response of `httpfw.NoBody` is `204`.
 
 Parameters are typed values: `httpfw.Path[int64]("id")`, `httpfw.Query[OrderStatus]("status")`, then
 `.Optional()`, `.Default(v)` or `.List()`. The type is a string, `int32`, `int64`, `bool` or a string type with
-`EnumValues()`. The handler reads them with `status.Value(in.Params)`. A missing or malformed parameter is one
-`400 VALIDATION` naming every bad one (`REQUIRED`, `INVALID`).
+`EnumValues()`. The handler reads them with `status.Value(in.Params)`; `fwvet`'s `opparams` analyzer
+flags any `Value(in.Params)` call for a parameter not declared on the bound operation. A missing or
+malformed parameter is one `400 VALIDATION` naming every bad one (`REQUIRED`, `INVALID`).
 
 </TabItem>
 <TabItem label="Java">
@@ -186,7 +187,7 @@ rt.Bind(httpfw.Handle(ListOrdersOp, a.list))
 ```
 
 A handler is `func(ctx context.Context, cx fw.Context, in httpfw.In[Body]) (Resp, error)`. `in.Body` is decoded
-and validated, `in.Params` holds the parsed parameters, `in.Request` is the request, and `in.Header` collects
+and validated, `in.Params` holds the parsed parameters, `in.Request` is the request, and `in.ResponseHeader` collects
 headers for the success response (`Location`, two `Set-Cookie`s). A returned `ServiceError` is answered with its
 envelope (a `*usecase.Error` passes straight through).
 
@@ -196,37 +197,36 @@ pointer field without it, so the document and the wire agree.
 </TabItem>
 <TabItem label="Java">
 
-Declare in `register`, bind in `boot`:
+Declare during declaration, bind in `build(Boot)`:
 
 ```java
-@Override
-public void register(AppBuilder app) {
-  OpenApi.declare(app, OrdersApi.LIST, OrdersApi.GET, OrdersApi.PLACE, OrdersApi.ADD_LINE, OrdersApi.CANCEL);
-  OpenApi.info(app, "orders-demo", "1");
-}
+// declare:
+Http.Declared http = Http.declare(app);
+OpenApi.declare(http.declarer(), OrdersApi.LIST, OrdersApi.GET, OrdersApi.PLACE, OrdersApi.ADD_LINE, OrdersApi.CANCEL);
+OpenApi.info(http.declarer(), "orders-demo", "1");
 ```
 
 ```java
+// build(Boot boot):
 routes.bind(OrdersApi.PLACE, r -> {
   Context context = r.context();
-  Outcome<OrderView> out =
-      then(
-          useCases.run(orders.placeOrder(), context, new PlaceOrder(r.body().customer())),
-          placed -> view(repository, db, context, placed.orderId()));
-  return out instanceof Outcome.Ok<OrderView> ok ? ok.header("Location", "/api/orders/" + ok.value().id()) : out;
+  return useCases.run(orders.placeOrder(), context, new PlaceOrder(r.body().customer()))
+      .fold(
+          placed -> {
+            Outcome<OrderView> out = view(repository, db, context, placed.orderId());
+            return out instanceof Outcome.Ok<OrderView> ok
+                ? ok.header("Location", "/api/orders/" + ok.value().id())
+                : out;
+          },
+          Outcome::failed);
 });
 ```
 
-A use case's failure passes straight through, because a `UseCaseError` is a `ServiceError`:
-
-```java
-private static <E extends DomainEvent> Outcome<OrderView> then(UseCaseResult<E> result, Step<E> next) throws Exception {
-  return switch (result) {
-    case UseCaseResult.Committed<E> c -> next.apply(c.event());
-    case UseCaseResult.Failed<E> f -> Outcome.failed(f.error());
-  };
-}
-```
+A use case's failure passes straight through via `UseCaseResult.fold`, because a `UseCaseError` is a
+`ServiceError` (and the 3-argument `fold(onCommitted, onUnchanged, onFailed)` handles idempotent
+no-change results explicitly). `framework-errorprone`'s `OperationParamDeclared` checker verifies at
+compile time that every `r.path(PARAM)` and `r.query(PARAM)` call refers to a parameter declared on
+the bound `Operation`.
 
 The handler gets an `OperationRequest`: `body()` (decoded and validated; `NoBody.VALUE` for none), `path(PARAM)`,
 `query(PARAM)`, `context()` and `raw()` (the `Request`, for headers). It returns an `Outcome`:
@@ -285,20 +285,24 @@ decode, validate and appear in the document.
 `httpfw/validate`:
 
 ```go
-placeOrderRules = validate.Of(
-	validate.FieldOf(func(b *PlaceOrderBody) *string { return &b.Customer }, validate.NotBlank(), validate.MaxLength(200)))
-addLineRules = validate.Of(
-	validate.FieldOf(func(b *AddLineBody) *string { return &b.SKU }, validate.NotBlank(), validate.MaxLength(64), validate.Pattern("[A-Z0-9][A-Z0-9-]*")),
-	validate.FieldOf(func(b *AddLineBody) *int32 { return &b.Quantity }, validate.Range[int32](1, 10_000)),
-	validate.FieldOf(func(b *AddLineBody) *int64 { return &b.UnitPriceCents }, validate.Range[int64](0, 100_000_000)))
+placeOrderRules = validate.For(func(v *validate.Validator[PlaceOrderBody], b *PlaceOrderBody) {
+	validate.Bind(v, &b.Customer, validate.NotBlank(), validate.MaxLength(domain.MaxCustomerLength))
+})
+addLineRules = validate.For(func(v *validate.Validator[AddLineBody], b *AddLineBody) {
+	validate.Bind(v, &b.SKU, validate.NotBlank(), validate.MaxLength(domain.MaxSKULength), validate.Pattern("[A-Z0-9][A-Z0-9-]*"))
+	validate.Bind(v, &b.Quantity, validate.Range[int32](1, 10_000))
+	validate.Bind(v, &b.UnitPriceCents, validate.Range[int64](0, 100_000_000))
+})
 ```
 
-**Naming a field.** `validate.FieldOf` takes a function that returns the address of a field
-(`&b.SKU`). The field's name in an error and in the document is read from that field's `json` tag
-when the validator is declared, so the name cannot disagree with the value that is checked, and you
-write no string. This matters because validators are written by copying a line: with a name written
-as text beside a getter, a copy where only one of the two was edited checks one field, reports
-another, and puts the wrong constraints in the document your clients are generated from.
+**Naming a field.** `validate.For` binds every field in one scope using `validate.Bind(v, &b.Field, ...)`
+(and `validate.BindOptional(v, &b.PtrField, ...)` for pointer fields, without repeating `validate.Ptr`).
+The single-field form `validate.FieldOf(func(b *Body) *T { return &b.Field }, ...)` inside `validate.Of(...)`
+also works. Both run once at declaration time on a probe value to read the field's `json` tag from its
+address, so the name cannot disagree with the value that is checked, and you write no string. This matters
+because validators are written by copying a line: with a name written as text beside a getter, a copy where
+only one of the two was edited checks one field, reports another, and puts the wrong constraints in the
+document your clients are generated from.
 
 `validate.Field("step", func(b Body) string { return string(b.Step) }, ...)` is the other form: the
 name as text and a getter that returns a value. Use it only for a value that is not the field as it
@@ -335,12 +339,13 @@ record PlaceOrderBody(String customer) {
 }
 ```
 
-In Java the name stays text (`"customer"`) beside the method reference, and nothing ties the two
-together: Java cannot read a record component's name from a method reference without reflection the
-framework does not use. Read the pair together when you copy a line. The name must be a component of
-the record (a problem at start-up otherwise), and `field` called twice with one name is refused when
-the validator is declared (`IllegalArgumentException`), which catches a copied line whose getter was
-edited and whose name was not. A name may be given once to `field` and once to `nested`.
+In Java `Validator` lives in `io.flowcatalyst.framework.validate` (in `framework-core`, so use cases can
+reuse the same validator via `UseCase.Builder.validate(validator)`). The name stays text (`"customer"`)
+beside the method reference, and `framework-errorprone`'s `ValidatorFieldName` checker (enabled
+automatically by `framework-app-parent`) verifies at compile time that the string literal matches the
+method reference's name. The name must also be a component of the record (a problem at start-up
+otherwise), and `field` called twice with one name is refused when the validator is declared
+(`IllegalArgumentException`). A name may be given once to `field` and once to `nested`.
 
 `Rule.describe()` returns a `Constraint` and `Validator.fields()` lists them per field. The orders demo's
 `AddLineBody` validator gives `"sku": {"type": "string", "pattern": "^(?:[A-Z0-9][A-Z0-9-]*)$", "minLength": 1,
@@ -490,9 +495,10 @@ java -jar app.jar openapi                          # to standard output
 java -jar app.jar openapi --out web/openapi.json   # to the file
 ```
 
-Your `main` passes the arguments to `launch`. Tools and tests get the same without the command:
-`OpenApi.document(builder.declarations())` returns `OpenApiDocument.Written(json)` or `Refused(problems)`. The
-command is claimed by the HTTP module, `JettyHttpModule`.
+Your `main` passes the arguments to `app.launch(args, boot -> ...)`. Tools and tests get the same
+without the command: `OpenApi.document(app.declarations())` returns `OpenApiDocument.Written(json)` or
+`Refused(problems)`, and `OpenApiTesting.assertCommitted(app, Path.of("web/openapi.json"))` checks the
+committed file. The `openapi` command is declared by `Http.declare(app)`.
 
 </TabItem>
 </LangTabs>
@@ -614,3 +620,32 @@ bounds, so a form value stays a number that `JSON.stringify` can send. `z.int()`
 
 No YAML output, no `servers` entry, and no request or response validation against the document at run time (by
 design: the validators on the server are the source).
+
+## API at a glance
+
+<LangTabs>
+<TabItem label="Go">
+
+| Group | Symbol | Purpose |
+|---|---|---|
+| Operations | `httpfw.Get`, `Post`, `Put`, `Patch`, `Delete`, `PostNoBody` | Build typed operation descriptors (`.ID`, `.Summary`, `.Tag`, `.Path`, `.Query`, `.Permission`, `.Error`, `.ErrorSpec`, `.Build`) |
+| Parameters | `httpfw.Path[T](name)`, `httpfw.Query[T](name)` | Typed path/query params (`.Optional`, `.Default`, `.List`, `.Value(in.Params)`) |
+| Declare & Bind | `web.Operations(ops...)`, `rt.Bind(httpfw.Handle(op, fn))`, `web.AddRoutes(rt)` | Declare before config loads, bind handler in build, emit OpenAPI & `routes` CLI output |
+| Validation | `validate.For(fn)` with `validate.Bind` / `validate.BindOptional`, `validate.FieldOf`, `validate.Field` | Detached struct validators feeding both request checks and OpenAPI constraints |
+| Rules | `NotBlank`, `NotNull`, `MinLength`, `MaxLength`, `Pattern`, `Range`, `Size`, `OneOf`, `Each`, `Nested`, `Custom`, `Ptr` | Self-describing field constraints |
+| Testing | `fwtest.OpenAPI(t, web)`, `fwtest.NewClient(handler)` | Drift-test committed OpenAPI document and invoke operations in-process |
+
+</TabItem>
+<TabItem label="Java">
+
+| Group | Symbol | Purpose |
+|---|---|---|
+| Operations | `Operation.get`, `post`, `put`, `patch`, `delete` (`framework-http`) | Build typed operation descriptors (`.id`, `.summary`, `.tag`, `.path`, `.query`, `.permission`, `.error`, `.build`) |
+| Parameters | `PathParam.of(...)`, `QueryParam.of(...)` | Typed path and query parameters read via `r.path(P)` / `r.query(P)` (`OperationParamDeclared` checked) |
+| Declare & Bind | `OpenApi.declare(http.declarer(), ...)`, `OpenApi.info(http.declarer(), ...)`, `routes.bind(op, handler)` | Declare before boot, bind in `build(Boot)`, emit OpenAPI & `routes` CLI output |
+| Validation | `io.flowcatalyst.framework.validate.Validator.of(Type.class)` + `Rules.*` (`framework-core`) | Detached record validators shared by HTTP & `UseCase.Builder.validate(...)`; `ValidatorFieldName` checked |
+| Handler return | `Outcome.ok(v)`, `Outcome.noContent()`, `Outcome.failed(...)` | Typed handler responses (pair with `UseCaseResult.fold(...)`) |
+| Testing | `OpenApiTesting.assertCommitted`, `OpenApiTesting.assertBuilds`, `TestClient` | Drift-test committed OpenAPI document and invoke operations in-process |
+
+</TabItem>
+</LangTabs>

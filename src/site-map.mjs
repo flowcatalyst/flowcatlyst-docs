@@ -242,7 +242,7 @@ export const sections = [
 				],
 			},
 			{ label: 'FlowCatalyst integration', items: q('framework/flowcatalyst', ['module', 'receivers', 'platform-config', 'platform-flags'], 'Connect to the platform, sync, and receive dispatch jobs and firings.', ['fw:docs/contracts/flowcatalyst.md'], 'mdx') },
-			{ label: 'UI', items: q('framework/ui', ['overview', 'components', 'ui-package', 'forms', 'charts', 'server-rendered', 'i18n', 'ui-kit'], 'Framework UI choices and how-to.', ['fw:ui/README.md'], 'mdx') },
+			{ label: 'UI', items: q('framework/ui', ['overview', 'components', 'gallery', 'ui-package', 'forms', 'charts', 'server-rendered', 'i18n', 'ui-kit'], 'Framework UI choices and how-to.', ['fw:ui/README.md'], 'mdx') },
 			{ label: 'Testing', items: q('framework/testing', ['testing', 'e2e-kit'], 'Testing a framework service.', ['fw:examples', 'fw:go/fwtest']) },
 			{ label: 'Tutorials', items: q('framework/tutorials', ['orders', 'support-tickets'], 'A worked service.', ['fw:go/orders-showcase.md'], 'mdx') },
 			{

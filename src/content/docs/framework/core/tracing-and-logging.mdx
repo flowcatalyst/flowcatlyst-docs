@@ -1,6 +1,6 @@
 ---
 title: "Tracing and logging"
-description: "Follow one request, delivery or run through every service it touches: the spans the framework makes, your own spans, what is kept and exported, log lines that carry the trace and the client, error fields, capture for one client, profiling and testing. Go and Java; Java has no database statement spans yet."
+description: "Follow one request, delivery or run through every service it touches: the spans the framework makes, your own spans, what is kept and exported, log lines that carry the trace and the client, error fields, capture for one client, profiling, static guardrails and testing across Go and Java."
 sources:
   - "fw:docs/contracts/tracing.md"
   - "fw:go/trace"
@@ -33,6 +33,9 @@ sources:
   - "fw:framework-core/src/main/java/io/flowcatalyst/framework/trace"
   - "fw:framework-core/src/test/java/io/flowcatalyst/framework/trace/TraceTest.java"
 ---
+
+import { TabItem } from '@astrojs/starlight/components';
+import LangTabs from '../../../../components/LangTabs.astro';
 
 A customer says that placing an order took nine seconds and then failed. The request went through a
 route, a use case, a handful of database statements and a call to a pricing service, and the event it
@@ -177,27 +180,34 @@ and you should not add a second span around one of them.
 
 | Span | Name | Made by |
 |---|---|---|
-| A request | `{METHOD} {route pattern}`, or `{METHOD} <unmatched>` | the HTTP server. It continues the caller's `traceparent` and writes its own on every response, errors and 404s included |
+| A request | `{METHOD} {route pattern}`, or `{METHOD} <unmatched>` | the HTTP server. It continues the caller's `traceparent` and writes its own on every response, errors and 404s included. Infrastructure bypass routes (`/health/live`, `/health/ready`, `/metrics`, `/debug/pprof/*`) do not record spans |
 | A use case | `usecase {name}` | the runner, one per `Run`, with `fw.usecase.outcome`; a conflict retry is an event `retry` on it, not a new span |
-| A database statement | `db {query name}` for a generated query, else `db {FIRST KEYWORD}` | the pool of `database.Connect`, with the statement text and its placeholders, **never the bound values**. `BEGIN`, `COMMIT` and `ROLLBACK` are statements too. A batch (`SendBatch`) is one span with `db.operation.batch.size`, named for what its statements share, else `OTHER`; a `CopyFrom` is one span `db COPY` whose text names the table and columns |
-| An outgoing call | `{METHOD} {service}` | the [HTTP client](/framework/web/http-client/), one per attempt; each attempt carries its span's `traceparent`, so a retried call is several sibling spans |
+| A database statement | `db {query name}` for a generated query, else `db {FIRST KEYWORD}` | the pool of `database.Connect` / `Databases.build`, with the statement text and its placeholders (**never the bound values**; inline SQL string and numeric literals are scrubbed to `?` as defense-in-depth). `BEGIN`, `COMMIT` and `ROLLBACK` are statements too. A batch (`SendBatch` / `executeBatch`) is one span with `db.operation.batch.size`, named for what its statements share, else `OTHER`; a `CopyFrom` is one span `db COPY` whose text names the table and columns |
+| An outgoing call | `{METHOD} {service}` | the [HTTP client](/framework/web/http-client/), one per attempt; each attempt carries its span's `traceparent`, so a retried call is several sibling spans (retries set `http.request.resend_count`) |
+| A Redis command | `redis {COMMAND}` or `redis PIPELINE` | `redisfw.Connect` / `RedisConnections.build`, with `db.system.name`, `db.operation.name`, `fw.redis.instance`, `server.address`, `server.port` and `db.namespace` (never keys or values; `redis.Nil` is an outcome, not an error) |
+| An object store call | `objectstore {operation}` | `objectstore.Build` / `ObjectStores.builder` and the capability functions (`put`, `get`, `delete`, `presign_read`, `presign_write`, `open_stream`, `write_stream`, `list`, `start_upload`, `presign_part`, `write_part`, `complete_upload`, `abort_upload`), with `fw.objectstore.store` and `fw.objectstore.operation` (never keys, signed URLs or upload ids) |
 | A dispatch handler | `dispatch {pattern}`, or `dispatch {endpoint} {pattern}` on a named endpoint | the [receiver](/framework/flowcatalyst/receivers/), inside the request's span |
 | A scheduled job | `job {code}` | the receiver's runner: a root of its own that links to the request that delivered the firing, since the job outlives the `202` |
-| A loop run | `loop {name}` | `b.Loop`, a root per run; a run its gate skipped makes none |
-| A client's turn | `client turn` | `fw.EachClient`, one per client, with `fw.client` |
+| A loop run | `loop {name}` | `b.Loop` / `boot.background()`, a root per run; a run its gate skipped makes none |
+| A client's turn | `client turn` | `fw.EachClient` / `PerClient.each`, one per client, with `fw.client` |
 | A lock wait | `lock service`, `lock client` | `locks`, only when an acquire had to wait, with the key's name |
 
-Redis commands, object-store calls, push publishing and template rendering are not spans.
+Push publishing and template rendering are not spans.
 
 **A span is an error only for something unexpected:** a `5xx` or a panic on a request; a transport
 failure, time-out or `5xx` on an outgoing call; a use case that failed with an internal error; a
 statement that failed for a reason other than a retried conflict, a constraint or a cancelled caller;
-a dispatch handler, job or loop run that returned an error. A `4xx`, a validation failure, a business
-rule, `NotFound`, `NoChange` and a nack are outcomes, recorded as attributes, and are not errors.
+a Redis failure other than a cache miss (`redis.Nil`) or cancellation; an object-store failure other
+than invalid arguments, unsupported capabilities, missing uploads or cancellation; a dispatch handler,
+job or loop run that returned an error. A `4xx`, a validation failure, a business rule, `NotFound`,
+`NoChange` and a nack are outcomes, recorded as attributes, and are not errors.
 
 **The message of a framework span is fixed text** (`answered 503`, `the run failed`), never the error's
-own text, because that text can repeat a bound value or an address. The error's Go type is on the span
-as `error.type`, and the log line of the failure, which carries the same trace id, has the full text.
+own text, because that text can repeat a bound value or an address. On custom spans, `span.Fail(err)`
+automatically scrubs known data-leaking error types (`*json.SyntaxError`, `*json.UnmarshalTypeError`,
+`*url.Error`, `*net.DNSError`, `*net.OpError`, `*os.PathError`, `*os.LinkError` and `*pgconn.PgError`)
+to short safe descriptions. The error's type is on the span as `error.type`, and the log line of the
+failure, which carries the same trace id, has the full text.
 
 Where the framework makes a `Context` for a piece of work (a route's context resolution, a receiver, a
 turn of `EachClient`), it also puts the client, the correlation id, the principal's id and the
@@ -292,14 +302,35 @@ argument, and no rule, permission or client is ever decided from `ctx`. See [The
 lines](/framework/core/context/#the-context-in-log-lines).
 
 A logger built outside the application (a test's, a library's) gains the same fields when wrapped with
-`fw.ContextFields(l)`.
+`fw.ContextFields(l)`. When a `WARN` or `ERROR` line is written with a context that carries an active
+span, the handler also attaches a safe `log` event to that span containing only `log.severity`,
+`log.message`, and safe `errlog` metadata (`error_code`, `error_type`, `error_kind`, `error_origin`) —
+never arbitrary log attributes or raw error text.
 
-**The static check.** The framework's analyzer reports a `slog` `Debug`, `Info`, `Warn` or `Error` call
-made directly inside a function that has a `context.Context` parameter; use the `...Context` form so the
-line carries its trace and `Context` fields. Test files are exempt, and so is a call inside a function
-literal that has no context of its own. It is the `logctx` analyzer of `fwvet`
-(`github.com/flowcatalyst/framework/go/cmd/fwvet`) and runs with `go vet`; the framework's own build
-runs it as:
+**The static checks (`fwvet` in Go, `framework-errorprone` in Java).**
+`github.com/flowcatalyst/framework/go/cmd/fwvet` runs six analyzers through `go vet`:
+
+- `logctx`: reports a `slog` `Debug`, `Info`, `Warn` or `Error` call inside a function that has a
+  `context.Context` or `*http.Request` parameter (suggesting `...Context(ctx, ...)` or
+  `...Context(r.Context(), ...)`). Test files and closures without their own context are exempt.
+- `mustliteral`: checks that framework `Must...` constructors (`fw.MustClientID`,
+  `secrets.MustParseRef`, `money.MustParse`, `units.MustParseQuantity`, etc.) receive valid compile-time
+  string literals.
+- `nosink`: reports passing revealed secrets (`config.Secret.Reveal()`), protected PII
+  (`protect.Value.Reveal()`), or signed URLs (`objectstore.SignedURL.URL`) into `slog`, `fmt.Errorf` /
+  print calls, `errors.New`, `trace`, or framework error constructors.
+- `writeboundary`: reports direct PostgreSQL write or transaction calls (`Exec`, `Begin`, `BeginTx`,
+  `CopyFrom`, `SendBatch`) inside HTTP handlers, `usecase.Load`, or `usecase.Execute`.
+- `opparams`: reports `param.Value(in.Params)` calls inside handlers bound with `httpfw.Handle` when
+  the bound `Operation` did not declare that parameter via `.Path(...)` or `.Query(...)`.
+- `gorecover`: reports application goroutines (`go ...` and `errgroup.Group.Go`) that do not defer
+  `recover()`.
+
+In Java, `framework-errorprone` (enabled automatically by `framework-app-parent`) enforces five
+matching compile-time checks (`ValidatorFieldName`, `NoSink`, `WriteBoundary`,
+`OperationParamDeclared`, `ConstantIdentifier`) plus `@CheckReturnValue` on result-producing APIs.
+
+Run `fwvet` in CI or locally with:
 
 ```sh
 go build -o bin/fwvet ./cmd/fwvet && go vet -vettool=$(pwd)/bin/fwvet ./...
@@ -450,9 +481,9 @@ keep rules, the same OTLP exporter, the same span names and attributes, and the 
 outbox row's `headers` column. The package is `io.flowcatalyst.framework.trace` in `framework-core`.
 
 **The application's name.** The `otlp` exporter sends the application's name as `service.name`, so a
-Java application names itself when it is built: `App.builder().name("orders")`, and optionally
-`.version(..)`. The `otlp` exporter without a name is a start-up problem. An exporter of your own is
-`App.builder().traceExporter(exporter)`.
+Java application names itself when it is created: `App.create("orders", options)`, and optionally
+`AppOptions.builder().version(..)`. The `otlp` exporter without a name is a start-up problem. An exporter of your own is
+`AppOptions.builder().traceExporter(exporter)`.
 
 **A span of your own** is one call that makes the span, makes it the active span for the body, and
 ends it when the body returns or throws. Outside a trace it runs the body with a span that does
@@ -488,8 +519,8 @@ executor.submit(() -> span.run(() -> export(batch)));
 is bound and put back afterwards. No call site adds them. Whether a line shows them is your logging
 backend's layout. The `MDC` is decoration only: never read a client or a principal back from it.
 
-**Capturing one client** is the same flag, `Flags.TRACING_CAPTURE`, declared by `FlagsModule`. Do not
-declare the key yourself; the builder refuses it.
+**Capturing one client** is the same flag, `Flags.TRACING_CAPTURE`, declared by `Flags.declare(app)`. Do not
+declare the key yourself; start-up refuses it.
 
 **Database statements** are traced where the framework hands out its data source.
 `Database.dataSource()` returns the pool behind a wrapper, and the connections and statements it
@@ -508,9 +539,12 @@ What differs from Go:
 | | Java |
 |---|---|
 | Database statements | Traced by wrappers around the JDBC `DataSource`, `Connection` and statements; a `ResultSet` is not wrapped, so the span ends when the execution returns |
-| Statement names | A query generated from checked SQL is named by its name, as in Go: the generated text starts with `-- name: findHeader :one`. The name is the one in the query file, so it is lower camel (`db findHeader`) where a sqlc query's is upper camel (`db FindHeader`) |
+| Statement names | A query generated from checked SQL is named by its name, as in Go: the generated text starts with `-- name: findHeader :one`. Inline SQL literals in `db.query.text` are scrubbed to `?` by `SqlScrubber` (matching Go's `scrubSQL`) |
+| Safe errors & span log events | `Span.fail(Throwable)` scrubs SQL, Jackson, URI/URL, DNS/socket, and filesystem messages while keeping `error.type`. `ErrorLog.add(...)` attaches safe `"log"` span events; optional `framework-logging-logback` (`SpanLogEventAppender`) also attaches plain SLF4J `WARN`/`ERROR` log events |
+| Bypass routes, retries, Redis & object store | Bypass routes (`/health/live`, `/health/ready`, `/metrics`) skip root spans; retried `ServiceClients` attempts set `http.request.resend_count`; `RedisConnections` (`TracingCommandExecutor`) and `ObjectStores` (`TracedObjectStore`) emit client spans and `fw_redis_command_*` / `fw_objectstore_operation_*` metrics |
+| OTLP endpoint fallback | Both Go and Java fall back to `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` then `OTEL_EXPORTER_OTLP_ENDPOINT` when `tracing.otlp.endpoint` is unset |
 | Transactions and batches | No `db BEGIN` (the driver sends it with the first statement). A batch is one span with `db.operation.batch.size`. A statement you cancelled with `Statement.cancel()` is an outcome; a server time-out is an error |
-| Outgoing HTTP calls | Traced only for clients built through `HttpClientModule` |
+| Outgoing HTTP calls | Traced for clients built through `ServiceClients` |
 | Push messages | Carry no trace context |
 | A streamed response | Its span ends when the body has been written; `text/event-stream` is exempt from the slow rule |
 | `app.log.level`, `app.log.format` | Go only: a Java application's level and layout are its SLF4J backend's |
@@ -583,9 +617,33 @@ See [Testing](/framework/testing/testing/).
 - **In Java:** trace context on a push, the log level and format settings, the profiling endpoints.
 - **The platform's pass-through.** The platform does not read the outbox rows' `headers` column or send
   `traceparent` on deliveries, so a delivery starts a new trace. The platform makes no spans of its own.
-- Spans for Redis commands, object-store calls, push publishing and template rendering; a log level
-  changed at run time or per module; keep rules per route, use case or client; logs or metrics through
-  OpenTelemetry; `baggage`.
+- Spans for push publishing and template rendering; a log level changed at run time or per module; keep
+  rules per route, use case or client; logs or metrics through OpenTelemetry; `baggage`.
+
+## API at a glance
+
+<LangTabs>
+<TabItem label="Go">
+
+| Group | Symbol | Purpose |
+|---|---|---|
+| Start spans | `trace.Start(ctx, name, opts...)` (`trace.WithKind`, `trace.WithAttrs`) | Start a child span from the active request/delivery context |
+| Record | `span.Attr(...)`, `span.Event(name, attrs...)`, `span.Fail(err)`, `span.FailWith(msg, err)`, `span.End()` | Attach attributes, events, and scrubbed errors; always `defer span.End()` |
+| Logging | `b.Logger(module)`, `log.InfoContext(ctx, ...)`, `errlog.Args(err)...` | Context-aware structured logs with automatic `trace_id`, `span_id`, `client`, and span log events on `WARN`/`ERROR` |
+| Capture & Export | `fw.WithTraceExporter(exp)`, `b.CaptureWhen(fn)`, `tracing.exporter` (`none`/`otlp`/`log`) | Configure OTLP/log export, `OTEL_EXPORTER_OTLP_*` fallback, and per-client capture |
+
+</TabItem>
+<TabItem label="Java">
+
+| Group | Symbol | Purpose |
+|---|---|---|
+| Start spans | `Trace.span(name)` / `Trace.start(name, kind)` (`Span.call(...)` / `Span.run(...)`) | Start a `ScopedValue`-bound child span without threading a context object |
+| Record | `span.attr(...)`, `span.event(name, attrs...)`, `span.fail(throwable)`, `span.end()` | Attach attributes, events, and scrubbed errors |
+| Logging | `ErrorLog.add(logger.atError(), err)` / `SpanLogEventAppender` (`framework-logging-logback`) | Emit safe `error_code`/`error_type`/`error_origin` fields and attach safe `"log"` span events |
+| Capture & Export | `AppOptions.builder().traceExporter(exp)`, `Flags.TRACING_CAPTURE`, `TracingSettings.*` | Configure OTLP/log export, `OTEL_EXPORTER_OTLP_*` fallback, and per-client capture |
+
+</TabItem>
+</LangTabs>
 
 Specification: the tracing contract, `docs/contracts/tracing.md` in the framework repository (not yet
 mirrored on this site).

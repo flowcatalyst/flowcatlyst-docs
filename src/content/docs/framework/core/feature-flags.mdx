@@ -10,11 +10,11 @@ sources:
   - "fw:go/flags/flagsredis/"
   - "fw:go/flags/flagsadmin/"
   - "fw:go/flags/flagsadmin/flagsadmin_test.go"
-  - "fw:framework-flags/"
-  - "fw:framework-flags/src/test/java/io/flowcatalyst/framework/flags/FlagsTest.java"
-  - "fw:framework-flags-database/"
-  - "fw:framework-flags-redis/"
-  - "fw:framework-flags-admin/"
+  - "fw:framework-core/src/main/java/io/flowcatalyst/framework/flags/Flags.java"
+  - "fw:framework-core/src/test/java/io/flowcatalyst/framework/flags/FlagsTest.java"
+  - "fw:framework-data/src/main/java/io/flowcatalyst/framework/flags/database/"
+  - "fw:framework-data/src/main/java/io/flowcatalyst/framework/flags/redis/"
+  - "fw:framework-http/src/main/java/io/flowcatalyst/framework/flags/admin/FlagsAdmin.java"
   - "fw:framework-flowcatalyst/src/test/java/io/flowcatalyst/framework/flowcatalyst/PlatformFlagsTest.java"
 ---
 
@@ -127,11 +127,11 @@ Flags are designed to keep the service running when their store is not.
 
 | Driver | Go package | Java module | Backing & invalidation |
 |---|---|---|---|
-| `memory` | `go/flags` (`Fake`) | `framework-flags` (`FakeFlags`) | In-process mutable state for unit tests |
-| `database` | `go/flags/flagsdb` | `framework-flags-database` | Shared Postgres tables `fw_feature_flags*` + `LISTEN`/`NOTIFY` + poll fallback (`pollInterval`, default 30 s) |
-| `redis` | `go/flags/flagsredis` | `framework-flags-redis` | Redis hash + revision counter + Pub/Sub + poll fallback (`pollInterval`, default 30 s) |
+| `memory` | `go/flags` (`Fake`) | `framework-core` (`FakeFlags`) | In-process mutable state for unit tests |
+| `database` | `go/flags/flagsdb` | `framework-data` (`DatabaseFlagStores`) | Shared Postgres tables `fw_feature_flags*` + `LISTEN`/`NOTIFY` + poll fallback (`pollInterval`, default 30 s) |
+| `redis` | `go/flags/flagsredis` | `framework-data` (`RedisFlagStores`) | Redis hash + revision counter + Pub/Sub + poll fallback (`pollInterval`, default 30 s) |
 | `platform` | `go/flowcatalyst` (`PlatformFlags`) | `framework-flowcatalyst` (`PlatformFlags`) | Platform control plane: sync, ETag/304 snapshot, SSE watch + 30 s poll fallback |
-| Admin (headless) | `go/flags/flagsadmin` | `framework-flags-admin` | Operations under `/api/admin/flags`, permissions, nav item, direct Go/Java service |
+| Admin (headless) | `go/flags/flagsadmin` | `framework-http` (`FlagsAdmin`) | Operations under `/api/admin/flags`, permissions, nav item, direct Go/Java service |
 
 The database driver shares a single migration (`V0001__create_feature_flags.sql`, module id
 `flags`) between Go and Java; the conformance tests check that the two files are identical, so a Go
@@ -260,24 +260,24 @@ platform control plane, use the `database` or `redis` driver. The examples use t
   </TabItem>
   <TabItem label="Java">
     ```java
-    App.builder()
-        .module(new DatabaseModule())
-        .module(new FlagsDatabaseModule())   // the fw_feature_flags migration set (module id "flags")
-        .module(FlagsModule.builder()
-            .flag(OrderFlags.EXPRESS_CHECKOUT)
-            .flag(OrderFlags.ROUTING)
-            .driver(DatabaseFlagStores.database())
-            .build());
-    ```
-    The module provides `Flags` (`app.get(Flags.class)`), adds the informational health check `flags`,
-    starts the refresh loop when the application has started and stops it at shutdown. `driver(...)` is
-    required (`build()` throws if omitted; use `FlagsModule.memory()` in tests). The builder also
-    takes `pollInterval(Duration)`, `staleThreshold(Duration)` and
-    `bootErrorPolicy(FlagsModule.BootErrorPolicy.FAIL_BOOT)`.
+    // declare:
+    Databases.declare(app);
+    DatabaseFlagStores.declare(app);   // the fw_feature_flags migration set (module id "flags")
+    Flags.Declared flagsDecl = Flags.declare(app)
+        .flag(OrderFlags.EXPRESS_CHECKOUT)
+        .flag(OrderFlags.ROUTING);
 
-    `DatabaseFlagStores.database(instance)` uses a named database instance (the table must already exist
-    there). `RedisFlagStores.redis()`, `redis(connection)` and `redis(connection, prefix)` are the Redis
-    driver (prefix default `fw:flags:`, at most 100 characters).
+    // build(Boot boot):
+    Database db = Databases.build(boot).defaultInstance();
+    Flags flags = Flags.build(boot, flagsDecl, DatabaseFlagStores.store(db));
+    ```
+    `Flags` lives in `framework-core` (`DatabaseFlagStores` and `RedisFlagStores` in `framework-data`).
+    `Flags.build(...)` adds the informational health check `flags`, starts the refresh loop when the
+    application has started and stops it at shutdown (use `Flags.memory()` in tests). Pass
+    `Flags.Options` to configure `pollInterval`, `staleThreshold`, and `BootErrorPolicy.FAIL_BOOT`.
+
+    `RedisFlagStores.store(conn)` and `store(conn, prefix)` provide the Redis driver (prefix default
+    `fw:flags:`, at most 100 characters).
   </TabItem>
 </LangTabs>
 
@@ -346,7 +346,7 @@ workflows that start after it.
 
 ## 4. Headless admin section and governance
 
-Mount the headless admin section (`flagsadmin` / `FlagsAdminModule`) to expose `/api/admin/flags`
+Mount the headless admin section (`flagsadmin` / `FlagsAdmin`) to expose `/api/admin/flags`
 operations, permissions and direct in-process methods for server-rendered admin pages. "Headless" means
 it brings the operations and the navigation entry but no screens of its own; your admin UI calls them.
 
@@ -398,14 +398,17 @@ Besides the codes above, an unknown key is `404 FLAG_NOT_FOUND`, a non-operator 
   <TabItem label="Java">
     ```java
     ApplicationCode orders = new ApplicationCode("orders");
-    App.builder()
-        .module(AdminModule.of(orders))
-        .module(FlagsAdminModule.of(orders));
+    Admin.Declared admin = Admin.declare(app, orders);
+    FlagsAdmin.Declared flagsAdmin = FlagsAdmin.declare(app, orders);
+
+    // Build:
+    admin.mount(boot, routes);
+    FlagsAdminService svc = flagsAdmin.mount(routes, appFlags);
     ```
-    For an admin area declared with `AdminModule.Option.OPERATORS_ONLY`, use
-    `FlagsAdminModule.operatorsOnly(orders)`: a section that is not operators-only in such an area is a
-    start-up problem. The module provides `FlagsAdminService` for server-rendered pages;
-    `FlagsAdminModule.view(app)`, `manageClient(app)` and `manage(app)` give the permission names.
+    For an operators-only admin area (`Admin.declareOperatorsOnly(app, orders)`), use
+    `FlagsAdmin.declareOperatorsOnly(app, orders)`: a section that is not operators-only in such an area is a
+    start-up problem. `flagsAdmin.mount(routes, appFlags)` returns `FlagsAdminService` for server-rendered pages;
+    `FlagsAdmin.view(app)`, `manageClient(app)` and `manage(app)` give the permission names.
   </TabItem>
 </LangTabs>
 
@@ -446,8 +449,8 @@ holds the stored state, and the evaluator reads only its snapshot.
     fake.kill("routing.mode", true);
     appFlags.refresh();
     ```
-    The fake also has `setBool` and `setEnum`. In an application test, pass
-    `.driver(FlagsModule.memory(fake))` to the module builder.
+    The fake also has `setBool` and `setEnum`. In an application test, pass `Flags.memory(fake)` to
+    `Flags.build(boot, flagsDecl, Flags.memory(fake))`.
   </TabItem>
 </LangTabs>
 
@@ -497,3 +500,24 @@ The `reason` label tells you how flags are actually being decided: a flag whose 
 - **A clientManaged role with the manage permission.** Start-up and sync refuse it, wildcards included;
   give client administrators `view` and `manage-client` only.
 - **Forgetting to refresh in tests.** Changes to the fake show only after `Refresh` / `refresh()`.
+
+## API at a glance
+
+<LangTabs>
+<TabItem label="Go">
+
+| Group | Symbol | Purpose |
+|---|---|---|
+| Declare & Build | `flags.Declare(app)`, `flags.Bool(key, defaultVal)`, `flags.Enum[E](key, defaultVal)`, `flags.Build(ctx, b, d, driver)` | Declare typed boolean/enum flags and build the evaluator |
+| Evaluate | `eval.Bool(cx, flag)`, `eval.Enum(cx, flag)`, `eval.EvaluateBool(cx, flag)` | Evaluate a flag for a client/principal context (never returns error; falls back safely) |
+
+</TabItem>
+<TabItem label="Java">
+
+| Group | Symbol | Purpose |
+|---|---|---|
+| Declare & Build | `Flags.declare(app).flag(...)`, `Flags.build(boot, decl, driver)`, `DatabaseFlagStores`, `RedisFlagStores`, `BoolFlag.of(...)`, `EnumFlag.of(...)` (`framework-core` / `framework-data`) | Declare typed flags and configure database/Redis/platform/memory stores |
+| Evaluate | `flags.isEnabled(cx, flag)`, `flags.variant(cx, flag)`, `flags.evaluate(cx, flag)` | Evaluate a flag for a `Context` with safe default fallback |
+
+</TabItem>
+</LangTabs>

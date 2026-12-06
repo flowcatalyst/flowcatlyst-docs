@@ -13,7 +13,7 @@ sources:
   - "fw:framework-core/src/test/java/io/flowcatalyst/framework/core/LoopJitterTest.java"
   - "fw:go/metrics"
   - "fw:go/httpfw/declare.go"
-  - "fw:framework-http-jetty/src/main/java/io/flowcatalyst/framework/http/jetty/JettyHttpModule.java"
+  - "fw:framework-http/src/main/java/io/flowcatalyst/framework/http/Http.java"
 ---
 
 import { TabItem } from '@astrojs/starlight/components';
@@ -491,10 +491,10 @@ real application and wait for a condition.
 <TabItem label="Java">
 
 `Metrics.memory(maxSeries, clock)` is a plain registry you can create in a unit test and read with
-`snapshot()`; `TestClient.of(routes, resolver, metrics)` records the request metrics into it. To
-replace the registry in an application test use `AppBuilder.override(Metrics.class, ...)` (see
-[Testing](/framework/testing/testing/)). For loops, start a real `App` and wait for a condition (the
-loop runs on real time).
+`snapshot()`; `TestClient.of(routes, resolver, metrics)` records the request metrics into it. In an
+application test, read `running.services()` or register metrics directly from `boot.metrics()` (see
+[Testing](/framework/testing/testing/)). For loops, start a real `Running` application and wait for a
+condition (the loop runs on real time).
 
 </TabItem>
 </LangTabs>

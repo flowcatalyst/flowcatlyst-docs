@@ -22,7 +22,7 @@ sources:
   - "fw:go/ui/fwui/adminui/adminui_test.go"
   - "fw:go/ui/fwui/examples/orders-demo-templ/admin.go"
   - "fw:framework-ui/src/test/java/io/flowcatalyst/framework/ui/admin/AdminPagesTest.java"
-  - "fw:examples/orders-demo-jte/src/main/java/io/flowcatalyst/framework/examples/ordersjte/OrdersAdminModule.java"
+  - "fw:examples/orders-demo-jte/src/main/java/io/flowcatalyst/framework/examples/ordersjte/OrdersJteDemo.java"
   - "fw:ui-kit/components/command-palette.md"
   - "fw:ui-kit/components/tree.md"
   - "fw:go/ui/ds/ds.go"
@@ -39,7 +39,6 @@ sources:
   - "fw:go/httpfw/routes.go"
   - "fw:go/httpfw/request.go"
   - "fw:framework-ui/src/main/java/io/flowcatalyst/framework/ui/Views.java"
-  - "fw:framework-ui/src/main/java/io/flowcatalyst/framework/ui/UiModule.java"
   - "fw:framework-ui/src/main/java/io/flowcatalyst/framework/ui/UiAssets.java"
   - "fw:framework-ui/src/main/java/io/flowcatalyst/framework/ui/kit/Kit.java"
   - "fw:framework-ui/src/main/java/io/flowcatalyst/framework/ui/kit/Markup.java"
@@ -48,7 +47,7 @@ sources:
   - "fw:examples/orders-demo-jte"
   - "fw:framework-ui/src/main/java/io/flowcatalyst/framework/ui/PushLive.java"
   - "fw:framework-ui/src/test/java/io/flowcatalyst/framework/ui/PushLiveTest.java"
-  - "fw:framework-push/src/main/java/io/flowcatalyst/framework/push/Pushes.java"
+  - "fw:framework-data/src/main/java/io/flowcatalyst/framework/push/Pushes.java"
 ---
 
 import { TabItem } from '@astrojs/starlight/components';
@@ -114,8 +113,8 @@ and `go/ui`.
 Both modules need Go 1.27. Every package except `kit` is plain `net/http` and imports neither the framework's
 lifecycle nor its router. The import paths are `.../go/ui/kit`, `.../go/ui/views`, `.../go/ui/fwui` and so on.
 
-The module is released by tag (`go/ui/vX.Y.Z`; fetch with `go get
-github.com/flowcatalyst/framework/go/ui@vX.Y.Z`). Only `go/ui` is tagged; `fwui` is not released on its own. The templ files are compiled by `templ` (v0.3.1118, a `tool` of
+Both modules are released by tag: `go/ui/v0.8.0` (`go get github.com/flowcatalyst/framework/go/ui@v0.8.0`)
+and `go/ui/fwui/v0.2.0` (`go get github.com/flowcatalyst/framework/go/ui/fwui@v0.2.0`). The templ files are compiled by `templ` (v0.3.1118, a `tool` of
 the module) and the generated `*_templ.go` files are committed. An application that takes this module takes its templ
 version too, and must regenerate its own `*_templ.go` files with it: see [What templ does to attribute
 values](#what-templ-does-to-attribute-values-go).
@@ -163,16 +162,24 @@ so nothing is compiled at run time and no template source is on the production c
 </plugin>
 ```
 
-`UiModule` serves the module's files at `/fw-ui/` (`kit.css`, `datastar.js`, the islands) and the icon sprite at
-`/icons/lucide-sprite.svg`, the path the specs and fixtures use. `UiAssets.url("kit.css")` gives a file's
-hashed URL. Load the assets once and give the same instance to `UiModule` and to your own UI module:
+`UiAssets.register(routes)` serves the module's files at `/fw-ui/` (`kit.css`, `datastar.js`, the islands)
+and the icon sprite at `/icons/lucide-sprite.svg`, the path the specs and fixtures use. `assets.url("kit.css")`
+gives a file's hashed URL. Load the assets once and pass the same instance to `Views` and your UI handlers:
 
 ```java
 UiAssets assets = UiAssets.load();
-return App.builder()
-    .module(new UiModule(assets))
-    .module(new OrdersUiModule(assets))
-    .module(new JettyHttpModule());
+App app = App.create("orders-demo-jte", options);
+Http.declare(app);
+
+return app.start(
+    boot -> {
+      Http.Server http = Http.build(boot);
+      Routes routes = http.routes();
+      assets.register(routes.forModule("ui"));
+      Views views = Views.builder(assets).titleSuffix(" - Orders demo").shell(r -> shell()).build();
+      new OrdersUi(views, store, boot.clock()).register(routes.forModule("orders-ui"));
+      return new Services(http, store);
+    });
 ```
 
 </TabItem>
@@ -748,7 +755,7 @@ mux.Handle(assets.SpriteAliasPath, a.Handler()) // /icons/lucide-sprite.svg, the
 ```
 
 A file added with `WithFiles` cannot take the name of a built-in one. `a.HasIcon(name)` says whether the sprite has
-an icon. In Java, `UiModule` mounts `UiAssets` for you.
+an icon. In Java, `assets.register(routes.forModule("ui"))` mounts `UiAssets` on your `Routes`.
 
 ## Your own look: design tokens
 
@@ -1074,17 +1081,17 @@ Build the pages from the UI module (Go) or your `Views` (Java) and the admin reg
   </TabItem>
   <TabItem label="Java">
     ```java
-    AdminPages pages = AdminPages.builder(OrdersUiModule.views(assets), app.get(AdminRegistry.class)).backTo("/orders").build();
-    Routes routes = app.get(Routes.class).forModule(ID);
-    pages.routes(routes);
+    AdminRegistry registry = admin.mount(boot, routes);
+    AdminPages pages = AdminPages.builder(views, registry).backTo("/orders").build();
+    pages.routes(routes.forModule("orders-admin"));
     ```
   </TabItem>
 </LangTabs>
 
 `PageSize` (Java `pageSize`) sets the rows of a list page (1 to 200, default 25). `Without(adminui.Roles)` (Java
 `without(AdminPages.ROLES)`) leaves a standard page to you: no route is mounted for it, the section stays in the
-navigation, and your own page answers at its path. In Java the pages are a package of `framework-ui` that needs
-`framework-admin` on the class path, which an application with an admin area has anyway.
+navigation, and your own page answers at its path. In Java the pages are a package of `framework-ui` that uses
+`AdminRegistry` from `framework-http`.
 
 ### Your own section in the admin shell
 
@@ -1184,8 +1191,8 @@ func (h *Handler) LiveBoard(w http.ResponseWriter, r *http.Request) error {
 ```
 
 `fwui.Live(w, r, views, pushes, cx, topics, render, opts...)` takes the options `fwui.WithDebounce(d)`,
-`fwui.WithFallbackPoll(d)` and `fwui.WithoutInitialRender()`. The defaults are the constants
-`fwui.DefaultLiveDebounce` (150 ms) and `fwui.DefaultLiveFallbackPoll` (15 s).
+`fwui.WithFallbackPoll(d)`, `fwui.WithHeartbeat(d)` and `fwui.WithoutInitialRender()`. The defaults are the constants
+`fwui.DefaultLiveDebounce` (150 ms), `fwui.DefaultLiveFallbackPoll` (15 s) and `fwui.DefaultLiveHeartbeat` (25 s, which writes an SSE `: ping` comment while idle to keep load balancers such as AWS ALB from closing the stream).
 
 </TabItem>
 <TabItem label="Java">
@@ -1203,10 +1210,10 @@ routes.get("/ui/orders/live", request ->
 ```
 
 `PushLive.stream(request, views, pushes, context, topics, render)` uses `PushLive.Options.defaults()`; the
-overload with an `Options` takes `withDebounce(d)`, `withFallbackPoll(d)` and `withoutInitialRender()`. The
-defaults are `PushLive.DEFAULT_DEBOUNCE` (150 ms) and `PushLive.DEFAULT_FALLBACK_POLL` (15 s). `framework-push`
-is an optional dependency of `framework-ui`, so an application that uses `PushLive` declares `framework-push`
-itself.
+overload with an `Options` takes `withDebounce(d)`, `withFallbackPoll(d)`, `withHeartbeat(d)` and
+`withoutInitialRender()`. The defaults are `PushLive.DEFAULT_DEBOUNCE` (150 ms), `PushLive.DEFAULT_FALLBACK_POLL`
+(15 s), and a 25 s SSE `: ping` heartbeat while idle. `Pushes` lives in `framework-data`, which is an optional
+dependency of `framework-ui` — add `framework-data` when using `PushLive`.
 
 </TabItem>
 </LangTabs>
@@ -1329,3 +1336,26 @@ on the disabled paginator's `<span>` elements. The browser check pins it as a ra
 elements breaking one, fails the check. The colour-contrast findings of the earlier default look (white on the
 primary colour at 3.35:1, the status badges, the page subtitle, the outline Filters button) are gone with the
 kit's own look: the check allows none.
+
+## API at a glance
+
+<LangTabs>
+<TabItem label="Go">
+
+| Group | Symbol | Purpose |
+|---|---|---|
+| Views & Pages | `views.New(assets, opts...)`, `v.Page(...)`, `v.Patch(...)`, `v.Redirect(...)`, `v.Ping()` | Render full pages, Datastar SSE patches, flashes, and `: ping` heartbeats |
+| Live & Admin | `fwui.New(b, web, opts...)`, `fwui.Live(...)` (25s default `: ping` heartbeat), `fwui.NewLongRuns(...)` | Wire live push-backed SSE pages, failure handling, and long-run progress components |
+| Components & i18n | `kit.*`, `kit.SafeURL`, `i18n.T(ctx, key, args...)`, `ds.PatchElements` / `ds.Ping` | Server-rendered UI kit components, URL guards, and Datastar helpers |
+
+</TabItem>
+<TabItem label="Java">
+
+| Group | Symbol | Purpose |
+|---|---|---|
+| Views & Pages | `Views`, `UiAssets.load()`, `assets.register(routes)`, `Patches.ping()`, `Datastar.stream(req, fn)` | Render full JTE/Markup pages, static assets, Datastar SSE patches, and `: ping` heartbeats |
+| Live & Admin | `PushLive.stream(...)` (25s default `: ping` heartbeat), `AdminPages`, `LongRunViews` | Push-backed live Datastar streams, server-rendered admin pages, and long-run progress UI |
+| Components & i18n | `Kit.*`, `Props.*`, `Markup.*`, `Messages` | Server-rendered UI kit components, safe URLs, and localized messages |
+
+</TabItem>
+</LangTabs>

@@ -9,8 +9,8 @@ sources:
   - "fw:go/auth/authtest"
   - "fw:go/flowcatalyst/field.go"
   - "fw:go/auth/resolver.go"
-  - "fw:framework-auth/src/main/java/io/flowcatalyst/framework/auth/FieldPermissions.java"
-  - "fw:framework-auth/src/main/java/io/flowcatalyst/framework/auth/FieldPrincipal.java"
+  - "fw:framework-http/src/main/java/io/flowcatalyst/framework/auth/FieldPermissions.java"
+  - "fw:framework-http/src/main/java/io/flowcatalyst/framework/auth/FieldPrincipal.java"
   - "fw:framework-flowcatalyst/src/main/java/io/flowcatalyst/framework/flowcatalyst/PlatformClient.java"
 ---
 
@@ -102,7 +102,9 @@ The OpenAPI document is written in the declare phase, before `Build`, so pass `a
 <TabItem label="Java">
 
 ```java
-AuthModule.builder()
+// declare: Auth.declare(app, false, true);
+// build(Boot boot):
+Auth.builder(boot)
     .application(new ApplicationCode("orders"))     // a token's audience must equal this
     .fieldWorkers(FieldOptions.builder()
         .permissions(FieldPermissions.byDeviceMode(Set.of("orders:gate:open", "orders:gate:view"), Set.of("orders:gate:view")))
@@ -182,7 +184,7 @@ auth.FieldReplay(cache)
 </TabItem>
 <TabItem label="Java">
 
-`RedisFieldReplayCache`, in `framework-auth-redis`.
+`RedisFieldReplayCache`, in `framework-data`.
 
 </TabItem>
 </LangTabs>
@@ -395,8 +397,8 @@ receivers.onFieldRevocation((ctx, event) -> {
 ```
 
 Subscribe with `FieldRevocation.subscription(code, "/fc/dispatch")`. To end a revoked worker's push streams from the same
-handler: `pushes.endStreams(PushHolders.of(event))` (`PushHolders` is in `framework-flowcatalyst`, for which
-`framework-push` is an optional dependency). `SessionRevoked` also carries `clientId` and `reason`.
+handler: `pushes.endStreams(PushHolders.of(event))` (`PushHolders` is in `framework-flowcatalyst`).
+`SessionRevoked` also carries `clientId` and `reason`.
 
 </TabItem>
 </LangTabs>

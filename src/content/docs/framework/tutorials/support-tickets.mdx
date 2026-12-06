@@ -44,10 +44,10 @@ Read it first. This service adds everything that one leaves out.
 In the Java service the classes are named after their job: `TicketStatus` and `TicketRepository` (the status
 machine and the comments), `TicketSettings` (the SLA setting), `TicketUseCases` (the use cases and their
 checks), `Permissions` and `Roles`, `TicketSql.sql` (the checked SQL, with the queries `list` and `overdue`),
-`TicketsApi` and `TicketsApiModule` (the operations and the rate limit), `TicketsDefinitionsModule`,
-`NotifyAssignee`, `SlaSweep`, `TicketsReceiversModule` (the receivers and the gauge loop),
-`TicketsAdminModule`, and `TicketsCore` and `TicketsWeb` (the module lists below). The Go service keeps the
-domain in `domain`, the use cases, receivers and definitions in `tickets`, and the wiring in `ticketsweb`.
+`TicketsApi` (the operations), `NotifyAssignee`, `SlaSweep`, `TicketsCore` (the write-path declare/build
+wiring), and `TicketsWeb` (the HTTP server, auth, definitions, receivers, gauge loop, admin section, and SPA
+wiring below). The Go service keeps the domain in `domain`, the use cases, receivers and definitions in
+`tickets`, and the wiring in `ticketsweb`.
 
 ## The domain
 
@@ -270,8 +270,8 @@ defs := d.Definitions(ModuleID).
 <TabItem label="Java">
 
 ```java
-Definitions.in(app)
-    .eventType(TicketEvents.ASSIGNED.type(), "Ticket assigned", "A ticket was given to an agent.")
+fc.definitions()
+    .eventType(TicketEvents.ASSIGNED, "Ticket assigned", "A ticket was given to an agent.")
     // ... the other event types
     .connection("main", "Tickets")
     .subscription(
@@ -409,10 +409,15 @@ b.Loop("ticket-gauges", background.Options{Interval: interval, Gate: gate}, func
 <TabItem label="Java">
 
 ```java
-app.get(Background.class)
-    .loop("ticket-gauges",
-          LoopOptions.every(gaugeInterval).gatedBy(LockGate.service(app.get(Locks.class), "ticket-gauges", Duration.ofMinutes(1))),
-          tick -> { long[] totals = TicketQueries.totals(db); active.set(totals[0]); overdue.set(totals[1]); });
+boot.background()
+    .loop(
+        "ticket-gauges",
+        LoopOptions.every(gaugeInterval).gatedBy(LockGate.service(locks, "ticket-gauges", Duration.ofMinutes(1))),
+        tick -> {
+          long[] totals = TicketQueries.totals(db);
+          active.set(totals[0]);
+          overdue.set(totals[1]);
+        });
 ```
 
 </TabItem>
@@ -456,45 +461,62 @@ application and its generated client work against either.
 </TabItem>
 <TabItem label="Java">
 
-The write path without a server (`TicketsCore`) is the orders example's database, outbox and use-case modules,
-plus client settings and the tickets module:
+The write path without a server (`TicketsCore`) declares and builds the database, outbox/use-case runner,
+client settings, and tickets migrations:
 
 ```java
-App.builder()
-    .module(new DatabaseModule())
-    .module(new OutboxModule())
-    .module(new UseCaseModule())
-    .module(new ClientSettingsModule())
-    .module(new TicketsModule());
+public static void declare(App app) {
+  Databases.declare(app);
+  UseCases.declare(app);
+  ClientSettingsStore.declare(app);
+  MigrationSet.contribute(app.module("tickets"), TicketsCore.class, "db/migration/tickets");
+}
 ```
 
-The web build adds the HTTP server, sessions, the admin area, the platform module with the definitions, the
-lock store the scheduled-job receiver needs, the secret store and named HTTP client, the receivers, the API
-and the SPA, each as a line in code:
+The web build (`TicketsWeb`) declares the HTTP server, sessions, admin area, platform definitions, lock
+store, secret store, and HTTP client, then builds and mounts them linearly in `build(Boot boot, ...)`:
 
 ```java
-return TicketsCore.builder()
-    .module(new JettyHttpModule())
-    .module(new AuthDatabaseModule())
-    .module(customise.apply(AuthModule.builder())
+// Declare
+App app = App.create("tickets-trial", options);
+TicketsCore.declare(app);
+Http.Declared http = Http.declare(app);
+DatabaseSessionStore.declare(app);
+Auth.declare(app);
+Admin.Declared admin = Admin.declare(app, APPLICATION).config().section(TICKETS_ADMIN_SECTION);
+FlowCatalyst.Declared fc = FlowCatalyst.declare(app);
+declareDefinitions(fc.definitions());
+Locks.declare(app);
+DatabaseLockStores.declare(app);
+SecretResolver.declare(app);
+ServiceClients.declare(app);
+http.info("tickets-trial", "1").declare(TicketsApi.LIST, TicketsApi.GET, /* ... */);
+
+// Build (inside app.start(boot -> ...))
+TicketsCore.Services core = TicketsCore.build(boot);
+Database db = core.db();
+Http.Server server = Http.build(boot);
+Routes routes = server.routes();
+DatabaseSessionStore sessions = DatabaseSessionStore.build(boot, db);
+Auth.Service auth =
+    customise.apply(Auth.builder(boot))
+        .sessions(sessions)
         .application(APPLICATION)
         .postLogoutRedirect("/signed-out")
         .loginFailure(LoginFailureHandler.redirectTo("/sign-in-failed"))
-        .permissions(PermissionMapper.scopes().and(PermissionMapper.byRole(Roles.byPlatformName())))
-        .build())
-    .module(AdminModule.of(APPLICATION))
-    .module(AdminConfigModule.of(APPLICATION))
-    .module(new TicketsAdminModule())
-    .module(new FlowCatalystModule())
-    .module(new TicketsDefinitionsModule())
-    // The scheduled-job receiver takes an overlap lock; the database store is shared by replicas.
-    .module(LocksModule.builder().store("main", DatabaseLockStores.database()).build())
-    .module(new LocksDatabaseModule())
-    .module(SecretsModule.builder().store("env", SecretStores.env("TICKETS_NOTIFY_")).build())
-    .module(HttpClientModule.builder().client(NotifyAssignee.CLIENT, HttpClientOptions.defaults()).build())
-    .module(new TicketsReceiversModule(tuning.gaugeInterval()))
-    .module(new TicketsApiModule(tuning.commentLimit()))
-    .module(new TicketsSpaModule());
+        .permissions(permissions)
+        .build()
+        .mount(server);
+admin.mount(boot, routes);
+Locks locks = Locks.builder().store("main", DatabaseLockStores.store(db, boot)).build();
+SecretResolver secrets = SecretResolver.builder(boot).store("env", SecretStores.env("TICKETS_NOTIFY_")).build();
+ServiceClients serviceClients =
+    ServiceClients.builder(boot).client(NotifyAssignee.CLIENT, HttpClientOptions.defaults()).build();
+FlowCatalyst.Service platform =
+    FlowCatalyst.builder(boot).database(db).routes(routes).locks(locks).permissionMapping(permissions).build();
+bindReceiversAndGauges(boot, core, platform.receivers(), locks, serviceClients, secrets, tuning.gaugeInterval());
+bindTicketsApi(routes, boot, core, tuning.commentLimit());
+routes.forModule("tickets-spa").spa(spa());
 ```
 
 `java -jar ... openapi --out web/openapi.json` writes the OpenAPI document without a database, and a test
@@ -505,9 +527,9 @@ fails when the committed one is stale.
 
 ## Testing it
 
-- **Use cases** (`TicketUseCasesTest`): a real application on a Testcontainers PostgreSQL, a clock the test
-  moves, rows read back from the outbox, and a repository subclass that pauses the first load for the
-  conflict tests.
+- **Use cases** (`TicketUseCasesTest`): a real application on embedded PostgreSQL 18 (`PostgresFixture`, no
+  Docker needed), a clock the test moves, rows read back from the outbox, and a repository subclass that
+  pauses the first load for the conflict tests.
 - **The API with real sessions** (`TicketsApiTest`): `AuthTesting.clientUser(id, clientId, clientCode, role)`
   gives a session cookie for a person of a client, so the client of every request is the one in that sign-in
   and the tests with two clients are plain. Neither client sees the other's tickets.
@@ -524,7 +546,7 @@ fails when the committed one is stale.
 Build and test everything, then run the browser suite:
 
 ```sh
-./mvnw -q verify                       # needs Docker: Testcontainers PostgreSQL 18
+./mvnw -q verify                       # uses embedded PostgreSQL 18 (no Docker needed)
 cd ui && pnpm install && pnpm tickets:e2e
 ```
 

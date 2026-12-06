@@ -11,10 +11,10 @@ sources:
   - "fw:go/flowcatalyst/clientlifecycle_test.go"
   - "fw:go/auth/gate_test.go"
   - "fw:conformance/client-lifecycle"
-  - "fw:framework-client-lifecycle"
-  - "fw:framework-client-lifecycle/src/test/java/io/flowcatalyst/framework/clientlifecycle/Rig.java"
-  - "fw:framework-client-lifecycle/src/test/java/io/flowcatalyst/framework/clientlifecycle/LifecycleTest.java"
-  - "fw:framework-flowcatalyst/src/main/java/io/flowcatalyst/framework/flowcatalyst/ClientLifecycleReceiverModule.java"
+  - "fw:framework-data/src/main/java/io/flowcatalyst/framework/clientlifecycle"
+  - "fw:framework-data/src/test/java/io/flowcatalyst/framework/clientlifecycle/Rig.java"
+  - "fw:framework-data/src/test/java/io/flowcatalyst/framework/clientlifecycle/LifecycleTest.java"
+  - "fw:framework-flowcatalyst/src/main/java/io/flowcatalyst/framework/flowcatalyst/ClientLifecycleReceiver.java"
   - "fw:framework-flowcatalyst/src/test/java/io/flowcatalyst/framework/flowcatalyst/ClientLifecycleReceiverTest.java"
   - "go:internal/platform/clientlifecycle"
 ---
@@ -38,10 +38,10 @@ waits, purges and records the purge.
 This page covers when to use the module, how the work is split with the platform, how to wire it,
 how to write hooks, what the offboarding does and in which order, and how to test it.
 
-:::note[Preview]
-The module is built in Go (`go/clientlifecycle`, with the receiving half in `go/flowcatalyst`) and
-in Java (`framework-client-lifecycle`, with the receiving half `ClientLifecycleReceiverModule` in
-`framework-flowcatalyst`), and is not yet in a release.
+:::note[Released]
+Client lifecycle is built in Go (`go/clientlifecycle`, with `flowcatalyst.ServeClientLifecycle` in
+`go/flowcatalyst`, `go/v0.7.0`) and in Java (`ClientLifecycle` in `framework-data`, with
+`ClientLifecycleReceiver` in `framework-flowcatalyst`, `v0.4.3`).
 :::
 
 ## When to use it, and when not to
@@ -138,30 +138,37 @@ export permission is optional (without it only an operator fetches an export).
     ```
   </TabItem>
   <TabItem label="Java">
-    The module is configured on its builder and takes the object stores, the data protection module
-    and the locks from the application, so add those modules before it:
+    Declare `ClientLifecycle` (`framework-data`) and `ClientLifecycleReceiver`
+    (`framework-flowcatalyst`), then pass the built database, long runs, use cases, protector, and
+    object stores in `build(Boot)`:
 
     ```java
-    ClientLifecycleModule.Builder cl =
-        ClientLifecycleModule.builder().exportPermission(EXPORT_PERM).protector().objectStores();
-    cl.purgePrefix("files", c -> "clients/" + c.value() + "/");
-    cl.exportStore("exports");
-    // ... App.builder() ... .module(LongRunModule.builder().objectStores().build()).module(cl.build())
+    // declare:
+    LongRuns.Declared runsDecl = LongRuns.declare(app);
+    ClientLifecycle.Declared clDecl =
+        ClientLifecycle.declare(app).exportPermission(EXPORT_PERM).build();
+    LongRunReceiver.declare(app);
+    ClientLifecycleReceiver.declare(app);
+
+    // build(Boot boot):
+    ClientLifecycle cl =
+        ClientLifecycle.builder(boot, clDecl, db, runs, useCases, outbox)
+            .protector(protector)
+            .objectStores(stores)
+            .purgePrefix("files", c -> "clients/" + c.value() + "/")
+            .exportStore("exports")
+            .build();
     ```
 
-    Then connect the platform and place the gate in both edges. `ClientLifecycleReceiverModule`, from
-    `framework-flowcatalyst`, subscribes the endpoint `client-lifecycle`, handles the module's jobs,
-    declares its event types for the sync and holds deliveries for a client that is not served; add
-    it beside `LongRunReceiverModule`. The gate of requests is framework-auth's seam, which your own
-    module fills in its `boot`:
+    Then connect the platform and place the gate in both edges. `ClientLifecycleReceiver.mount(...)`
+    subscribes the endpoint `client-lifecycle`, handles the module's jobs, declares its event types
+    for the sync and holds deliveries for a client that is not served; call it beside
+    `LongRunReceiver.mount(...)`. Wire `Auth`'s request gate on `Auth.Service`:
 
     ```java
-    .module(new LongRunReceiverModule())
-    .module(new ClientLifecycleReceiverModule())
-    ```
-
-    ```java
-    app.get(AuthContextResolver.class).gateClients(app.get(ClientRegistry.class)::check);
+    LongRunReceiver.mount(boot, fc.client(), fc.receivers(), runs);
+    ClientLifecycleReceiver.mount(boot, fc.client(), fc.receivers(), cl);
+    auth.contextResolver().gateClients(cl.registry()::check);
     ```
   </TabItem>
 </LangTabs>
@@ -474,7 +481,7 @@ the reconcile; `Unreachable(true)` makes every call to the platform fail.
     ```
 
     Over the platform's real wire, `FakeClientLifecycle.on(platform, application, now)` (in the
-    test-jar of `framework-flowcatalyst`) serves the client-state, claim and report calls, and
+    `FakePlatform` (in `framework-testing`) serves the client-state, claim and report calls, and
     `FakeClientLifecycle.announcementJob(jobId, clientId)` builds the announcement to deliver with
     `ReceiverTesting.deliver` to the endpoint `client-lifecycle`.
   </TabItem>

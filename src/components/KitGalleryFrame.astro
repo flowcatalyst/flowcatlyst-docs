@@ -1,0 +1,50 @@
+---
+// Embeds the full self-hosted server-rendered UI kit gallery (/ui-kit-gallery/index.html)
+// and syncs Starlight's light/dark theme toggle into the gallery and its nested shell previews.
+---
+
+<div class="fc-kit-gallery not-content">
+	<div class="fc-kit-demo-bar">
+		<div class="fc-kit-demo-meta">
+			<span class="fc-kit-demo-title">Interactive UI kit gallery</span>
+			<span class="fc-kit-demo-caption">Native and Datastar components are live; server-patch controls show their rendered markup.</span>
+		</div>
+		<div class="fc-kit-gallery-links">
+			<a class="fc-kit-demo-link" href="/ui-kit-gallery/app-shell.html" target="_blank" rel="noopener">App shell ↗</a>
+			<a class="fc-kit-demo-link" href="/ui-kit-gallery/index.html" target="_blank" rel="noopener">Open full screen ↗</a>
+		</div>
+	</div>
+	<iframe
+		id="fc-kit-gallery-frame"
+		class="fc-kit-gallery-frame"
+		title="FlowCatalyst UI kit live gallery"
+		src="/ui-kit-gallery/index.html"
+	></iframe>
+</div>
+
+<script>
+	const frame = document.getElementById('fc-kit-gallery-frame') as HTMLIFrameElement | null;
+	if (frame) {
+		const isDark = () => document.documentElement.dataset.theme === 'dark';
+
+		const pushTheme = () => {
+			frame.contentWindow?.postMessage({ dark: isDark() }, window.location.origin);
+		};
+
+		// Set initial ?theme= query param so the gallery opens in the active Starlight theme with no flash.
+		const desired = `/ui-kit-gallery/index.html?theme=${isDark() ? 'dark' : 'light'}`;
+		if (frame.getAttribute('src') !== desired) {
+			frame.setAttribute('src', desired);
+		}
+
+		frame.addEventListener('load', () => {
+			pushTheme();
+			setTimeout(pushTheme, 150);
+		});
+
+		new MutationObserver(pushTheme).observe(document.documentElement, {
+			attributes: true,
+			attributeFilter: ['data-theme'],
+		});
+	}
+</script>

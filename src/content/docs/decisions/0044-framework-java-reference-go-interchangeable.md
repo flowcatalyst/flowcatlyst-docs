@@ -1,6 +1,6 @@
 ---
-title: "Framework: Java is the reference, Go is interchangeable"
-description: "Why the application framework has one written set of contracts, a Java implementation that settles behaviour first, and a Go implementation held to it by shared vectors."
+title: "Framework: Go, Java and Rust as equal interchangeable peers"
+description: "Why the application framework is governed by one written set of contracts and shared conformance vectors, with Go, Java and Rust as equal interchangeable peer implementations (superseding the earlier Java-as-reference framing)."
 sources:
   - "fw:docs/go/design.md"
   - "fw:conformance/README.md"
@@ -10,7 +10,12 @@ sources:
 
 ## Status
 
-Accepted. Refined on 2026-11-06, when the Go framework became the default for new applications while Java stayed the behavioural reference.
+**Amended (2026-12-05).** The original 2026-10-13 decision treated Java as the behavioural reference
+and parked Rust. That framing has been superseded: **no language is the reference framework**. The
+written contracts (`docs/contracts/`) and shared conformance vectors (`conformance/`) are the
+authority, and **Go, Java and Rust are equal, interchangeable peer implementations** held to them
+(Go currently has the most use internally; TypeScript remains parked). The historical October 2026
+text is preserved below for context.
 
 ## Date
 

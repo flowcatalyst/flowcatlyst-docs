@@ -13,9 +13,9 @@ sources:
   - "fw:go/longrun/longruntest/longruntest.go"
   - "fw:go/flowcatalyst/longruns.go"
   - "fw:go/flowcatalyst/longruns_test.go"
-  - "fw:framework-longrun"
-  - "fw:framework-longrun/src/test/java/io/flowcatalyst/framework/longrun/Rig.java"
-  - "fw:framework-flowcatalyst/src/main/java/io/flowcatalyst/framework/flowcatalyst/LongRunReceiverModule.java"
+  - "fw:framework-data/src/main/java/io/flowcatalyst/framework/longrun"
+  - "fw:framework-data/src/test/java/io/flowcatalyst/framework/longrun/Rig.java"
+  - "fw:framework-flowcatalyst/src/main/java/io/flowcatalyst/framework/flowcatalyst/LongRunReceiver.java"
   - "fw:framework-flowcatalyst/src/test/java/io/flowcatalyst/framework/flowcatalyst/LongRunReceiverTest.java"
   - "fw:ui-kit/components/long-run.md"
   - "fw:go/ui/fwui/longruns.go"
@@ -46,11 +46,12 @@ This page explains when to use a run, how one executes, how to write and start o
 cancel it, how other code reacts when it ends, how to run one on your own machine without the
 platform, and what goes wrong.
 
-:::note[Not yet released]
-The module is built in Go (`go/longrun`, with `flowcatalyst.ServeLongRuns` in the FlowCatalyst
-module) and in Java (`framework-longrun`, with `LongRunReceiverModule` in `framework-flowcatalyst`),
-and is not yet in a release. The two languages use the same table, and write the same JSON in the
-jobs, the pushes and the event.
+:::note[Released]
+Long-running operations are built in Go (`go/longrun`, with `flowcatalyst.ServeLongRuns` in
+`go/flowcatalyst` and `fwui.NewLongRuns` in `go/ui/fwui`) and in Java (`LongRuns` in
+`framework-data`, `LongRunReceiver` in `framework-flowcatalyst`, and `LongRunViews` in
+`framework-ui`). Both languages use the same table and write the same JSON in jobs, pushes and
+events.
 :::
 
 The capability is called long-running operations, but in code the thing is a **run** (`longrun.Run`, Java `Run`),
@@ -289,7 +290,7 @@ cannot record, such as the database being down.
 
 Declare the module with the others, register its table with the
 [partition manager](/framework/core/partitions/), build it, give each kind its step function, and
-call `flowcatalyst.ServeLongRuns` (in Java, add `LongRunReceiverModule`), which registers the
+call `flowcatalyst.ServeLongRuns` (in Java, `LongRunReceiver.mount(...)`), which registers the
 dispatch endpoint and tells the module where its jobs are delivered. The table of runs grows without bound, so the module **refuses to start**
 unless the partition manager has it; you choose how long a finished run stays readable.
 
@@ -333,32 +334,38 @@ unless the partition manager has it; you choose how long a finished run stays re
     cancel operations on `web`, so they are in your OpenAPI document and your generated client.
   </TabItem>
   <TabItem label="Java">
-    The modules, in the application's builder. `LongRunReceiverModule` comes after `LongRunModule` and
-    is the receiving half; the partition manager is given the table:
+    Declare `LongRuns` (`framework-data`) and `LongRunReceiver` (`framework-flowcatalyst`), register
+    `LongRuns.table(...)` on `Partitions`, build `LongRuns`, register each kind's step function, and
+    mount the receiver:
 
     ```java
-    .module(new DatabaseModule())
-    .module(new OutboxModule())
-    .module(new UseCaseModule())
-    .module(LocksModule.builder().store("main", LockStores.memory()).build())
-    .module(PartitionsModule.builder().table(LongRunModule.table(Retention.dropAfter(Duration.ofDays(90)))).build())
-    .module(runs.build())
-    .module(new LongRunReceiverModule())
-    .module(application(clock, extra))
-    .module(new FlowCatalystModule());
-    ```
+    // declare:
+    Databases.declare(app);
+    UseCases.declare(app);
+    Partitions.declare(app);
+    LongRuns.Declared runsDecl = LongRuns.declare(app);
+    LongRunReceiver.declare(app);
+    FlowCatalyst.declare(app);
 
-    `application(...)` is the test's own module, which registers the kinds' step functions. `runs` is
-    `LongRunModule.builder()`, with the options this page names (`readAll`, `cancelAll`,
-    `pushes()`, `objectStores()`, `signedResults()`, `locks()`, `localDelivery()`). The work of each
-    kind is registered in your own module's `boot`, from `app.get(LongRuns.class)`:
-
-    ```java
+    // build(Boot boot):
+    Partitions partitions = Partitions.builder(boot, databases)
+        .table(LongRuns.table(Retention.dropAfter(Duration.ofDays(90))))
+        .locks(lockStore)
+        .build();
+    LongRuns runs = LongRuns.builder(boot, runsDecl, db, partitions, useCases, outbox)
+        .readAll(READ_ALL)
+        .cancelAll(CANCEL_ALL)
+        .pushes(pushes)
+        .objectStores(stores)
+        .signedResults()
+        .locks(lockStore)
+        .build();
     runs.handle(ORDERS_REPORT, reportStep(stores));
+    LongRunReceiver.mount(boot, fc.client(), fc.receivers(), runs);
     ```
 
-    The module binds the read, list and cancel routes itself and declares their operations, so they
-    are in your OpenAPI document.
+    `LongRuns.declare(app)` declares the read, list and cancel operations so they are in your OpenAPI
+    document, and `runs.mount(routes)` binds them.
   </TabItem>
 </LangTabs>
 
@@ -386,12 +393,11 @@ described under [the time limit](#when-the-platform-loses-a-runs-jobs):
   <TabItem label="Java">
     ```java
     if (o.locks()) {
-      module.locks();
+      runsBuilder.locks(lockStore);
     }
     ```
 
-    `module` is the `LongRunModule.Builder`. The loop then runs behind the default lock instance of the
-    locks module.
+    `runsBuilder` is `LongRuns.Builder`. The loop then runs behind the supplied `LockStore`.
   </TabItem>
 </LangTabs>
 
@@ -465,7 +471,8 @@ and returns the run's view.
     	if err != nil {
     		return longrun.RunView{}, err
     	}
-    	return runs.Accepted(ctx, cx, in.Header, committed.Event().Run)
+    	ev, _ := committed.Event()
+    	return runs.Accepted(ctx, cx, in.ResponseHeader, ev.Run)
     }))
     ```
   </TabItem>
@@ -618,15 +625,14 @@ patterns the module gives you:
   </TabItem>
   <TabItem label="Java">
     ```java
-    PushModule.builder()
-        .application(new ApplicationCode("orders"))
-        .topic(LongRuns.ownTopicPattern("orders"))
-        .topic(LongRuns.anyTopicPattern("orders"), READ_ALL)
-        .build()
+    Pushes.Declared pushDecl =
+        Pushes.declare(app, new ApplicationCode("orders"))
+            .topic(LongRuns.ownTopicPattern("orders"))
+            .topic(LongRuns.anyTopicPattern("orders"), READ_ALL);
     ```
 
-    and `pushes()` on the `LongRunModule` builder. In Java the pushes go through the push module's
-    outbox or log, as every push of a Java service does.
+    and `.pushes(pushes)` on `LongRuns.Builder`. In Java the pushes go through `Pushes` (in `framework-data`), as every
+    push of a Java service does.
   </TabItem>
 </LangTabs>
 
@@ -698,8 +704,8 @@ handler. `Show` reads the run as the page's reader, so a run the reader may not 
     runViews.routes(routes);
     ```
 
-    `LongRunViews` is in `framework-ui`, which depends on `framework-longrun` as an optional
-    dependency: declare `framework-longrun` in your own build. In a page handler,
+    `LongRunViews` is in `framework-ui`, which depends on `framework-data` (where `LongRuns` lives) as an optional
+    dependency: declare `framework-data` in your own build. In a page handler,
     `runViews.show(context, id)` answers an `Outcome` with the component or the read's failure, and
     `runViews.component(view)` renders a view you hold. `prefix(...)` moves the routes.
   </TabItem>
@@ -754,8 +760,7 @@ in the last step and end the run with a reference to it:
     b -> b.readAll(READ_ALL).cancelAll(CANCEL_ALL).signedResults()
     ```
 
-    `b` is the `LongRunModule.Builder`; the framework's tests build the module with `objectStores()`
-    as well.
+    `b` is `LongRuns.Builder`; pass `.objectStores(stores)` alongside `.signedResults()`.
 
     The expiry is `LongRuns.RESULT_LINK_EXPIRY`; a large result is written with
     `ObjectStoreCapabilities.write`. Start-up refuses `signedResults()` without `objectStores()`.
@@ -946,13 +951,13 @@ with `longrun.WithLocalDelivery()` (Java `localDelivery()`), it delivers the run
   <TabItem label="Java">
     ```java
     if (o.local()) {
-      module.localDelivery();
+      runsBuilder.localDelivery();
     }
     ```
 
-    `module` is the `LongRunModule.Builder`. Decide `o.local()` from your own start-up: for example
-    when `APP_ENV` is `local` or `test` and the FlowCatalyst module is disabled. The application's code
-    in the jobs is the application's name (`App.builder().name(...)`).
+    `runsBuilder` is `LongRuns.Builder`. Decide `o.local()` from your own start-up: for example when
+    `APP_ENV` is `local` or `test` and FlowCatalyst is disabled. The application's code in the jobs is
+    the application's name (`App.create(...)`).
   </TabItem>
 </LangTabs>
 
@@ -1090,7 +1095,7 @@ loop also has the health check `background:long-runs-repair`, and the local driv
 
 ## Testing
 
-`longrun/longruntest` (Java `LongRunTestPlatform`, in `framework-longrun`) stands in for the platform in a test: it reads the runs' dispatch jobs from
+`longrun/longruntest` (Java `LongRunTestPlatform`, in `framework-data`) stands in for the platform in a test: it reads the runs' dispatch jobs from
 the outbox and delivers them to the module in process. A job that is scheduled for later (a retry
 after its backoff, the deadline timer) is delivered once the application's clock has reached its
 time, so a test moves the clock instead of waiting.
@@ -1156,7 +1161,7 @@ time, so a test moves the clock instead of waiting.
 that needs to control the order: deliver a job twice to see that a duplicate does nothing, or cancel
 between two deliveries. The module's own tests (`go/longrun/longrun_test.go`) cover a delivery that
 dies in the middle of a step, and `go/flowcatalyst/longruns_test.go` delivers signed jobs to the real
-endpoint across a restart of the application. In Java the same tests are in `framework-longrun`
+endpoint across a restart of the application. In Java the same tests are in `framework-data`
 (`LongRunTest`, `EndEventTest`, `RepairTest`, `LocalDriverTest`) and `LongRunReceiverTest` in
 `framework-flowcatalyst`.
 
@@ -1233,5 +1238,32 @@ development binary beside the service.
 - **The progress detail, the result or a link to it in the end event.** By design: read the run.
 - **Passing the trace through the platform.** Each delivery starts a new trace until the platform
   passes the trace context on.
+
+## API at a glance
+
+<LangTabs>
+<TabItem label="Go">
+
+| Group | Symbol | Purpose |
+|---|---|---|
+| Declare & Build | `longrun.NewKind[P, C, R](name, opts...)`, `longrun.Declare(app, web)`, `longrun.Build(...)`, `flowcatalyst.ServeLongRuns(fc, runs)` | Define a typed run kind, wire migrations/partitions, and mount the receiver |
+| Start & Step | `longrun.Start(runs, cx, kind, params)` (`started.Step()`), `longrun.Handle(runs, kind, stepFn)` | Start a run atomically inside a use case and register its bounded step handler |
+| Step outcomes | `s.Continue(next, progress)`, `s.Done(result)`, `s.DoneWithObject(result, obj)`, `s.Fail(code, msg)` | Advance checkpoint, finish with result/object, or fail permanently |
+| Read, Cancel & UI | `runs.Accepted(ctx, cx, in.ResponseHeader, id)`, `runs.View`, `runs.List`, `runs.Cancel`, `fwui.NewLongRuns(...)` | Answer `202`, inspect/cancel runs with access checks, render live progress |
+| Testing | `longruntest.New(runs, db, clock)` (`Run`, `Jobs`, `Deliver`) | Drive steps and retries deterministically in tests |
+
+</TabItem>
+<TabItem label="Java">
+
+| Group | Symbol | Purpose |
+|---|---|---|
+| Declare & Build | `Kind.of(name, P.class, C.class, R.class)`, `LongRuns.declare(app)`, `LongRuns.builder(...)`, `LongRunReceiver.declare` / `mount` (`framework-data` / `framework-flowcatalyst`) | Define a typed run kind, wire partitions, and mount the receiver |
+| Start & Step | `runs.start(cx, kind, params)` (`Started.plan(ev)`), `runs.handle(kind, stepFn)` | Start a run atomically inside a use case and register its step handler |
+| Step outcomes | `step.continueWith(next, progress)`, `step.done(result)`, `step.doneWithObject(result, obj)`, `step.fail(code, msg)` | Advance checkpoint, finish with result/object, or fail permanently |
+| Read, Cancel & UI | `runs.accepted(cx, id)`, `runs.view`, `runs.list`, `runs.cancel`, `LongRunViews.builder(views, runs)` (`framework-ui`) | Answer `202`, inspect/cancel runs, and render live progress |
+| Testing | `LongRunTestPlatform.of(runs, clock)` (`run()`, `deliver(...)`) | Drive steps and retries deterministically in tests |
+
+</TabItem>
+</LangTabs>
 
 The specification is `docs/contracts/long-running-operations.md` in the framework repository.

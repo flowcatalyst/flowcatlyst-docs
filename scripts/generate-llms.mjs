@@ -40,6 +40,7 @@ function cleanMdxForLlm(body) {
 		.replace(/<\/?(?:LangTabs|CloudTabs)[^>]*>/g, '')
 		.replace(/<TabItem\s+label="([^"]+)"[^>]*>/g, '\n#### $1\n')
 		.replace(/<\/TabItem>/g, '')
+		.replace(/<(?:KitDemo|KitGalleryFrame)\b[\s\S]*?\/>/g, '')
 		.replace(/\{\/\*[\s\S]*?\*\/\}/g, '')
 		.replace(/\n{3,}/g, '\n\n')
 		.trim();

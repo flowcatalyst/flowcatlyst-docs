@@ -5,13 +5,15 @@ sources:
   - "fw:docs/contracts/database-and-redis.md"
   - "fw:docs/contracts/migrations.md (not built)"
   - "fw:docs/framework-plumbing.md (section 7)"
-  - "fw:framework-database/src/main/java/io/flowcatalyst/framework/database/DatabaseModule.java"
-  - "fw:framework-database/src/main/java/io/flowcatalyst/framework/database/Database.java"
-  - "fw:framework-database/src/main/java/io/flowcatalyst/framework/database/MigrationRunner.java"
-  - "fw:framework-redis/src/main/java/io/flowcatalyst/framework/redis/RedisConnection.java"
-  - "fw:framework-redis/src/main/java/io/flowcatalyst/framework/redis/RedisModule.java"
+  - "fw:framework-data/src/main/java/io/flowcatalyst/framework/database/Databases.java"
+  - "fw:framework-data/src/main/java/io/flowcatalyst/framework/database/Database.java"
+  - "fw:framework-data/src/main/java/io/flowcatalyst/framework/database/MigrationRunner.java"
+  - "fw:framework-data/src/main/java/io/flowcatalyst/framework/redis/RedisConnection.java"
+  - "fw:framework-data/src/main/java/io/flowcatalyst/framework/redis/RedisConnections.java"
   - "fw:go/database"
   - "fw:go/redisfw"
+  - "fw:rust/crates/fw-db/src/lib.rs"
+  - "fw:rust/crates/fw-redis/src/lib.rs"
   - "fw:conformance/migrations/"
 ---
 
@@ -148,15 +150,20 @@ opens one pinged pool outside an application for tools and tests.
 <TabItem label="Java">
 
 ```java
-App app = App.builder().module(new DatabaseModule()).start();
-Database db = app.get(Databases.class).defaultInstance(); // or .get("reporting")
+// declare:
+Databases.declare(app);
+
+// build(Boot boot):
+Databases databases = Databases.build(boot);
+Database db = databases.defaultInstance(); // or databases.get("reporting")
 DataSource ds = db.dataSource();
 ```
 
-`DatabaseModule` provides `Databases` (`get(name)`, `defaultInstance()`, `names()`) and a `Database`
+`Databases` (`framework-data`) provides `get(name)`, `defaultInstance()`, `names()` and a `Database`
 per instance (a HikariCP pool over PostgreSQL JDBC). A `Database` exposes `name()`, `dataSource()`,
 `ping()`, `tableExists(qualifiedName)`, `requireTable(qualifiedName, needer)`, and `migrates()`.
-Java runs pending migrations on the default instance automatically at start-up when `migrate: true`.
+Java runs pending migrations on the default instance automatically inside `Databases.build(boot)` when
+`migrate: true`.
 
 A start-up that fails on a timeout names both limits: `cannot connect to database instance '<name>':
 ... (limits: pool.connect-timeout ..., pool.login-timeout ...; the database is not answering, ...)`.
@@ -220,11 +227,11 @@ A package contributes a set with `Declarer.Migrations(fs)`, usually an embedded 
 <TabItem label="Java">
 
 ```java
-MigrationSet.contribute(app, OrdersModule.class, "db/migration/orders");
+MigrationSet.contribute(app.module("orders"), OrdersDemo.class, "db/migration/orders");
 ```
 
-Call it from `register`. The class is used only for its class loader, so pass any class from the jar
-that holds the SQL directory.
+Call it during declaration. The class is used only for its class loader, so pass any class from the
+jar that holds the SQL directory.
 
 </TabItem>
 </LangTabs>
@@ -283,17 +290,24 @@ if err != nil {
 rc, err := clients.RequireDefault() // rc.Redis() returns *redis.Client (go-redis v9)
 ```
 
-User info without a `:` in the URL is read as the password, matching Java.
+User info without a `:` in the URL is read as the password, matching Java. `Connect` also hooks every
+command and pipeline with a `trace.Client` span (`redis {COMMAND}` / `redis PIPELINE` carrying
+`server.address`, `server.port` and `db.namespace`, never keys or values; `redis.Nil` is an outcome)
+and the metrics `fw_redis_command_duration_seconds` and `fw_redis_command_errors_total`.
 
 </TabItem>
 <TabItem label="Java">
 
 ```java
-App app = App.builder().module(new RedisModule()).start();
-RedisClient client = app.get(RedisConnections.class).defaultInstance().client();
+// declare:
+RedisConnections.declare(app);
+
+// build(Boot boot):
+RedisConnections redis = RedisConnections.build(boot);
+RedisClient client = redis.defaultInstance().client();
 ```
 
-`RedisModule` provides `RedisConnections` (`get(name)`, `defaultInstance()`, `names()`), each a
+`RedisConnections` (`framework-data`) provides `get(name)`, `defaultInstance()`, `names()`, each a
 `RedisConnection` with `name()`, `client()` (a blocking Jedis `RedisClient`, used from virtual
 threads) and `ping()`.
 
@@ -335,8 +349,44 @@ the rules on this page are the behaviour.
 ## Testing
 
 Test against a real PostgreSQL and a real Redis: Go's `fwtest.NewDatabase(t)` and `fwtest.NewRedis(t)`,
-Java's `PostgresFixture` and `RedisFixture`. See
+Java's `PostgresFixture` and `RedisFixture` (`framework-testing`), and Rust's `fw_test::postgres()`
+and `fw_test::redis()`. See
 [Testing with a real application](/framework/testing/testing/#testing-with-a-real-application).
+
+Both Go (`redisfw`, `database`) and Java (`RedisConnections` via `TracingCommandExecutor`, `Databases`
+via `SqlScrubber`) emit client spans (with inline SQL literals scrubbed to `?`) and `fw_redis_command_*`
+metrics automatically.
+
+## API at a glance
+
+<LangTabs>
+<TabItem label="Go">
+
+| Group | Symbol | Purpose |
+|---|---|---|
+| Database | `database.Declare(app)`, `database.Connect(ctx, b, d)`, `dbs.Default()`, `dbs.Get(name)` | Declare `database.*` instances, run migrations, open pools |
+| Migrations & Tx | `app.Module(id).Migrations(fs)`, `db.Pool()`, `database.Migrate(ctx, b, dbs)` | Declare embedded SQL migrations and access traced pools |
+| Redis | `redisfw.Declare(app)`, `redisfw.Connect(ctx, b, d)`, `reds.RequireDefault()`, `reds.Get(name)`, `r.Redis()` | Declare `redis.*` instances and access traced/metered Redis clients |
+
+</TabItem>
+<TabItem label="Java">
+
+| Group | Symbol | Purpose |
+|---|---|---|
+| Database | `Databases.declare(app)`, `Databases.build(boot)`, `dbs.defaultInstance()`, `dbs.get(name)`, `db.dataSource()` (`framework-data`) | Open HikariCP pools with automatic JDBC tracing + `SqlScrubber` and migrations |
+| Migrations | `MigrationSet.contribute(app.module(id), Owner.class, location)` (`framework-data`) | Contribute SQL migration sets applied in declaration order |
+| Redis | `RedisConnections.declare(app)`, `RedisConnections.build(boot)`, `reds.defaultInstance()`, `reds.get(name)`, `conn.client()` (`framework-data`) | Open Jedis clients with automatic `TracingCommandExecutor` spans and `fw_redis_command_*` metrics |
+
+</TabItem>
+<TabItem label="Rust">
+
+| Group | Symbol | Purpose |
+|---|---|---|
+| Database | `fw_db::DatabaseModule`, `Databases::build(boot, decl)`, `Db`, `Tx`, `migrations` | `sqlx` PostgreSQL pools and `fw_schema_history` migrations |
+| Redis | `fw_redis::RedisModule`, `RedisConnections`, `RedisConnection` | Multiplexed reconnecting `ConnectionManager` instances |
+
+</TabItem>
+</LangTabs>
 
 Specification: [Database and Redis](/framework/specs/database-and-redis/). Where the instances sit
 in the configuration model: [Configuration](/framework/core/config/#named-instances).

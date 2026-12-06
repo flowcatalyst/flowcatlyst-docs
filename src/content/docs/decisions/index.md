@@ -50,12 +50,12 @@ Each record states the context, the decision, its consequences (good and bad), t
 | 0041 | [The console moves to templ and Datastar; the SPA is frozen](/decisions/0041-console-templ-and-datastar/) | Accepted | Console | 2026-10-24 |
 | 0042 | [Definition export and import: codes not ids, UI only](/decisions/0042-definition-export-import/) | Accepted | Console | 2026-10-29 |
 | 0043 | [Push over SSE: a signal not state](/decisions/0043-push-over-sse/) | Accepted | Push | 2026-11-08 |
-| 0044 | [Framework: Java is the reference, Go is interchangeable](/decisions/0044-framework-java-reference-go-interchangeable/) | Accepted | Framework | 2026-10-13 |
+| 0044 | [Framework: Go, Java and Rust as equal interchangeable peers](/decisions/0044-framework-java-reference-go-interchangeable/) | Amended | Framework | 2026-10-13 |
 | 0045 | [Framework: settings are configuration, many-instance things are code](/decisions/0045-framework-config-vs-code/) | Accepted | Framework | 2026-10-14 |
 | 0046 | [Framework UI: Nuxt UI primary, server-rendered optional](/decisions/0046-framework-ui-nuxt-primary/) | Accepted | Framework | 2026-10-14 |
 | 0047 | [Money as an object with a string amount; UN/ECE Rec 20 units](/decisions/0047-money-and-units/) | Accepted | Framework | 2026-11-03 |
 | 0048 | [i18n: flat JSON, named placeholders, CLDR plurals](/decisions/0048-i18n-flat-json/) | Accepted | Framework | 2026-11-03 |
-| 0049 | [Conformance vectors: Java writes, others compare](/decisions/0049-conformance-java-writes-others-compare/) | Accepted | Framework | 2026-10-12 |
+| 0049 | [Conformance vectors: shared test files across Go, Java and Rust](/decisions/0049-conformance-java-writes-others-compare/) | Amended | Framework | 2026-10-12 |
 | 0050 | [Embedded PostgreSQL for local development](/decisions/0050-embedded-postgres-for-local-dev/) | Accepted | Tooling | 2026-08-14 |
 | 0051 | [Sign the received bytes; never re-serialise before signing](/decisions/0051-sign-the-received-bytes/) | Accepted | Tooling | 2026-05-26 |
 | 0052 | [Foreign keys only on master data; none on transactional tables](/decisions/0052-foreign-keys-only-on-master-data/) | Accepted | Foundations and tooling | 2026-11-10 |

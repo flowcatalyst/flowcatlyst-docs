@@ -8,7 +8,7 @@ sources:
   - "fw:go/httpfw/sse"
   - "fw:framework-http/src/main/java/io/flowcatalyst/framework/http/FrameworkMiddleware.java"
   - "fw:framework-core/src/main/java/io/flowcatalyst/framework/core/ErrorLog.java"
-  - "fw:framework-idempotency-database"
+  - "fw:framework-data/src/main/java/io/flowcatalyst/framework/http/idempotency/database"
   - "fw:go/httpfw/errlog_test.go"
   - "fw:go/httpfw/profiling.go"
   - "fw:docs/contracts/resilience.md"
@@ -28,8 +28,8 @@ error envelope for every failure, strict JSON decoding and validation, body limi
 access logs and metrics, CORS, `Idempotency-Key`, server-sent events, health endpoints and a graceful
 shutdown.
 
-The HTTP layer is the same contract in two implementations: Java (`framework-http`, with
-`framework-http-jetty` running Jetty 12 core handlers on virtual threads) and Go (package `httpfw` on
+The HTTP layer is the same contract in two implementations: Java (`framework-http`, running **Vert.x 5**
+on Netty event loops with virtual threads) and Go (package `httpfw` on
 `net/http` and `encoding/json/v2`). The behaviour a client sees is identical. The normative text is the [HTTP
 specification](/framework/specs/http/); typed operations and the OpenAPI document are on [their own
 page](/framework/web/typed-operations-and-openapi/).
@@ -38,12 +38,12 @@ Application code depends on the HTTP types only (`Routes`, `Request`, `Response`
 is no Servlet API, no TLS (terminate in front), no HTTP/2 and no response compression in the server itself.
 Sessions, the SPA and OpenAPI are their own pages.
 
-In Java, `framework-http` pulls in `framework-core` and Jackson and nothing else, so an application that only
-wants HTTP (an ingestor with no database) does not get the write path, the database module, HikariCP or the
-PostgreSQL driver. The build enforces it: `framework-http` and `framework-http-jetty` run a Maven Enforcer
+In Java, `framework-http` pulls in `framework-core`, Vert.x 5 and Jackson and nothing else, so an application that only
+wants HTTP (an ingestor with no database) does not get the write path, `framework-data`, HikariCP or the
+PostgreSQL driver. The build enforces it: `framework-http` runs a Maven Enforcer
 banned-dependencies rule (`http-only-classpath`, in the parent POM) that fails if any of those appears in any
 scope, directly or through another dependency. An application that uses the write path therefore declares
-`framework-usecase` (and `framework-database`, if it uses its types directly) itself.
+`framework-data` (or `framework-flowcatalyst`, which brings it) itself.
 
 This page explains which kind of endpoint to write for which job, how a request travels through the server
 and what happens when something fails, and then each piece in turn: wiring, routes, requests and responses,
@@ -114,10 +114,12 @@ request arrives before the application is ready for it.
 <LangTabs>
 <TabItem label="Go">
 
-`httpfw.Declare` declares the module: the `http.*` settings, a claim on the `http` component (a misspelt key
-under it fails start-up listing the real ones), and the `openapi` command. `httpfw.NewServer`, in the build
-function, checks every module's route table together, adds the health endpoints, registers the start action
-that binds the address, and returns the application's `fw.Serve`.
+`httpfw.Declare` declares the module: the `http.*` settings (including opt-in `http.max-connections`, default `0`
+meaning unlimited; start-up refuses `0 < http.max-connections < push.max-streams`), a claim on the `http`
+component (a misspelt key under it fails start-up listing the real ones), and the `openapi` and `routes`
+declaration-phase commands. Modules can register their route tables with `web.AddRoutes(rt)`, and
+`httpfw.NewServer`, in the build function, merges them with any extra tables, adds the health endpoints,
+registers the start action that binds the address, and returns the application's `fw.Serve`.
 
 ```go
 rt := httpfw.NewRoutes("orders-api")
@@ -140,23 +142,28 @@ server was built panics.
 </TabItem>
 <TabItem label="Java">
 
-Add `JettyHttpModule` to your application builder. Routes are registered in each module's `boot`;
-`JettyHttpModule` compiles the route table and opens the listening port in the dedicated `serve`
-phase (after every module's `boot` and `started` hooks have finished) and drains traffic first in
-`stopServing` (before any module's `shutdown` closes databases or pools), so module order does not
-expose half-started services. A module that registers routes after `boot` fails with
-`IllegalStateException`. If the port cannot be bound, start-up fails with a `StartupException`.
+Declare HTTP with `Http.declare(app)` and build the server with `Http.build(boot)` (both in
+`framework-http`, backed by Vert.x 5 on virtual threads). Bind your routes on `http.routes()` inside
+your build function; `Http.build(boot)` registers `onServe` to compile the route table and open the
+listening port only after the entire build function and all `onStarted` hooks have finished, and
+registers `onStopServing` to drain HTTP traffic first before pools close. Registering routes after
+serving starts throws `IllegalStateException`. If the port cannot be bound, start-up fails with a
+`StartupException`.
 
 ```java
-App.builder()
-    .module(new DatabaseModule())
-    .module(new OutboxModule())
-    .module(new UseCaseModule())
-    .module(new OrdersModule())
-    .module(new OrdersHttpModule())
-    .module(new JettyHttpModule())
-    .shutdownHook(true)
-    .start();
+App app = App.create("orders", AppOptions.builder().shutdownHook(true).build());
+Databases.declare(app);
+UseCases.declare(app);
+Http.Declared httpDecl = Http.declare(app);
+OpenApi.declare(httpDecl.declarer(), OrdersApi.LIST, OrdersApi.PLACE);
+
+app.start(boot -> {
+  Database db = Databases.build(boot).defaultInstance();
+  UseCases useCases = UseCases.build(boot, db);
+  Http.Server http = Http.build(boot);
+  bindOrdersApi(http.routes(), db, useCases);
+  return http;
+});
 ```
 
 The module provides `Routes` and `HttpServer` (`port()` returns the bound port, which matters when
@@ -670,7 +677,7 @@ request) throws Exception`; in Go it is the `ContextResolver` given to `NewServe
 route gets a context when it is registered with `HandleContext` or `RequiresContext()`. In Go the framework then
 replaces the context's correlation id with the request's.
 
-The framework's resolver is the auth module (`AuthModule` in Java, package `auth` in Go): every context route
+The framework's resolver is the auth capability (`Auth` in Java, package `auth` in Go): every context route
 is authenticated by the session cookie or a platform bearer token, with CSRF rules for cookie requests and a
 `302` to `/auth/login` for HTML navigations. See [sessions and login](/framework/web/sessions-and-login/). A
 placeholder resolver of your own is fine in tests; see [context](/framework/core/context/).
@@ -815,8 +822,12 @@ expired ones.
 declared := idempotency.Declare(app)
 // in the build function:
 keys := idempotency.New(b, declared, db, opts...)
-rt.Handle("POST /orders", handler, httpfw.RequiresContext(), httpfw.With(keys.Middleware))
+rt.Handle("POST /orders", handler, keys.Option())
 ```
+
+`keys.Option()` combines `httpfw.RequiresContext()` and `httpfw.With(keys.Middleware)` via
+`httpfw.Options(...)` so missing context resolution is enforced at route registration instead of
+failing with HTTP 500 at request time.
 
 </TabItem>
 <TabItem label="Java">
@@ -826,17 +837,20 @@ RouteOptions once = RouteOptions.requiresContext().with(Idempotency.middleware(s
 routes.post("/claims", handler, once);
 ```
 
-Stores: `MemoryIdempotencyStore` (one process; tests) and, in module `framework-idempotency-database`,
-`IdempotencyDatabaseModule` (module id `http-idempotency`, table `fw_idempotency_keys`), which migrates the
-default database, provides `IdempotencyStore` and `Idempotency.Options`, and runs an hourly prune loop.
+Stores: `MemoryIdempotencyStore` (one process; tests, in `framework-http`) and
+`DatabaseIdempotencyStore` (in `framework-data`, module id `http-idempotency`, table
+`fw_idempotency_keys`), which migrates the default database, builds `IdempotencyStore` and
+`Idempotency.Options`, and registers an hourly prune loop.
 
 ```java
-.module(new DatabaseModule())
-.module(new IdempotencyDatabaseModule())
-// in a module's boot:
+// declare:
+Databases.declare(app);
+DatabaseIdempotencyStore.declare(app);
+
+// build(Boot boot):
+DatabaseIdempotencyStore.Built idem = DatabaseIdempotencyStore.build(boot, db);
 Middleware<Request, Response> once =
-    Idempotency.middleware(
-        app.get(IdempotencyStore.class), app.get(InstantSource.class), app.get(Idempotency.Options.class));
+    Idempotency.middleware(idem.store(), boot.clock(), idem.options());
 ```
 
 </TabItem>
@@ -868,10 +882,10 @@ put it only on routes that require a context.
 | `idempotency.in-flight-timeout` | `5m` | how long an unfinished reservation holds its key |
 
 In Go these are the options `Retention`, `Wait` and `InFlightTimeout` of `idempotency.New`; in Java they are
-the settings above, read by `IdempotencyDatabaseModule`, or `Idempotency.Options(retention, maxWait,
+the settings above, read by `DatabaseIdempotencyStore.build`, or `Idempotency.Options(retention, maxWait,
 inFlightTimeout)` in code (`Idempotency.Options.defaults()` is 24 h, 10 s, 5 min), passed as
-`Idempotency.middleware(store, clock, options)`. The Java database module provides the store as a
-`DatabaseIdempotencyStore` and runs the loop `http-idempotency-prune` every hour, deleting expired keys 1000 at a
+`Idempotency.middleware(store, clock, options)`. `DatabaseIdempotencyStore.build` registers the loop
+`http-idempotency-prune` every hour, deleting expired keys 1000 at a
 time. Both Java stores pass the shared `IdempotencyStoreContract` tests, and the table is the one the Go package
 uses. In Java, use the
 database store in any deployed service: the memory store keeps keys in one process, so a retry that reaches
@@ -966,11 +980,13 @@ such as `http.prot`) fails start-up as unknown, listing the keys below.
 | `http.metrics.bearer-token` | secret | none. When set, scrapes need it (compared in constant time in Go). Enabling metrics without a token logs a warning in Go |
 | `http.sse.heartbeat` | duration | `25s` (Java; in Go the `Heartbeat` option of `sse.Serve`) |
 | `http.cors.*` | | see [CORS](#cors) |
+| `http.max-connections` | integer | `0` (unlimited). Opt-in TCP connection cap; start-up refuses `0 < http.max-connections < push.max-streams` |
 | `http.profiling.enabled` | boolean | `false` (Go). When true, serves the runtime's profiles; see [Profiling](#profiling-go) |
 | `http.profiling.bearer-token` | secret | none (Go). Required when profiling is enabled |
 
-In Java the module is `JettyHttpModule` (module id `http`), running Jetty 12 core handlers with virtual threads for
-request execution. `http.max-body-bytes` may not be negative.
+In Java `Http` (`framework-http`, module id `http`) runs Vert.x 5 on Netty event loops with virtual
+threads for request execution and declares these keys on `HttpSettings`. `http.max-body-bytes` may
+not be negative.
 
 ## Health endpoints
 
@@ -1077,9 +1093,11 @@ server.beforeDrain(
 <LangTabs>
 <TabItem label="Go">
 
-The orders demo and the package tests drive the compiled route table with `httptest`; `httpfw.Compile`
-builds the handler without binding a port. A shared test file of 86 requests checks that the Go SPA support
-answers exactly as the Java one does (status, headers and body).
+`fwtest.NewClient(handler)` drives a compiled handler or `srv.Handler()` in-process over
+`httptest.ResponseRecorder` with a cookie jar, `As(cx)` / `WithBearer` / `SameOrigin`, and fluent assertions
+(`AssertOK`, `AssertError`, `AssertValidationError`, `DecodeJSON[T]`). `httpfw.Compile` builds a handler
+without binding a port. A shared test file of 86 requests checks that the Go SPA support answers exactly as
+the Java one does (status, headers and body).
 
 </TabItem>
 <TabItem label="Java">
@@ -1102,11 +1120,9 @@ See [testing](/framework/testing/testing/).
 
 ## Common mistakes
 
-- **Listing the Java HTTP module before other modules.** The port opens in its `started` hook, so a module listed
-  after it is still starting while requests arrive. List `JettyHttpModule` last.
-- **Registering routes too late.** Register in `boot` (Java) or before `httpfw.NewServer` (Go). Registering after
-  the server has started listening throws `IllegalStateException` in Java; registering after the server was
-  built panics in Go.
+- **Registering routes too late.** Register inside your build function before serving begins
+  (Java `Http.build(boot)` / Go `httpfw.NewServer`). Registering after the server has started
+  listening throws `IllegalStateException` in Java and panics in Go.
 - **Expecting `/orders/` to reach `/orders`.** A trailing slash is a different path and nothing redirects. Link to
   the exact pattern.
 - **Returning a plain error for an expected outcome.** In Go, an error that is not an `*httpfw.Error`, a
@@ -1126,3 +1142,32 @@ See [testing](/framework/testing/testing/).
   context with no principal is refused with `400 IDEMPOTENCY_KEY_UNSUPPORTED` rather than run unprotected.
 - **Treating `DEGRADED` as down.** `/health/ready` answers `200` with `"status":"DEGRADED"` when only informational
   checks fail. A probe that compares the body's status with `UP` would take a working replica out.
+
+## API at a glance
+
+<LangTabs>
+<TabItem label="Go">
+
+| Group | Symbol | Purpose |
+|---|---|---|
+| Declare & Build | `httpfw.Declare(app)` / `httpfw.NewServer(b, web, tables, opts...)` | Declare `http.*` settings, `openapi`/`routes` commands, and build the HTTP server |
+| Route tables | `httpfw.NewRoutes(module)` / `web.AddRoutes(rt)` / `rt.Bind(httpfw.Handle(op, fn))` | Register plain routes (`Get`, `Post`, `Put`, `Patch`, `Delete`) and typed operations |
+| Request & Response | `httpfw.ReadJSON[T](r, v)`, `httpfw.WriteJSON(w, status, v)`, `httpfw.ContextFrom(r)` | Decode/validate JSON bodies, write JSON responses, read resolved `fw.Context` |
+| Errors | `httpfw.NewError(status, code, msg)` / `httpfw.ErrorSpec` | Return structured error envelopes (`4xx`/`5xx`) |
+| Middleware & Limits | `httpfw.With(mw...)`, `httpfw.MaxBody(n)`, `httpfw.FormRoute()`, `httpfw.Draining(r)` | Attach route middleware, per-route body limit, CSRF form guard, drain signal |
+| Testing | `fwtest.NewClient(handler)` / `httpfw.Compile(tables, opts...)` | Drive routes in-process without binding a socket |
+
+</TabItem>
+<TabItem label="Java">
+
+| Group | Symbol | Purpose |
+|---|---|---|
+| Declare & Build | `Http.declare(app)`, `Http.build(boot)`, `HttpSettings` (`framework-http`) | Vert.x 5 + virtual threads HTTP server providing `Routes`, `EventStreams`, `openapi`, and `routes` |
+| Route tables | `http.routes().forModule(id)` / `.get(...)`, `.post(...)`, `.bind(op, handler)` | Register plain routes and typed operations during build |
+| Request & Response | `r.json(validator)`, `r.bodyBytes()`, `r.context()`, `Response.json(status, body)`, `Response.text(...)` | Read requests and construct immutable responses |
+| Errors | `HttpErrors.of(serviceError)`, `HttpException`, `ValidationException` | Return or throw structured error envelopes |
+| Middleware & Limits | `RouteOptions.none().with(mw)`, `.maxBodyBytes(n)`, `.acceptForms()`, `http.beforeDrain(fn)` | Route middleware, body limits, form routes, and graceful drain hooks |
+| Testing | `http.testClient()` / `TestClient.of(routes[, resolver])` / `TestResponse` | Drive routes in-process without binding a socket |
+
+</TabItem>
+</LangTabs>
