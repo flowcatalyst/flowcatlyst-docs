@@ -8,7 +8,7 @@ sources:
   - "fw:.github/workflows/publish.yml"
   - "fw:scripts/release-go.sh"
   - "fw:docs/contracts/go-build.md"
-  - "fw: git tags v0.1.0 to v0.5.0, go/v0.1.0 to go/v0.7.0, go/flowcatalyst/v0.1.0 to go/flowcatalyst/v0.5.0, go/ui/v0.1.0 to go/ui/v0.9.0, go/ui/fwui/v0.1.0 to go/ui/fwui/v0.2.0, go/fwcli/v0.1.0 to go/fwcli/v0.3.2"
+  - "fw: git tags v0.1.0 to v0.5.0, go/v0.1.0 to go/v0.7.0, go/flowcatalyst/v0.1.0 to go/flowcatalyst/v0.5.0, go/ui/v0.1.0 to go/ui/v0.9.0, go/ui/fwui/v0.1.0 to go/ui/fwui/v0.2.0, go/fwcli/v0.1.0 to go/fwcli/v0.3.3"
 ---
 
 This page summarises the latest released versions of the Go, Java and Rust frameworks, which
@@ -23,7 +23,7 @@ capabilities are built in each peer implementation, and the current known limits
 | Go server-rendered UI (`github.com/flowcatalyst/framework/go/ui`) | **go/ui/v0.9.0** | Go module proxy |
 | Go platform integration (`github.com/flowcatalyst/framework/go/flowcatalyst`) | **go/flowcatalyst/v0.5.0** | Go module proxy |
 | Go server-rendered UI wiring (`github.com/flowcatalyst/framework/go/ui/fwui`) | **go/ui/fwui/v0.2.0** | Go module proxy |
-| `fw`, the application template and skills CLI (`github.com/flowcatalyst/framework/go/fwcli`) | **go/fwcli/v0.3.2** | Go module proxy (scaffolds both Go and Java services via `fw new [--lang java]`) |
+| `fw`, the application template and skills CLI (`github.com/flowcatalyst/framework/go/fwcli`) | **go/fwcli/v0.3.3** | Go module proxy (scaffolds both Go and Java services via `fw new [--lang java]`) |
 | Rust framework crates (`fw-core`, `fw-db`, `fw-redis`, `fw-locks`, `fw-objectstore`, `fw-usecase`, `fw-test`) | **Preview** (workspace path) | `rust/crates/*` in the framework repository (not yet published to crates.io) |
 
 Use Java `v0.1.1` or later (**do not use `v0.1.0`**: its upload is incomplete). From `v0.4.0`, Java
@@ -84,7 +84,7 @@ FlowCatalyst integration crates still ahead.
 | Application's own copy of the server-rendered kit (`look.Look`) | Built | **Not built** | Ahead |
 | Server-rendered UI (templ / JTE and Datastar) | Built (`go/ui`, `go/ui/fwui`), optional | Built (`framework-ui`), optional | Ahead |
 | i18n for server-rendered pages | Built (`go/ui/i18n`) | Built (`framework-ui`) | Ahead |
-| Service scaffolding (`fw new`) | Built (`fw new`, `go/fwcli/v0.3.2`) | Built (`fw new --lang java`, `go/fwcli/v0.3.2`) | Ahead |
+| Service scaffolding (`fw new`) | Built (`fw new`, `go/fwcli/v0.3.3`) | Built (`fw new --lang java`, `go/fwcli/v0.3.3`) | Ahead |
 | Test fixtures & browser end-to-end kit | Built (`go/fwtest`; zero Docker) | Built (`framework-testing` plain JAR; zero Docker) | Built (`fw-test`: per-test PostgreSQL 18 + Redis via URL or Testcontainers) |
 
 Server-rendered pages (JTE on Java, templ on Go, both with Datastar) are the default front end for

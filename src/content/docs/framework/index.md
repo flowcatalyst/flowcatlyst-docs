@@ -300,7 +300,7 @@ a private substitute for it in an application.
 | Outbound mail | See the table above. The local driver only writes a log line, for development and tests | Built in Go (`go/v0.7.0`) and Java (`v0.4.3`); platform half built, pending next platform release |
 | [Client lifecycle](/framework/core/client-lifecycle/) | The clients an application serves as a registry; a gate for a client that is not served; hooks for onboarding, suspension and offboarding; the export, the purge and its proof | Built in Go (`go/v0.7.0`) and Java (`v0.4.3`) |
 | [Data protection](/framework/core/data-protection/) | A protected field is stored as ciphertext only its client's key opens; the plaintext lives in a type that cannot be printed, logged or serialised; a keyed hash finds a row by a protected value; destroying a client's key erases its values everywhere, backups included | Built in Go (`go/v0.7.0`) and Java (`v0.4.3`) |
-| Application template (`fw new`) | A new Go or Java service wired the direct way, with instructions and skills for coding agents | Built for Go and Java (`go/fwcli/v0.3.2`, see [`fw new`](/framework/new-service/)); React Native app type not started |
+| Application template (`fw new`) | A new Go or Java service wired the direct way, with instructions and skills for coding agents | Built for Go and Java (`go/fwcli/v0.3.3`, see [`fw new`](/framework/new-service/)); React Native app type not started |
 
 Deliberately not planned: a query builder or an ORM (static queries are checked SQL; dynamic ones use
 the small `Filter` helper or go-jet), a container, discovery or code generation by macro. Each would

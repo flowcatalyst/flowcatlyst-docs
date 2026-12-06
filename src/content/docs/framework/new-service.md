@@ -54,12 +54,12 @@ config/            settings; secrets.local.example.yaml lists the secret keys
 web/openapi.json   the API document, compared in a test
 ```
 
-The service requires the framework's Go modules (`go/v0.7.0`, `go/ui/v0.8.0`, `go/flowcatalyst/v0.5.0`,
+The service requires the framework's Go modules (`go/v0.7.0`, `go/ui/v0.9.0`, `go/flowcatalyst/v0.5.0`,
 `go/ui/fwui/v0.2.0`), with the `go.sum` the framework tested against those versions.
 
 ### Java service (`--lang java`)
 
-A Java 25 Maven service inheriting `io.flowcatalyst.framework:framework-app-parent:0.4.3` (which wires
+A Java 25 Maven service inheriting `io.flowcatalyst.framework:framework-app-parent:0.5.0` (which wires
 `framework-bom`, Error Prone, NullAway, all five `framework-errorprone` guardrails, Surefire, and
 `framework-sql-maven-plugin`), with Maven wrapper (`./mvnw`) and `.mvn/jvm.config`:
 
@@ -75,7 +75,7 @@ A Java 25 Maven service inheriting `io.flowcatalyst.framework:framework-app-pare
 - `Makefile`, `config/`, `AGENTS.md`, `CLAUDE.md`, and every framework skill.
 
 ```
-pom.xml            inherits framework-app-parent:0.4.3; depends on framework-flowcatalyst + framework-testing
+pom.xml            inherits framework-app-parent:0.5.0; depends on framework-flowcatalyst + framework-testing
 .mvn/jvm.config    JDK 25 flags for Error Prone and NullAway
 src/main/java/     Application.java, aggregate, events, repository, use cases, typed API
 src/main/sql/      checked SQL queries (generated into src/main/java-generated/)
@@ -93,7 +93,7 @@ web/openapi.json   the committed OpenAPI document, checked in ./mvnw verify
 **Go service (default):**
 
 ```sh
-go run github.com/flowcatalyst/framework/go/fwcli/cmd/fw@v0.3.2 new ~/src/work-orders \
+go run github.com/flowcatalyst/framework/go/fwcli/cmd/fw@v0.3.3 new ~/src/work-orders \
   --module example.com/acme/work-orders --app work-orders --title "Work Orders" \
   --aggregate work-order --plural work-orders
 ```
@@ -101,7 +101,7 @@ go run github.com/flowcatalyst/framework/go/fwcli/cmd/fw@v0.3.2 new ~/src/work-o
 **Java service (`--lang java`):**
 
 ```sh
-go run github.com/flowcatalyst/framework/go/fwcli/cmd/fw@v0.3.2 new ~/src/work-orders \
+go run github.com/flowcatalyst/framework/go/fwcli/cmd/fw@v0.3.3 new ~/src/work-orders \
   --lang java --group com.acme.workorders --app work-orders --title "Work Orders" \
   --aggregate work-order --plural work-orders
 ```
@@ -178,7 +178,7 @@ deploy runs `<app> sync`. The list and the setting each value fills are in
 
 The skills in `.agents/skills/` and `.claude/skills/` describe the framework version in `go.mod` or
 `pom.xml`. After moving to a new version, run the matching `fw`'s `fw skills update`
-(`go run github.com/flowcatalyst/framework/go/fwcli/cmd/fw@v0.3.2 skills update`). It:
+(`go run github.com/flowcatalyst/framework/go/fwcli/cmd/fw@v0.3.3 skills update`). It:
 
 - replaces every `flowcatalyst-*` folder;
 - removes the ones that version no longer has;
