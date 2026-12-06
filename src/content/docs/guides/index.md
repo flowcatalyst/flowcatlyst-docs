@@ -5,10 +5,11 @@ sources:
   - "plan/information-architecture.md (section 5)"
 ---
 
-Guides answer "how do I ...?" for one task at a time. They assume you know the basic shape of the
-platform; if you do not yet, do [Getting started](/start/) first, and turn to
-[Concepts](/concepts/messaging-overview/) when you want the reasons behind a step. Code samples use
-language tabs (Go, Java, TypeScript, PHP, Rust); pick one once and every page follows.
+Task-focused how-to guides that take you straight to working code. Each guide focuses on one job,
+with synced language tabs (**Go, Java, TypeScript, PHP, Rust**) — choose your language once and
+every page follows. New to FlowCatalyst? Start with the hands-on tutorials in
+[Getting started](/start/), or browse [Concepts](/concepts/messaging-overview/) for the architecture
+behind each feature.
 
 ## Building applications on the platform
 
@@ -29,6 +30,8 @@ platform API.
 | [Show your application's own events, jobs and users](/guides/apps/app-admin-pages/) | Build admin pages on application-scoped reads. |
 | [Build a customer portal](/guides/apps/portal/) | Sign a client's customers in through the portal identity plane. |
 | [Read configuration and secrets from code](/guides/apps/platform-config/) | Read platform configuration values and reveal secrets, audited. |
+| [Ship over-the-air updates to a phone app](/guides/apps/app-updates/) | Publish signed Expo updates, stage rollouts, roll back, and share Android install links. |
+| [Use feature flags from code](/guides/apps/feature-flags/) | Declare, sync, cache, and evaluate typed BOOL and ENUM flags across Go, Java, TypeScript, and PHP. |
 | [Run an isolated platform for end-to-end tests](/guides/apps/e2e-platform/) | Start a throwaway platform for a test suite. |
 
 ## Field-worker apps

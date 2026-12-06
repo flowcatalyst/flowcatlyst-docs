@@ -1,9 +1,9 @@
 ---
 title: FlowCatalyst documentation
-description: Documentation for the FlowCatalyst platform, its SDKs and its application frameworks.
+description: Documentation for the FlowCatalyst platform, its application frameworks, and its SDKs.
 template: splash
 hero:
-  tagline: Publish a business event once. FlowCatalyst routes it, delivers it as a signed webhook, retries, orders and rate-limits it, and gives operators one place to see what happened. These pages cover how it works, what it does, and why.
+  tagline: The open-source, self-hosted foundation for multi-tenant, event-driven business applications. Reliable event routing, built-in OAuth2/OIDC identity, serverless functions, data ingestion, scheduled jobs, real-time push, feature flags, and Go, Java & Rust application frameworks — running from one binary on PostgreSQL.
   actions:
     - text: Run it locally in 5 minutes
       link: /start/install-fcdev/
@@ -19,19 +19,19 @@ import { CardGrid, LinkCard } from '@astrojs/starlight/components';
   <a class="fc-door" href="/overview/">
     <span class="fc-door-kicker">The platform</span>
     <span class="fc-door-title">Platform</span>
-    <span class="fc-door-text">Events, subscriptions and dispatch jobs, identity and permissions, the HTTP API, and how to run fc-server.</span>
+    <span class="fc-door-text">Once-and-only-once event routing, back-pressure pools, built-in OAuth2/OIDC identity, feature flags, push, and one operator console on PostgreSQL.</span>
     <span class="fc-door-links">Start · Concepts · Guides · Reference · Operations · Decisions</span>
   </a>
   <a class="fc-door" href="/guides/ingestion/first-ingestion/">
     <span class="fc-door-kicker">Edge services</span>
     <span class="fc-door-title">Ingestion &amp; Functions</span>
-    <span class="fc-door-text">Bring events in from other systems with the ingestor, and run your own code on the platform as functions.</span>
+    <span class="fc-door-text">Ingest files, queues, and APIs with Apache Camel, and run versioned Wasm, JS, and JVM functions without extra servers.</span>
     <span class="fc-door-links">Ingestion · Functions</span>
   </a>
   <a class="fc-door" href="/framework/">
     <span class="fc-door-kicker">Go · Java · Rust</span>
     <span class="fc-door-title">Frameworks</span>
-    <span class="fc-door-text">The application framework for a new service: the use-case write path, checked SQL, receivers, auth, push and feature flags.</span>
+    <span class="fc-door-text">Build complete multi-tenant services with one clear pattern: atomic use cases, checked SQL, long-running operations, MCP tools, and a shared UI kit.</span>
     <span class="fc-door-links">Guide · Tutorials · Specifications · Status</span>
   </a>
 </div>
@@ -53,22 +53,22 @@ import { CardGrid, LinkCard } from '@astrojs/starlight/components';
   <LinkCard
     title="What is FlowCatalyst"
     href="/overview/what-is-flowcatalyst/"
-    description="The problem it solves, what it takes off every application, and what it deliberately is not."
+    description="How one cohesive platform replaces separate auth servers, webhook routers, schedulers, ingestors, and admin consoles."
   />
   <LinkCard
     title="Your first event, end to end"
     href="/start/first-event/"
-    description="Declare an event type and a subscription in code, publish through the outbox, and receive the signed webhook."
+    description="Declare an event type and subscription in code, publish atomically through the outbox, and receive a signed delivery."
   />
   <LinkCard
     title="Architecture overview"
     href="/overview/architecture/"
-    description="How an event travels from a database commit to a consumer's endpoint, and where identity sits beside it."
+    description="How an event travels from a database commit to a consumer's endpoint, and how identity, ingestion, and push fit beside it."
   />
   <LinkCard
     title="Which library do I need?"
     href="/overview/family/"
-    description="SDKs, function SDKs, field libraries and the application frameworks, and how to choose between them."
+    description="Application frameworks, SDKs, function SDKs, and field-mobile libraries — pick the right starting point in two minutes."
   />
 </CardGrid>
 

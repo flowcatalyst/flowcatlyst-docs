@@ -13,12 +13,17 @@ sources:
   - "go:internal/platform/dispatchjob/processing/processing.go"
 ---
 
-FlowCatalyst is an event-driven integration platform for teams that run several business
-applications for several customers. Applications publish business events into it. The platform
-records them, works out who needs to hear about each one, delivers it as a signed HTTP request with
-retries, ordering and rate limits, and gives operators one place to see and correct all of it.
-Beside that messaging core it is the identity provider the same applications share: sign-in,
-roles and permissions, service accounts and tenancy.
+FlowCatalyst is the cohesive, self-hosted platform foundation for teams building multi-tenant,
+event-driven business applications. Instead of stitching together separate auth servers, webhook
+routers, cron schedulers, data ingestors, feature flags, push gateways, and admin consoles,
+FlowCatalyst brings them together in one binary backed by PostgreSQL — unified by a single model of
+tenants, applications, permissions, and audit trails.
+
+At its core, business events bring order to multi-service systems. Applications publish a business
+fact once in their own database transaction; FlowCatalyst routes it to every matching subscriber
+with in-flight locking, per-group FIFO ordering, back-pressure pools, retries, and full operator
+visibility. Right beside that messaging backbone sits shared OAuth2/OIDC identity, serverless
+functions, data ingestion, scheduled jobs, real-time push, feature flags, and mobile app updates.
 
 ## The problem
 
@@ -57,54 +62,56 @@ password per system, and access reviews have to visit every database.
 | **Audit and operations** | Every event, dispatch job and attempt is stored and searchable. Operators can requeue, redrive, cancel or correct a job's payload from the console or the API, and every administrative action is audited. |
 | **Identity** | A full OAuth 2.0 and OpenID Connect provider: password, passkey and organisation single sign-on, second factors, service accounts, roles built from permissions, delegation to customer administrators. |
 | **Tenancy** | One model of **clients** (tenants), applications and principal **tiers** that both the messaging and the identity sides use. |
-| **Declaring it in code** | Applications declare their event types, subscriptions, roles, scheduled jobs and more in code, and sync them to the platform on every deploy. |
+| **Declaring it in code** | Applications declare their event types, subscriptions, roles, scheduled jobs, feature flags and more in code, and sync them to the platform on every deploy. |
+| **Functions, ingestion, push &amp; flags** | Run versioned Wasm, JS, and JVM **functions**, ingest files/queues/APIs with the **Apache Camel ingestor**, stream live signals via **Push (SSE)**, govern rollouts with typed **feature flags** and **config/secrets**, and ship signed **Expo OTA app updates**. |
 
-Around that core the platform also offers scheduled jobs (cron), **functions** (small first-party
-programs the platform runs for you), **ingestion** (bringing data in from files, queues and APIs)
-and **push** (server-sent events to browsers and devices). The
-[architecture overview](/overview/architecture/) shows how the parts fit.
+The [architecture overview](/overview/architecture/) shows how every piece fits together in one
+binary.
 
 ## Why it is built this way
 
-A few choices shape everything else. Each has its own page under Concepts and Decisions; in short:
+A few clear architectural choices keep the platform simple, fast, and predictable. Each has its own
+page under Concepts and Decisions; in short:
 
 - **The producer writes the event in its own transaction.** Writing to the database and calling
   another service cannot be made atomic. Writing the event as a row next to the business data can,
   and a separate relay turns that row into a delivery. This is the transactional outbox pattern
   ([details](/concepts/outbox/)).
-- **Ordering is per message group, not global.** A global order would force every event through
-  one queue at the speed of the slowest consumer. Most business rules only need "events about this
-  order arrive in order", so FlowCatalyst orders within a group and parallelises across groups
+- **Ordering is per message group, not global.** A global order forces every event through one queue
+  at the speed of the slowest consumer. Most business rules only need "events about this order
+  arrive in order", so FlowCatalyst orders within a group and parallelises across groups
   ([details](/concepts/ordering/)).
-- **Delivery is at least once.** Exactly-once delivery over HTTP is not achievable in general, so
-  the platform promises at least once and gives every job a stable id. Receivers make their
-  handlers idempotent; the frameworks help ([details](/concepts/delivery/)).
+- **Once-and-only-once delivery, with idempotent consumers.** FlowCatalyst locks every in-flight
+  dispatch job in PostgreSQL so a job never runs concurrently and never re-runs once acknowledged.
+  Unacknowledged failures retry with backoff, events can be replayed to new subscribers, and
+  operators can intentionally resend a job — and every delivery carries a stable id so handlers stay
+  idempotent ([details](/concepts/delivery/)).
 - **The platform keeps the record.** Every event and dispatch job is a row in PostgreSQL, the system
-  of record. The queue only carries a pointer to a job, so an operator can always see a job and send
-  it again, whatever happened to the queue copy.
-- **Identity sits in the platform.** The same principals, tenants and permissions decide who may
+  of record. The queue only carries a pointer to a job, so an operator can always inspect a job,
+  fix a payload, or resend it cleanly.
+- **Identity sits beside messaging.** The same principals, tenants and permissions decide who may
   publish, who may subscribe, which service account signs a delivery and who may sign in to an
   application. Keeping them in one place means one audit trail and one access review
   ([details](/overview/architecture/#identity-beside-messaging)).
 
-## What it is not
+## Clear scope boundaries
 
-- **Not a general-purpose message broker or stream.** FlowCatalyst uses a queue (Amazon SQS FIFO,
-  NATS JetStream or PostgreSQL) underneath, but applications never talk to it. They publish
-  business events over HTTP and receive HTTP deliveries. If you need raw high-volume streaming
-  between your own services, use a broker directly.
-- **Not exactly-once.** Deliveries can repeat after a crash or a retry. Handlers must tolerate a
-  second delivery of the same job.
-- **Not a schema registry.** Event types can carry JSON schemas, but they document the payload for
-  consumers. Ingest does not validate events against them.
-- **Not a workflow engine.** FlowCatalyst routes and delivers events and fires scheduled jobs.
-  **Processes** describe and track multi-step business flows, but the platform does not orchestrate
-  the steps; your applications do, by reacting to events.
-- **Not a place to run customer-supplied code.** Functions are first-party code, written by the
-  team that operates the platform. Their sandbox isolates faults; it is not built to contain
-  hostile code.
-- **Not a store for client-side state.** Push sends small signals ("order 4711 changed"). The data
-  itself is read from the application's API.
+FlowCatalyst stays focused and easy to operate by drawing a few deliberate boundaries:
+
+- **Not a general-purpose message broker or stream.** FlowCatalyst uses a queue (PostgreSQL, Amazon
+  SQS FIFO, or NATS JetStream) underneath, but applications publish and receive over plain HTTP. For
+  raw high-volume streaming between your own services, use a broker directly.
+- **Not a workflow engine.** FlowCatalyst routes events, fires schedules, and lets you document
+  multi-step **processes**, rather than executing workflow graphs. For complex multi-step flows,
+  services orchestrate cleanly via process managers subscribing to events (see
+  [Principles and design patterns](/framework/principles/)).
+- **Not schema-enforced at ingest.** FlowCatalyst acts as an event, API, and process registry for
+  discovery, documentation, and tooling (including MCP), without blocking or rejecting events at
+  ingest.
+- **Not a place to run untrusted third-party code.** Functions are first-party code written by the
+  team operating the platform; the sandbox isolates faults rather than hostile multi-tenant code.
+- **Not a store for client-side state.** Push sends lightweight change signals ("order 4711
+  changed"); the application's API remains the source of truth for the data itself.
 
 ## Who uses which part
 

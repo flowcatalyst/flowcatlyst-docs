@@ -21,28 +21,20 @@ sources:
 
 ## Why the framework exists, and who it is for
 
-A business rarely runs one application. It runs an order service, a warehouse application, an
-invoicing service, a field-service app and a dozen more, often built by different teams at different
-times. Left alone, they drift apart: each signs people in differently, models permissions
-differently, publishes events in its own shape and is operated in its own way. The FlowCatalyst
-platform is the core that holds them together. It owns identity and sign-in, roles and permissions,
-events, subscriptions, dispatch jobs and scheduled jobs, and it gives operators one place to see and
-control the work of every application.
+Build multi-tenant business services that behave as one cohesive system from day one.
 
-The application framework is the other half: the code **inside** each of those applications that
-works with the platform, the same way every time. Without it, every team writes its own version of
-the same plumbing: saving a change and publishing its event so that neither is lost if the process
-dies between the two, filtering every query by the customer it belongs to, checking permissions,
-verifying that a delivery really came from the platform, syncing roles and event types, checking
-configuration at start-up. Each version is slightly different, and the differences are where the bugs
-live: one service publishes after the commit and loses events on a crash, another forgets the client
-filter on one query, a third accepts unsigned deliveries. The framework writes each of these once, to
-a written specification, so that a new application starts with them right.
+A growing business rarely runs one application — it runs an order service, a warehouse app, an
+invoicing service, a field-service app, and more, often built by different teams at different times.
+The FlowCatalyst platform gives them shared identity, permissions, event routing, and operational
+control. The **application framework** is the matching half inside each service: one clear,
+standardised way to handle everything every service needs — atomic use cases with transactional
+outbox and audit trails, tenant-scoped `Context`, compile-time checked SQL, typed OpenAPI and MCP
+operations, signed webhook receivers, distributed locks, long-running operations, and a shared UI
+kit — written once to a shared specification across Go, Java, and Rust.
 
-So the framework is built for businesses that build **many** applications on FlowCatalyst and need
-them to behave as one system: cohesive, under operational control, secure by design, and with
-identity, authentication and authorisation treated as first-class parts of every application rather
-than something each one adds later.
+Instead of spending weeks re-implementing plumbing (and debugging subtle differences between
+services), every new service starts with security, multi-tenancy, durability, and observability
+already wired right — leaving your team free to focus on the domain.
 
 ### Who it is for, and who it is not for
 
@@ -302,7 +294,7 @@ a private substitute for it in an application.
 | Durable timers | `scheduledFor` and `expiresAt` on a dispatch job | Built in Go and Java |
 | Tracing and logging | W3C trace context through HTTP, the database, the outbox, the platform and receivers; the framework's own OTLP exporter; failed and slow work and a share of the rest kept, and everything for a client an operator switches capturing on for; a log level setting, and the trace id and the context's fields on every log line. The platform is to pass the trace context through; it does not yet | Specification approved 2026-12-03. Built in Go and in Java, not yet in a release: the tracing core (ids, wire format, the keep rule, the OTLP exporter), the spans of the framework's own modules (requests, use cases, outgoing calls, database statements with their timing metrics, dispatch handlers, scheduled jobs, loop runs, client turns, lock waits), the trace context on outbox rows, the capture switch as a feature flag, and the trace id and context fields on log lines. Go only: guarded profiling endpoints, the log level and format settings. Not built: the platform's pass-through (so a delivery starts a new trace today). See [Tracing and logging](/framework/core/tracing-and-logging/) |
 | [MCP tools for agents](/framework/web/mcp-tools/) | A typed operation named as a tool is served to an agent through the same validation, permission check, use case and audit record as an HTTP call; the agent signs in through the platform with a bearer token, as a service account of its own or for a person | Built in Go and Java. Tokens for one application's endpoint and self-registration of agent applications need platform work |
-| [Long-running operations](/framework/core/long-running-operations/) | Work that takes minutes runs outside the request as a run: a record with state, progress and a result, started inside a use case, run in bounded steps on a dispatch endpoint of its own and resumed from a checkpoint; `202` with its location, a read route, cancel, a time limit, progress pushes, an event when a run ends, a repair loop for jobs the platform lost, and a local driver for development without the platform | Built in Go and Java. The UI kit's progress component is not built |
+| [Long-running operations](/framework/core/long-running-operations/) | One standard, low-resource way to run multi-minute work (exports, imports, bulk updates) outside an HTTP request as short, checkpointed steps driven by dispatch jobs — with `202` + read/list/cancel routes, live SSE progress UI, durable deadlines, and a terminal `ended` event | Built in Go (`go/v0.7.0`, `go/ui/v0.9.0`) and Java (`v0.5.0`), including server-rendered and Vue progress UI components |
 | [Object stores](/framework/core/object-stores/): signed URLs and multipart uploads | Signed read and write URLs, multipart upload, streaming, listing | Built in Go and Java |
 | Metering and billing | See the table above. The platform stops at the usage statement: no prices, no invoices | Built in Go (`go/v0.7.0`) and Java (`v0.4.3`); platform half built, pending next platform release |
 | Outbound mail | See the table above. The local driver only writes a log line, for development and tests | Built in Go (`go/v0.7.0`) and Java (`v0.4.3`); platform half built, pending next platform release |

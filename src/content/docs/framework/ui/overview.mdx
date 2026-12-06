@@ -13,16 +13,16 @@ sources:
   - "fw:CLAUDE.md"
 ---
 
-Most services on the framework need screens: a list of orders with filters, a form to create one, a
-detail page with a drawer, a few confirmation dialogs, a page an operator watches while work comes in.
-Without a shared approach, every team picks its own front-end stack and writes its own escaping and
-content policy, its own way of showing a validation error next to a field, its own session-expired
-handling and its own polling loop for "live" data, and every application ends up looking and failing
-differently.
+Every business service ends up needing the same core screens: filterable tables, validated forms,
+record drawers, confirmation dialogs, and live-updating status panels. Rather than having every team
+reinvent escaping, accessibility, translations, field-error patching, and live updates, the
+framework ships two clean, cohesive UI paths backed by one shared set of component specifications —
+so every application looks, feels, and behaves consistently out of the box.
 
-The framework gives an application two supported ways to build its screens, both held to one set of
-component specifications. This page explains what each is, who it suits, how to choose, and what to do
-when neither fits. The pages it links to cover each option in depth.
+Want to see the components in action first? Open the live
+[component gallery](/ui-kit-gallery/index.html) (light and dark mode, interactive dialogs, drawers,
+forms, and shells), or browse the [component catalogue](/framework/ui/components/) with inline
+previews. This page helps you pick between the two UI paths.
 
 | | **Nuxt UI package** (second option) | **Server-rendered pages** (default) |
 |---|---|---|

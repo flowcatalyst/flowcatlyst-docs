@@ -16,13 +16,19 @@ sources:
 import { TabItem } from '@astrojs/starlight/components';
 import LangTabs from '../../../components/LangTabs.astro';
 
-An SDK is how an application talks to FlowCatalyst. Six languages have one: Go, Java, TypeScript, PHP
-(Laravel), Rust and Python. They are not six ports of one library. They share a **wire contract** and
-differ in how much of the platform each wraps, so check the [feature matrix](#feature-matrix) before you
-commit to one.
+FlowCatalyst SDKs connect your existing applications directly to the platform: atomic transactional
+outbox writes, code-first sync of roles, event types, subscriptions and flags on deploy, HMAC
+webhook verification, OIDC and field-worker authentication, and typed control-plane API clients.
 
-Only the platform itself is language-neutral. Everything an SDK does is also reachable over the
-[HTTP API](/platform/api-and-console/), which is the fallback for anything an SDK lacks.
+Six languages have an SDK — **Go, Java, TypeScript, PHP (Laravel), Rust, and Python** — all built to
+the same wire contract and tested against shared conformance vectors. Each SDK wraps the parts that
+fit its ecosystem best (check the [feature matrix](#feature-matrix) for exact coverage), and every
+capability is also directly available over the language-neutral
+[HTTP API](/platform/api-and-console/).
+
+Building a brand-new multi-tenant service in Go, Java, or Rust? Start with the
+[application framework](/framework/) instead — it builds on the SDKs and gives you the complete
+service structure out of the box.
 
 ## What every SDK does
 

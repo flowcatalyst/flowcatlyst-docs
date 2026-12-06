@@ -1,6 +1,6 @@
 ---
 title: "Long-running operations"
-description: "Run work that takes minutes (an export, an import, a bulk change) outside the request that asked for it: a record with state, progress and a result, started inside a use case, run in bounded steps on a dispatch endpoint of its own, resumable from a checkpoint, with a 202 answer, a read route, cancel, a time limit, a repair loop for lost jobs, progress pushes, an event when a run ends, a local driver for development without the platform, limits, common mistakes and testing. In Go and Java."
+description: "The framework's one standard way to run multi-minute work (exports, imports, bulk changes) outside an HTTP request in short, checkpointed steps — predictable, low-resource, and identical across Go and Java."
 sources:
   - "fw:docs/contracts/long-running-operations.md"
   - "fw:go/longrun"
@@ -28,23 +28,18 @@ sources:
 import { TabItem } from '@astrojs/starlight/components';
 import LangTabs from '../../../../components/LangTabs.astro';
 
-Someone asks an order service to export a year of orders. The export takes four minutes. An HTTP
-request cannot wait that long: a proxy cuts it off, the browser gives up, and a replica that restarts
-in the middle loses everything. So the work has to move out of the request, and then four questions
-come up at once. How does the person see how far it is? What happens when the replica doing the work
-is replaced by a deployment? What if the same piece of work is delivered twice? What if it never
-finishes?
+## What it is
 
-Without help, each service answers those with a status table, a loop that polls it, and its own
-half-tested rules. The framework's long-running operations module answers them once. The work is a
-**run**: a record in your database with a state, a progress count and a result or an error. A use
-case starts it, the platform delivers it to your service as dispatch jobs, and your code does it one
-bounded **step** at a time, saving a **checkpoint** after each step so that a restart goes on where
-it stopped.
+A **run** (`longrun.Run`, Java `Run`) is the framework's one standard way to execute work that takes longer than an HTTP request should — an export, a file import, a bulk update, or a report. Instead of holding a request open or building ad-hoc background workers, a use case starts a durable run record and FlowCatalyst drives it in short, checkpointed **steps** over dispatch jobs.
 
-This page explains when to use a run, how one executes, how to write and start one, who may read and
-cancel it, how other code reacts when it ends, how to run one on your own machine without the
-platform, and what goes wrong.
+*(In code the type is named `Run` rather than "operation" or "job", because "operation" means a [typed HTTP operation](/framework/web/typed-operations-and-openapi/) and "job" means a dispatch or scheduled job.)*
+
+## Why one standard way
+
+- **Standardisation.** Every service — in Go and Java — shares the same table, JSON shape, `202` + read/list/cancel routes, live progress UI component, and terminal `ended` event. No service invents its own status table, poller, or retry loop.
+- **Lower resource use.** No idle worker pools, no long-lived threads or goroutines pinned for minutes, no polling loops hitting PostgreSQL, and no held HTTP connections. Work only holds CPU and database connections during short (1–2 s) steps.
+- **Simplicity.** You write one typed step function. Atomic start, locking, checkpointing, backoff retries, cancellation, deadlines, progress pushes, and end events are built in.
+- **Predictability.** Each step commits its database writes and checkpoint in one transaction, so a crash or rolling deploy loses at most one short step and resumes where it stopped. Per-client concurrency caps (`MaxActive`), dispatch pools, and durable deadlines keep load and failure modes bounded.
 
 :::note[Released]
 Long-running operations are built in Go (`go/longrun`, with `flowcatalyst.ServeLongRuns` in
@@ -54,9 +49,12 @@ Long-running operations are built in Go (`go/longrun`, with `flowcatalyst.ServeL
 events.
 :::
 
-The capability is called long-running operations, but in code the thing is a **run** (`longrun.Run`, Java `Run`),
-because "operation" already means a [typed HTTP operation](/framework/web/typed-operations-and-openapi/)
-and "job" already means a dispatch job or a scheduled job.
+## How it works
+
+1. **Start** inside a use case — inserts the `QUEUED` run, a work job, and a deadline timer in one transaction; your route answers `202 Accepted` with `Location`.
+2. **Step** on the module's dispatch endpoint — runs bounded steps inside a 10 s delivery budget, committing work and checkpoint together, then hands off to a follow-up job.
+3. **Track and cancel** through the built-in read/list/cancel routes, SSE progress pushes, and the UI kit's live progress component.
+4. **Finish** in one terminal state (`SUCCEEDED`, `FAILED`, or `CANCELLED`) and emit one `{app}:long-run:run:ended` event.
 
 ## When to use a run, and when not to
 
@@ -107,42 +105,27 @@ sequenceDiagram
   C->>A: GET /api/long-runs/{id}
 ```
 
-**Starting.** A run is started by one step in the plan of a use case. In the use case's transaction
-that step inserts the run in state `QUEUED` and writes two rows to the outbox: the **work job** and a
-**deadline timer** (a dispatch job the platform holds until the run's time limit). The run exists
-exactly when the change that asked for it committed. If the use case fails or is retried, there is no
-run and no job.
+**Starting.** Starting a run is a single step in a use case plan. In that same transaction it inserts the
+run (`QUEUED`) and writes two outbox jobs: the **work job** and a **deadline timer** held until the run's
+time limit. If the use case fails, no run and no jobs exist.
 
-**Running.** The platform delivers the work job to a named dispatch endpoint that belongs to this
-module, `POST {flowcatalyst.receivers.path}/dispatch/long-runs`. The handler takes a lock on the run,
-reads the record, and calls your step function. Each step runs in **one database transaction** that
-also saves the checkpoint and the progress, so a step's database work and "this step is done" commit
-together or not at all. The delivery keeps taking steps until the run ends or the delivery has used
-its budget (`longrun.delivery-budget`, 10 seconds by default). Then the last step also writes a
-**follow-up job**, the delivery is acknowledged, and the follow-up job carries on from the checkpoint.
+**Running.** FlowCatalyst delivers the work job to `POST {flowcatalyst.receivers.path}/dispatch/long-runs`.
+The handler locks the run, loads its checkpoint, and runs steps in a loop — each step in **one database
+transaction** that commits its domain writes and new checkpoint together. Once the delivery spends its
+budget (`longrun.delivery-budget`, default `10s`), the final step also queues a **follow-up job** and
+acknowledges the delivery so the next delivery picks up cleanly.
 
-**States.** A run is `QUEUED`, then `RUNNING`, then one of `SUCCEEDED`, `FAILED` or `CANCELLED`, and
-a run in one of the last three never changes again. Only the worker changes the state: a cancel
-request and the time limit both go through a delivery.
+**States.** `QUEUED` → `RUNNING` → one terminal state (`SUCCEEDED`, `FAILED`, or `CANCELLED`), which is
+immutable. Only the worker transitions state: cancellations and deadlines both execute through a delivery.
 
-**What is guaranteed.**
+**Guarantees.**
 
-- A step's writes through the transaction it is given are applied once, however often the step is
-  attempted.
-- A replica that dies in a step loses that step only. Nothing acknowledged the job, so the platform
-  delivers it again, and the run goes on from the last committed checkpoint.
-- A job delivered twice does nothing the second time. Each job carries a number; the record says which
-  number is in charge; a job with an older number is acknowledged and ignored.
-- Two deliveries never run steps of the same run at once. The second is deferred for two seconds.
-- Every run ends: by its last step, by a failure, by a cancel, or by its time limit. Even a run
-  whose jobs the platform lost is ended, by a slow repair loop
-  ([when the platform loses a run's jobs](#when-the-platform-loses-a-runs-jobs)).
-- A run that ends writes one event, in the transaction that ends it
-  ([reacting when a run ends](#reacting-when-a-run-ends)).
+- **Atomic steps:** database writes made through `s.Tx` commit with the checkpoint or roll back cleanly.
+- **Crash-safe resume:** a crashed replica loses only the in-flight step; the unacknowledged job is redelivered and resumes from the last committed checkpoint.
+- **No duplicate or concurrent work:** every job carries a sequence number (stale duplicates are ignored), and an in-flight lock ensures two deliveries never step the same run simultaneously (a second is deferred for 2 s).
+- **Bounded termination:** every run finishes by completion, failure, cancel, deadline timer, or the slow repair loop ([when the platform loses a run's jobs](#when-the-platform-loses-a-runs-jobs)), emitting one terminal event in that final transaction ([reacting when a run ends](#reacting-when-a-run-ends)).
 
-**What is not guaranteed.** Anything a step does *outside* its transaction (a call to another
-service, a write to an object store) can happen more than once, because the step can be attempted
-again. Make those safe to repeat.
+**Side effects outside `s.Tx`.** Calls to external services or object stores can repeat if a step retries; make them idempotent.
 
 ## Writing the work
 
@@ -567,36 +550,15 @@ for this.
 
 ### When the platform loses a run's jobs
 
-The deadline timer is itself a dispatch job. If the platform loses both a run's work job and its
-timer, nothing is ever delivered for that run again. It would stay `RUNNING` for ever, count against
-the kind's `MaxActive`, and leave its reader waiting. A lost job cannot report that it is lost, so the
-module looks for the damage instead.
+If the platform ever loses both a run's work job and its deadline timer, nothing would deliver to that
+run again — leaving it stuck `RUNNING` and holding a `MaxActive` slot. A lightweight **repair loop**
+runs once an hour (`longrun.repair-interval`), finds runs still active more than `longrun.repair-grace`
+(default `10m`) past their deadline, and feeds each one the same timeout delivery under its lock (same
+`FAILED`/`TIMED_OUT` state, push, event, and log).
 
-A background loop, the **repair loop**, runs once an hour (`longrun.repair-interval`). It reads the
-runs that are still `QUEUED` or `RUNNING` although their deadline passed more than
-`longrun.repair-grace` ago (10 minutes by default), and gives each one the delivery its deadline
-timer would have made. So the run ends exactly as the timer ends it: `FAILED` with `TIMED_OUT`, under
-the run's lock, with the same push, the same event and the same log line. There is no second way for
-a run to end.
-
-Three things to know about it:
-
-- **It is a repair, not the mechanism.** The durable timer still ends a run at its deadline, to the
-  second. The loop only catches what was lost, up to an hour and the grace later. In normal operation
-  it finds nothing. Do not shorten the interval to make deadlines "more reliable": that turns a repair
-  into a polling loop, which is what the timer exists to avoid.
-- **A repaired run is an alert.** Each one is counted in `fw_longrun_repaired_total{kind}` and logged
-  at `WARN` as `long run repaired: ...` with the run's id and kind. Alert when the counter rises: it
-  means the platform lost dispatch jobs, and other jobs of your service may be lost too.
-- **The grace is there for a timer that is only late.** While the platform is behind, the timer is
-  still on its way; the loop waits the grace before it concludes that the timer is gone. A run that a
-  delivery is working on at that moment is left alone, and so is one that has ended.
-
-The loop costs one query an hour, answered from the small index of the active runs, whatever the
-size of the table. With `longrun.WithLocks` one replica runs each pass. Without it every replica
-looks; that is safe, because a run is ended under its own lock and so ended once, and it only repeats
-the query. `longrun.repair-interval: 0s` turns the loop off, which you should do only if something
-else of yours watches for stuck runs.
+- **Safety net, not a poller.** The durable timer enforces deadlines on time; the loop only catches lost jobs. Do not shorten `repair-interval` to simulate polling.
+- **Alert on repairs.** Every repaired run increments `fw_longrun_repaired_total{kind}` and logs a `WARN`. Any rise means dispatch jobs were lost upstream.
+- **Low overhead.** One indexed query per hour against active runs only (`longrun.WithLocks` limits it to one replica; `0s` disables it).
 
 ## Showing progress
 
@@ -767,19 +729,15 @@ in the last step and end the run with a reference to it:
   </TabItem>
 </LangTabs>
 
-`longrun.ObjectKey` gives `long-runs/{client}/{run id}/{file name}`, where the client is the run's
-(the step's `Context`). The key comes from the run's id, so a step that is attempted twice writes
-the same object twice, which is harmless. The client segment is there for the [client
-lifecycle](/framework/core/client-lifecycle/): when a client is purged, the purge deletes its result
-objects by the prefix `long-runs/{client}/` (`longrun.ObjectPrefix`, Java `ResultObject.prefix`),
-even after the run's record was dropped with its partition. Until 2026-12-04 the key was
-`long-runs/{run id}/{file name}` and `ObjectKey` took no client; the record stores the key, so an
-object written under the old key is still served. The key is a proposal: if you choose your own,
-put the client in it as a segment and under one of the lifecycle's purge prefixes, or the purge
-finds it only while the run's record exists. The view then carries
-`resultObject` with the content type, the file name, the size and an `href`, and never the store or
-the key. With `longrun.WithObjectStores`, `GET {base}/long-runs/{id}/result` answers the file under
-the same read rule as the run, as a download.
+`longrun.ObjectKey` builds `long-runs/{client}/{run id}/{file name}` using the run's client. Because
+the key is deterministic per run, retrying the step simply overwrites the same object. The client
+prefix lets [client lifecycle](/framework/core/client-lifecycle/) purge all result objects under
+`long-runs/{client}/` (`longrun.ObjectPrefix`, Java `ResultObject.prefix`) even after old run
+partitions are dropped (older records storing keys without the client segment remain readable because
+the record stores its full key). If you pick a custom key, include the client segment under a purge
+prefix. The view exposes `resultObject` (content type, file name, size, `href`) without leaking store
+or key names; with `longrun.WithObjectStores`, `GET {base}/long-runs/{id}/result` downloads the file
+under the run's read rule.
 
 By default that route reads the whole object into the service's memory and writes it out, so it
 suits results up to the store's size limit for whole values. For anything larger, build the module
@@ -1049,49 +1007,20 @@ loop also has the health check `background:long-runs-repair`, and the local driv
 
 ## Common mistakes
 
-- **Doing the whole job in one step.** The delivery times out, the step's transaction is rolled back,
-  the attempt is counted as failed, and after `StepAttempts` attempts the run is `FAILED`. Split the
-  work so that a step takes a second or two.
-- **Writing outside the step's transaction.** A statement run on the pool, or in a transaction you
-  opened, commits even when the step does not, and runs again when the step is repeated. Use `s.Tx`.
-- **Calling another service in a step as if it happened once.** It can happen again. Send an
-  idempotency key derived from the run's id and the step number (`s.Run`, `s.Number`), or make the
-  call something that is safe to repeat.
-- **Keeping state in memory between steps.** The next step may run in another replica. Everything a
-  step needs comes from the parameters, the checkpoint and the database.
-- **Putting a credential, or a customer's data you would not log, in the parameters or the
-  checkpoint.** They are stored as written for as long as the table's retention says.
-- **Putting customer data in an error's text.** A step's error is logged. Keep identifiers of people
-  out of it, and use `s.Fail` with a message meant for the reader when the reader should know.
-- **Changing a kind's types without thought.** Runs that are queued or running when you deploy still
-  hold the old JSON. Add fields; do not rename or repurpose them. A run whose stored value no longer
-  decodes fails with `PARAMS_INVALID` or `CHECKPOINT_INVALID`.
-- **Reusing a kind's name for different work.** The name is stored on every run.
-- **Forgetting the partition registration.** The module refuses to start and says which line to add.
-- **Starting a run outside a use case.** `longrun.Start` writes nothing; only the step, in a plan
-  that commits, does. This is deliberate: the run must commit with the change that asked for it.
-- **Polling the read route in a tight loop.** Subscribe to the run's topic and read when a push
-  arrives; fall back to reading every few seconds, not every 100 milliseconds.
-- **Treating a push as the truth.** It carries counts only and can be missed. Read the run.
-- **Expecting a cancel to stop a step.** It stops the run before its next step. A step that takes a
-  minute makes a cancel take a minute, which is one more reason to keep steps short.
-- **Registering something else on the `long-runs` endpoint,** or handling a run's jobs on the default
-  dispatch endpoint. The endpoint is the module's; `ServeLongRuns` registers its one handler. The
-  subscription to the end event needs an endpoint of its own too: delivered to `long-runs`, the event
-  names no run and is acknowledged without anything happening.
-- **Ignoring `fw_longrun_repaired_total`.** The repair loop hides the symptom (the run does end) and
-  the counter is the only sign of the cause. A value above zero means dispatch jobs were lost.
-- **Relying on the repair loop for a deadline.** It ends a lost run up to an hour and the grace after
-  its deadline. If something must happen on time, that is the durable timer, which the run already
-  has.
-- **Expecting the end event to carry the result.** It carries ids, the state, an error code and
-  times. Read the run for the rest, with the client of the event.
-- **Letting the last step do what belongs to the end event.** A step that mails "your export is
-  ready" says nothing when the run fails or times out. Handle the event and look at its `state`.
-- **Putting `longrun.WithLocalDelivery()` on the path production takes.** Start-up fails there, which
-  is the point: decide it from the environment, in code.
-- **Reading performance or ordering off a local run.** The local driver delivers one job at a time in
-  one process. It says nothing about how the platform's pools behave.
+- **Doing the whole job in one step.** Exceeds the dispatch timeout, rolls back, and fails after `StepAttempts`. Keep each step to 1–2 seconds.
+- **Writing outside `s.Tx`.** Separate connections or transactions commit even if the step rolls back and re-runs. Always use `s.Tx`.
+- **Non-idempotent external calls.** Steps can retry; key external calls by `(s.Run, s.Number)` or make them safe to repeat.
+- **Holding state in memory between steps.** The next delivery may land on another replica; persist all progress in the checkpoint or database.
+- **Storing secrets or sensitive PII in params, checkpoints, or error text.** Params and checkpoints live for the partition's retention; step errors are logged. Use `s.Fail` for reader-facing messages.
+- **Breaking kind JSON schemas in place.** Active runs still hold old JSON across deploys; only add fields, never rename or repurpose them (or reuse a kind name).
+- **Forgetting partition registration.** Startup fails unless `longrun.Table(...)` is registered with the partition manager.
+- **Starting a run outside a use case.** `longrun.Start` only returns a plan step so the run commits atomically with the change that triggered it.
+- **Tight-loop polling or trusting pushes as truth.** Subscribe to pushes to trigger reads; pushes carry counts only and can be missed.
+- **Expecting cancel to interrupt a running step.** Cancel takes effect before the next step — another reason to keep steps short.
+- **Sharing the `long-runs` dispatch endpoint.** Keep `long-runs` dedicated to `ServeLongRuns` and subscribe to `{app}:long-run:run:ended` on its own named endpoint.
+- **Ignoring `fw_longrun_repaired_total` or shortening `repair-interval`.** Any rise means upstream jobs were lost; durable timers handle real deadlines.
+- **Doing post-run side effects in the last step.** Failed, cancelled, and timed-out runs skip the last step; subscribe to `{app}:long-run:run:ended` (and call `runs.Read` for details).
+- **Enabling `WithLocalDelivery()` in production or benchmarking with it.** It refuses to start outside `local`/`test` and runs one job at a time in-process.
 
 ## Testing
 

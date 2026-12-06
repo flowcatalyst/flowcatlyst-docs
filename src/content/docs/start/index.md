@@ -7,12 +7,14 @@ sources:
   - "go:cmd/fcdev"
 ---
 
-These tutorials take you from nothing to a working integration on your own machine. Each one is a
-straight path with one outcome; the [guides](/guides/) cover the variations, and the
-[concepts](/concepts/messaging-overview/) explain the why.
+In five minutes you can run the entire FlowCatalyst platform on your own machine — REST API,
+OAuth2/OIDC provider, event router, web console, function runner, and an embedded PostgreSQL — from
+a single binary (**`fcdev`**) with no Docker, no cloud account, and no shared infrastructure.
 
-Everything runs against **`fcdev`**, the whole platform in one local binary with an embedded
-database, so you need no cloud account, Docker or shared environment.
+These hands-on tutorials take you from a clean terminal to working events, sign-in, serverless
+functions, and a complete business service. Each one is a direct path with a clear outcome; turn to
+[Guides](/guides/) for everyday variations and [Concepts](/concepts/messaging-overview/) for the
+architecture behind them.
 
 ## The path
 

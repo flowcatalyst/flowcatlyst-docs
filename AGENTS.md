@@ -20,3 +20,8 @@ Consult these guides before working on related tasks:
 - [Adding or managing content](https://docs.astro.build/en/guides/content-collections/)
 - [Adding styles or using Tailwind](https://docs.astro.build/en/guides/styling/)
 - [Supporting multiple languages](https://docs.astro.build/en/guides/internationalization/)
+
+## Internal Notes & Handoffs
+
+- This repository is public documentation only (no customer or consulting-client names).
+- Put internal handoffs, working plans, spikes, and client-specific notes in the private sibling repository `../flowcatalyst-notes` (`handoffs/`, `client-specific/`, `plans-archive/`, `spikes/`).

@@ -38,7 +38,7 @@ follow a message through it.
 
 | Page | What it explains |
 |---|---|
-| [The messaging pipeline](/concepts/messaging-overview/) | Every stage from producer to consumer, and where at-least-once delivery comes from |
+| [The messaging pipeline](/concepts/messaging-overview/) | Every stage from producer commit to consumer delivery, with ordering, back-pressure, and locking |
 | [Events and event types](/concepts/events/) | The event's fields, event types and schemas, and what ingest checks |
 | [The transactional outbox](/concepts/outbox/) | Writing events in the producer's own transaction, and how the relay sends them |
 | [Subscriptions and connections](/concepts/subscriptions-and-connections/) | Binding event types to an endpoint, and who signs and pauses delivery |
@@ -59,6 +59,8 @@ What the platform does beyond moving messages, and the conventions shared by eve
 | [The function stability promise](/concepts/function-stability/) | What will not change under a function author |
 | [Ingestion](/concepts/ingestion/) | Bringing outside data in from files, queues, databases, APIs and HTTP |
 | [Push to clients](/concepts/push/) | Server-sent events to browsers, apps and devices; topics, rules and tickets |
+| [App updates](/concepts/app-updates/) | Signed Expo over-the-air updates, staged rollouts, rollbacks, and Android install links |
+| [Feature flags](/concepts/feature-flags/) | Strictly typed BOOL and ENUM flags with targeting rules, percentage rollouts, and kill switches |
 | [Platform configuration and secrets](/concepts/configuration-and-secrets/) | Configuration values per client, encrypted secrets and external references |
 | [Audit, traces and logs](/concepts/observability-model/) | What is recorded, and how traces stay gated and time-boxed |
 | [Identifiers](/concepts/identifiers/) | Time-sortable TSIDs with typed prefixes |
