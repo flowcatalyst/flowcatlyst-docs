@@ -165,7 +165,7 @@ are equal, interchangeable peer implementations held to them.
 | Implementation | Status & notes | Language and build |
 |---|---|---|
 | **Go** | Full implementation of the framework contracts; currently has the most internal use. Standard library first, linear Declare -> Build wiring, `fwvet` guardrails. | Go 1.27, modules under `github.com/flowcatalyst/framework/go` (`go/v0.7.0`) |
-| **Java** | Full peer implementation of the same contracts. Linear `App.create` -> `Boot` wiring, Vert.x 5 on virtual threads, `framework-errorprone` guardrails, zero-Docker embedded PG 18. | Java 25, 12 consolidated Maven modules + `framework-bom` / `framework-app-parent` (`v0.4.3`) |
+| **Java** | Full peer implementation of the same contracts. Linear `App.create` -> `Boot` wiring, Vert.x 5 on virtual threads, `framework-errorprone` guardrails, zero-Docker embedded PG 18. | Java 25, 12 consolidated Maven modules + `framework-bom` / `framework-app-parent` (`v0.5.0`) |
 | **Rust** | Active peer implementation. Foundation (`fw-core`), PostgreSQL & migrations (`fw-db`), Redis (`fw-redis`), locks (`fw-locks`), object stores (`fw-objectstore`), write path & outbox (`fw-usecase`), and test kit (`fw-test`) are built and conformance-tested; HTTP, UI, and FlowCatalyst integration crates are still ahead. | Rust 1.98 (edition 2024), workspace crates `rust/crates/fw-*` (not yet published to crates.io) |
 | TypeScript | **Parked.** Design only; nothing built. | — |
 

@@ -768,9 +768,10 @@ break, and one that sets tokens will not.
 The defaults are the kit's own look: the brand's blue as the primary colour and navy text in both modes, a 14px
 root with controls and table text at 13px, 6px controls and 12px cards, and a status (a tag, a badge) drawn as a
 tint with a darker text of its hue. White on every solid colour reads 4.5:1 or better in the light mode, and a
-form control's border 3:1. The default values may still be refined before 1.0; the names will not change. (Until
-framework commit `6a7a1c8a` the defaults were an emerald primary on a 12.6px root; an application's theme written
-then keeps working.)
+form control's border 3:1. The default values may still be refined before 1.0; the names will not change. This
+look is in `go/ui` v0.9.0 and Java 0.5.0. Before them the defaults were an emerald primary on a 12.6px root; an
+application's theme written then keeps working, and an application that wants the earlier look sets those values
+in its theme file.
 
 Choose by how far the look must change:
 

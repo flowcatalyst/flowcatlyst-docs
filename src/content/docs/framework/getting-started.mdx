@@ -71,7 +71,7 @@ versions are tags with the directory as prefix, resolved by the Go module proxy:
 | Module | Tag | Released | What it is |
 |---|---|---|---|
 | `github.com/flowcatalyst/framework/go` | `go/vX.Y.Z` | **v0.7.0** | the core: `fw`, `config`, `database`, `usecase`, `httpfw`, `locks`, `push`, `auth`, `admin`, `flags`, `protect`, `longrun`, `mcp`, and the rest |
-| `github.com/flowcatalyst/framework/go/ui` | `go/ui/vX.Y.Z` | **v0.8.0** | the optional server-rendered UI (templ, Datastar, i18n) |
+| `github.com/flowcatalyst/framework/go/ui` | `go/ui/vX.Y.Z` | **v0.9.0** | the optional server-rendered UI (templ, Datastar, i18n) |
 | `github.com/flowcatalyst/framework/go/flowcatalyst` | `go/flowcatalyst/vX.Y.Z` | **v0.5.0** | the platform integration (client, definition sync, receivers). It is the only module that imports the platform SDK (`github.com/flowcatalyst/go-sdk`) |
 | `github.com/flowcatalyst/framework/go/ui/fwui` | `go/ui/fwui/vX.Y.Z` | **v0.2.0** | wiring between `go/ui`, `httpfw`, `push`, and `longrun` (live views, admin pages, long-run progress) |
 | `github.com/flowcatalyst/framework/go/fwcli` | `go/fwcli/vX.Y.Z` | **v0.3.2** | `fw`, the service scaffolding and skills CLI (`fw new`, `fw skills update`) |
@@ -105,7 +105,7 @@ instead (a role that may `CREATE DATABASE`). The PostgreSQL binaries are unpacke
 
 The Java framework is published to **GitHub Packages** (`https://maven.pkg.github.com/flowcatalyst/framework`)
 by the `publish` workflow whenever a tag `v<major>.<minor>.<patch>` is pushed. The tag sets the
-version of every module, `framework-bom`, and `framework-app-parent`. The latest release is **0.4.3**.
+version of every module, `framework-bom`, and `framework-app-parent`. The latest release is **0.5.0**.
 Use 0.1.1 or later (`v0.1.0` is an incomplete upload and must not be used).
 
 GitHub Packages asks for a token with `read:packages` for Maven reads, even for a public package.
@@ -147,7 +147,7 @@ In GitHub Actions, `actions/setup-java` writes that server entry for you (`serve
 ### Recommended: inherit `framework-app-parent`
 
 The easiest setup inherits `framework-app-parent` (this is what `fw new --lang java` generates). It
-configures Java 25, imports `framework-bom:0.4.3`, enables Error Prone + NullAway + the five
+configures Java 25, imports `framework-bom:0.5.0`, enables Error Prone + NullAway + the five
 `framework-errorprone` compile-time guardrails, and manages Surefire and
 `framework-sql-maven-plugin` so you list only the framework modules you need:
 
@@ -155,7 +155,7 @@ configures Java 25, imports `framework-bom:0.4.3`, enables Error Prone + NullAwa
 <parent>
   <groupId>io.flowcatalyst.framework</groupId>
   <artifactId>framework-app-parent</artifactId>
-  <version>0.4.3</version>
+  <version>0.5.0</version>
   <relativePath/>
 </parent>
 
@@ -191,7 +191,7 @@ Vert.x 5, HikariCP, the PostgreSQL driver, JUnit 6, Zonky embedded PostgreSQL 18
 
 ```xml
 <properties>
-  <framework.version>0.4.3</framework.version>
+  <framework.version>0.5.0</framework.version>
   <maven.compiler.release>25</maven.compiler.release>
   <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
 </properties>
@@ -255,14 +255,14 @@ cd framework
 ```
 
 The poms carry `0.1.0-SNAPSHOT` on every commit **and at every release tag**: the publish workflow sets the
-release version only while it runs. So `./mvnw install` at the `v0.4.3` tag installs `0.1.0-SNAPSHOT`.
+release version only while it runs. So `./mvnw install` at the `v0.5.0` tag installs `0.1.0-SNAPSHOT`.
 To install a release under its own version, set `framework.version` in `framework-app-parent` and run
 `versions:set` as the workflow does:
 
 ```sh
-git checkout v0.4.3
-./mvnw -B org.codehaus.mojo:versions-maven-plugin:2.19.1:set-property -f framework-app-parent/pom.xml -Dproperty=framework.version -DnewVersion=0.4.3 -DgenerateBackupPoms=false
-./mvnw -B org.codehaus.mojo:versions-maven-plugin:2.19.1:set -DnewVersion=0.4.3 -DprocessAllModules=true -DgenerateBackupPoms=false
+git checkout v0.5.0
+./mvnw -B org.codehaus.mojo:versions-maven-plugin:2.19.1:set-property -f framework-app-parent/pom.xml -Dproperty=framework.version -DnewVersion=0.5.0 -DgenerateBackupPoms=false
+./mvnw -B org.codehaus.mojo:versions-maven-plugin:2.19.1:set -DnewVersion=0.5.0 -DprocessAllModules=true -DgenerateBackupPoms=false
 ./mvnw install -DskipTests
 git checkout -- .          # put the poms back
 ```

@@ -8,7 +8,7 @@ sources:
   - "fw:.github/workflows/publish.yml"
   - "fw:scripts/release-go.sh"
   - "fw:docs/contracts/go-build.md"
-  - "fw: git tags v0.1.0 to v0.4.3, go/v0.1.0 to go/v0.7.0, go/flowcatalyst/v0.1.0 to go/flowcatalyst/v0.5.0, go/ui/v0.1.0 to go/ui/v0.8.0, go/ui/fwui/v0.1.0 to go/ui/fwui/v0.2.0, go/fwcli/v0.1.0 to go/fwcli/v0.3.2"
+  - "fw: git tags v0.1.0 to v0.5.0, go/v0.1.0 to go/v0.7.0, go/flowcatalyst/v0.1.0 to go/flowcatalyst/v0.5.0, go/ui/v0.1.0 to go/ui/v0.9.0, go/ui/fwui/v0.1.0 to go/ui/fwui/v0.2.0, go/fwcli/v0.1.0 to go/fwcli/v0.3.2"
 ---
 
 This page summarises the latest released versions of the Go, Java and Rust frameworks, which
@@ -18,9 +18,9 @@ capabilities are built in each peer implementation, and the current known limits
 
 | Artifact | Latest release | Where it is published |
 |---|---|---|
-| Java framework (12 consolidated Maven modules, `framework-bom`, optional `framework-app-parent`, `framework-testing`, `framework-errorprone`, checked-SQL Maven plugin) | **v0.4.3** | GitHub Packages (`https://maven.pkg.github.com/flowcatalyst/framework`, group `io.flowcatalyst.framework`) |
+| Java framework (12 consolidated Maven modules, `framework-bom`, optional `framework-app-parent`, `framework-testing`, `framework-errorprone`, checked-SQL Maven plugin) | **v0.5.0** | GitHub Packages (`https://maven.pkg.github.com/flowcatalyst/framework`, group `io.flowcatalyst.framework`) |
 | Go core module (`github.com/flowcatalyst/framework/go`) | **go/v0.7.0** | Go module proxy |
-| Go server-rendered UI (`github.com/flowcatalyst/framework/go/ui`) | **go/ui/v0.8.0** | Go module proxy |
+| Go server-rendered UI (`github.com/flowcatalyst/framework/go/ui`) | **go/ui/v0.9.0** | Go module proxy |
 | Go platform integration (`github.com/flowcatalyst/framework/go/flowcatalyst`) | **go/flowcatalyst/v0.5.0** | Go module proxy |
 | Go server-rendered UI wiring (`github.com/flowcatalyst/framework/go/ui/fwui`) | **go/ui/fwui/v0.2.0** | Go module proxy |
 | `fw`, the application template and skills CLI (`github.com/flowcatalyst/framework/go/fwcli`) | **go/fwcli/v0.3.2** | Go module proxy (scaffolds both Go and Java services via `fw new [--lang java]`) |
@@ -52,7 +52,7 @@ most use internally (and the platform's `/ui` console is built on `go/ui`). Rust
 locks, object-store, write-path and test crates are built and conformance-tested, with HTTP, UI and
 FlowCatalyst integration crates still ahead.
 
-| Area | Go (`go/v0.7.0`) | Java (`v0.4.3`) | Rust (workspace preview) |
+| Area | Go (`go/v0.7.0`) | Java (`v0.5.0`) | Rust (workspace preview) |
 |---|---|---|---|
 | Linear Declare -> Build lifecycle, configuration, secrets, `Context`, health, background loops, metrics | Built (`go/fw`, `go/config`, `go/secrets`) | Built (`framework-core`) | Built (`fw-core`) |
 | Compile-time guardrails | Built (`fwvet`: 6 `go vet` analyzers + NilAway) | Built (`framework-errorprone`: 5 Error Prone checkers + `@CheckReturnValue` + NullAway via `framework-app-parent`) | Built (workspace `deny(unsafe_code)` + strict Clippy lints + typestate `Valid`/`Authorized`/`Committed`) |
