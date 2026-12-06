@@ -6,6 +6,8 @@ sources:
   - "fw:ui-kit/gallery/index.html"
   - "fw:ui-kit/gallery/app-shell.html"
   - "fw:ui-kit/gallery/sidebar.html"
+  - "fw:ui-kit/gallery/gallery.css"
+  - "fw:ui-kit/theme/example-theme.css"
   - "fw:go/ui/assets/files/kit.css"
   - "fw:go/ui/assets/files/datastar.js"
 ---
@@ -22,6 +24,10 @@ built stylesheet (`kit.css`), Lucide icon sprite, and Datastar bundle — the sa
   rendered HTML state; live patches require a backend handler in your application.
 - Use the documentation theme toggle in the top bar (or the **Dark** switch inside the gallery) to inspect
   light and dark tokens.
+- The **Example theme** switch turns on an application's theme (a file of token values), to show what a
+  theme changes and what it leaves alone.
+- The gallery lists its sections in a sidebar when it has the width: **Open full screen** shows it that way,
+  with a box that finds an example by name.
 
 <KitGalleryFrame />
 
