@@ -70,7 +70,8 @@ Some things look like they belong on the `Context` and do not:
 `fw.Context` is a struct with accessors, passed as a parameter beside `context.Context`. Its fields
 are read through `Client()`, `Correlation()`, `Principal()`, `PrincipalKind()`, `Application()`,
 `Causation()`, `Execution()`, `Actor()`, `SubjectName()`, `Tier()` and `Permissions()`; the optional
-ones return `(value, ok)`. `IsPlatformOperator()` is true when the tier is `fw.TierAnchor`.
+ones return `(value, ok)`. The platform tier constants are `fw.TierAnchor`, `fw.TierPartner`, and
+`fw.TierClient`; `IsPlatformOperator()` is true when the tier is `fw.TierAnchor`.
 `Actor()` is the operator acting as the principal (the token's `act` claim). `ClientID`,
 `PrincipalID`, and `ApplicationCode` implement `encoding.TextMarshaler`/`TextUnmarshaler` and
 `driver.Valuer`/`sql.Scanner` (refusing zero values), so they bind cleanly in JSON and SQL.
@@ -94,7 +95,8 @@ public record Context(
 ```
 
 Prefer `Context.of` and the `with...` methods below rather than calling the multi-argument record
-constructors directly. `isPlatformOperator()` is true when the tier is `Context.TIER_ANCHOR`.
+constructors directly. The platform tier constants are `Context.TIER_ANCHOR`, `Context.TIER_PARTNER`,
+and `Context.TIER_CLIENT`; `isPlatformOperator()` is true when the tier is `Context.TIER_ANCHOR`.
 
 </TabItem>
 </LangTabs>

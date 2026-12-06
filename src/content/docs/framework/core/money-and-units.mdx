@@ -15,21 +15,22 @@ sources:
 import { TabItem } from '@astrojs/starlight/components';
 import LangTabs from '../../../../components/LangTabs.astro';
 
-A freight charge is a rate times a weight: 0.40 per kilogram for 7831.2 kg. Done with floating-point
-numbers, as most languages do by default, sums and products carry tiny binary errors (`0.1 + 0.2` is
-`0.30000000000000004`, and `2.675` rounded to two places is `2.67`), so an invoice can be off by a
-cent depending on the order of the steps. Divide 100.00 between three invoice lines and round each
-share, and the lines add up to 99.99. Mix a rate in rand with a total in dollars, or kilograms with
-pounds, and the code computes a number that means nothing. These mistakes are easy to make, hard to
-see in review, and they surface as disputed invoices.
+Whenever a service calculates a line item — a unit price times a quantity, a split invoice, a
+subscription charge, a material order, or a freight rate — floating-point numbers quietly introduce
+binary rounding errors (`0.1 + 0.2` is `0.30000000000000004`, and `2.675` rounded to two places is
+`2.67`), so totals drift by a cent depending on the order of operations. Divide 100.00 across three
+invoice lines and round each share, and the lines add up to 99.99. Mix a rate in rand with a total
+in dollars, or kilograms with pounds, and plain numbers compute a result that means nothing. These
+mistakes are easy to make, hard to catch in review, and surface as disputed invoices.
 
-This part of the framework gives you exact values for logistics and supply chain: money in a currency,
-quantities in units of measure with the standard conversions, packaging levels, prices per unit and
-chargeable weight. Java and Go give the same result to the last digit: the framework's cross-language
-tests compute thousands of cases in Java and check that Go gets the identical answer (the files in
-`conformance/measure/`, see [Conformance](/framework/conformance/)), so a charge computed by a Java
-service and by a Go service agrees. The rules are in the [measure
-specification](/framework/specs/measure/).
+This module provides exact, type-safe arithmetic for commercial and operational applications —
+billing and invoicing, order management, inventory and warehousing, manufacturing, procurement,
+field services, and logistics: money in a currency, quantities in standard units of measure with
+exact conversions, multi-level packaging, prices per unit, and chargeable weight. Go and Java give
+the same result to the last digit: the framework's cross-language tests compute thousands of cases
+in Java and check that Go gets the identical answer (the files in `conformance/measure/`, see
+[Conformance](/framework/conformance/)), so two services in different languages always agree. The
+rules are in the [measure specification](/framework/specs/measure/).
 
 **Nothing rounds unless you ask, nothing divides without a scale, and nothing goes through a
 floating-point number.**
@@ -50,8 +51,8 @@ until it goes out, so that no step in between can turn it into a float.
 |---|---|---|
 | Show an amount to a person ("R 3 132,48") | The UI layer's formatting ([Internationalisation](/framework/ui/i18n/)) | These types produce plain decimal text only, the same in every locale |
 | Get today's exchange rate | Your own source: a bank feed, a contract rate, a daily table | There is no rate provider; `ExchangeRate` only applies a rate you supply |
-| Calculate tax or rate a shipment against a tariff | Your own code, built on these types | Tax and rating rules are the application's; these types make its arithmetic exact |
-| Convert between scientific units outside the built-in table | Not provided | The table has 42 units for trade and logistics. An application can add spellings for them, not new units |
+| Calculate tax or apply pricing tiers | Your own code, built on these types | Tax, discounting, and tariff rules belong to your domain; these types keep the arithmetic exact |
+| Convert between scientific units outside the built-in table | Not provided | The table covers 42 common commercial, industrial, and trade units. An application can add aliases for them, not new units |
 
 Integer minor units (a price in cents as a whole number) are enough for a simple order total, and the
 framework's order examples use them. They cannot hold a rate such as 0.40 per kilogram or an amount
@@ -117,10 +118,10 @@ A Decimal marshals as text (JSON writes a string and refuses a number), implemen
 Java uses `BigDecimal` directly. `Decimals` adds the rules the specification fixes:
 
 ```java
-assertThat(Decimals.format(Decimals.parse("3132.40"))).isEqualTo("3132.40");
-assertThat(Decimals.format(Decimals.parse("007.5"))).isEqualTo("7.5");
-assertThat(Decimals.divide(Decimals.parse("1"), Decimals.parse("3"), 4, RoundingMode.HALF_EVEN))
-    .hasToString("0.3333");
+String formatted = Decimals.format(Decimals.parse("3132.40")); // "3132.40"
+String trimmed   = Decimals.format(Decimals.parse("007.5"));   // "7.5"
+BigDecimal third = Decimals.divide(
+    Decimals.parse("1"), Decimals.parse("3"), 4, RoundingMode.HALF_EVEN); // 0.3333
 ```
 
 The modes are `java.math.RoundingMode`'s. A failure is a `MeasureException` (an
@@ -150,25 +151,30 @@ is a decimal amount and a currency.
 <TabItem label="Go">
 
 ```go
-total := money.MustParse("0.40", "ZAR").Times(decimal.MustParse("7831.2"))
+total := money.MustOf("0.40", money.ZAR).Times(decimal.MustParse("7831.2"))
 fmt.Println(total)                          // 3132.480 ZAR
 fmt.Println(total.Round(decimal.HalfEven))  // 3132.48 ZAR
 ```
 
-`Round(mode)` rounds to the currency's minor units. `Plus`, `Minus`, `Cmp` and `money.Sum` return an
-error for two currencies. `money.CurrencyOf("ZAR")` and `MinorUnits()` read the built-in ISO 4217
-currency table shared by Go and Java. Because `Decimal` is uncomparable, writing `==` on `Decimal`,
-`Money`, or `Quantity` fails at compile time — always use `Equal` or `Cmp`.
+Every ISO 4217 code in the embedded table is exposed as a typed variable (`money.ZAR`, `money.USD`,
+`money.EUR`, `money.GBP`, `money.JPY`, ...). Use `money.Of` / `money.MustOf` with a typed currency,
+and `money.Parse(amount, code)` / `money.CurrencyOf(code)` when parsing untrusted text from the wire
+or database. `Round(mode)` rounds to the currency's minor units; `Plus`, `Minus`, `Cmp` and
+`money.Sum` return an error for two currencies. Because `Decimal` is uncomparable, writing `==` on
+`Decimal`, `Money`, or `Quantity` fails at compile time — always use `Equal` or `Cmp`.
 
 </TabItem>
 <TabItem label="Java">
 
 ```java
-Money rate = Money.parse("0.40", "ZAR");
+Money rate = Money.parse("0.40", Currency.ZAR);
 Money total = rate.times(new BigDecimal("7831.2"));       // 3132.480 ZAR
 Money rounded = total.round(RoundingMode.HALF_EVEN);      // 3132.48 ZAR
 ```
 
+Every ISO 4217 code in the embedded table is exposed as a typed constant (`Currency.ZAR`,
+`Currency.USD`, `Currency.EUR`, `Currency.GBP`, `Currency.JPY`, ...). Use `Money.parse(amount, Currency.ZAR)`
+in code and `Money.parse(amount, code)` / `Currency.of(code)` when parsing text from external input.
 `round(mode)` rounds to the currency's minor units, `round(scale, mode)` to any scale. `plus`, `minus`,
 `compareTo` and `Money.sum(list)` work within one currency.
 
@@ -181,17 +187,17 @@ rounds it: nothing rounds implicitly.
 
 ### Allocation
 
-`allocate` splits an amount across consignments, legs or invoice lines so the parts add up to the
-whole. The amount is rounded to minor units first, each part is the floor of its share, and the leftover
-minor units go one each to the parts in order (a part with a zero ratio stays zero; a negative amount
-is allocated as its absolute value, every part negated).
+`allocate` splits an amount across invoice lines, cost centres, orders, or shipment legs so the parts
+always add up to the whole. The amount is rounded to minor units first, each part is the floor of its
+share, and the leftover minor units go one each to the parts in order (a part with a zero ratio stays
+zero; a negative amount is allocated as its absolute value, every part negated).
 
 <LangTabs>
 <TabItem label="Go">
 
 ```go
 ratios := []decimal.Decimal{decimal.MustParse("1"), decimal.MustParse("1"), decimal.MustParse("1")}
-parts, err := money.MustParse("100.00", "ZAR").Allocate(ratios, decimal.HalfEven)
+parts, err := money.MustOf("100.00", money.ZAR).Allocate(ratios, decimal.HalfEven)
 // parts: [33.34 ZAR, 33.33 ZAR, 33.33 ZAR]
 ```
 
@@ -200,7 +206,7 @@ parts, err := money.MustParse("100.00", "ZAR").Allocate(ratios, decimal.HalfEven
 
 ```java
 List<BigDecimal> ratios = List.of(BigDecimal.ONE, BigDecimal.ONE, BigDecimal.ONE);
-List<Money> parts = Money.parse("100.00", "ZAR").allocate(ratios, RoundingMode.HALF_EVEN);
+List<Money> parts = Money.parse("100.00", Currency.ZAR).allocate(ratios, RoundingMode.HALF_EVEN);
 // parts: [33.34 ZAR, 33.33 ZAR, 33.33 ZAR]
 ```
 
@@ -217,10 +223,8 @@ and stores the rate it used next to the converted amount.
 <TabItem label="Go">
 
 ```go
-usd, _ := money.CurrencyOf("USD")
-zar, _ := money.CurrencyOf("ZAR")
-fx, err := money.NewExchangeRate(usd, zar, decimal.MustParse("18.3456"), asOf)
-converted, err := fx.Convert(money.MustParse("100.00", "USD"), decimal.HalfEven) // 1834.56 ZAR
+fx, err := money.NewExchangeRate(money.USD, money.ZAR, decimal.MustParse("18.3456"), asOf)
+converted, err := fx.Convert(money.MustOf("100.00", money.USD), decimal.HalfEven) // 1834.56 ZAR
 ```
 
 </TabItem>
@@ -228,8 +232,8 @@ converted, err := fx.Convert(money.MustParse("100.00", "USD"), decimal.HalfEven)
 
 ```java
 ExchangeRate rate = new ExchangeRate(
-    Currency.of("USD"), Currency.of("ZAR"), new BigDecimal("18.3456"), asOf);
-Money converted = rate.convert(Money.parse("100.00", "USD"), RoundingMode.HALF_EVEN); // 1834.56 ZAR
+    Currency.USD, Currency.ZAR, new BigDecimal("18.3456"), asOf);
+Money converted = rate.convert(Money.parse("100.00", Currency.USD), RoundingMode.HALF_EVEN); // 1834.56 ZAR
 ```
 
 </TabItem>
@@ -256,9 +260,9 @@ with a partner's spelling. The dimensions are `units.Mass`, `Length`, `Area`, `V
 <TabItem label="Java">
 
 ```java
-assertThat(Unit.of("kg")).isEqualTo(Unit.KGM);
+Unit kg = Unit.of("kg"); // Unit.KGM
 UnitRegistry registry = UnitRegistry.builtin().with("KILO", Unit.KGM);
-assertThat(registry.parse("kilo")).isEqualTo(Unit.KGM);
+Unit parsed = registry.parse("kilo"); // Unit.KGM
 ```
 
 </TabItem>
@@ -272,7 +276,7 @@ the result does not terminate (kilograms to pounds). Another dimension is `DIMEN
 <TabItem label="Go">
 
 ```go
-q := units.MustParseQuantity("7831.2", "KGM")
+q := units.MustOf("7831.2", units.KGM)
 got, err := q.To(units.TNE, 6, decimal.HalfEven)   // 7.831200 TNE
 _, err = q.ToExact(units.LBR)                       // VALIDATION CONVERSION_INEXACT: the exact result does not terminate
 ```
@@ -283,12 +287,10 @@ _, err = q.ToExact(units.LBR)                       // VALIDATION CONVERSION_INE
 </TabItem>
 <TabItem label="Java">
 
-(`d("7.8312")` is `new BigDecimal("7.8312")` and `q("7.8312", Unit.TNE)` is `new Quantity(d("7.8312"),
-Unit.TNE)`: two test helpers.)
-
 ```java
-assertThat(q("7831.2", Unit.KGM).to(Unit.TNE, 6, RoundingMode.HALF_EVEN)).isEqualTo(q("7.831200", Unit.TNE));
-assertThat(q("1", Unit.LBR).toExact(Unit.KGM).value()).hasToString("0.45359237");
+Quantity weight = Quantity.parse("7831.2", Unit.KGM);
+Quantity tonnes = weight.to(Unit.TNE, 6, RoundingMode.HALF_EVEN);       // 7.831200 TNE
+Quantity kg = Quantity.parse("1", Unit.LBR).toExact(Unit.KGM);          // 0.45359237 KGM
 ```
 
 </TabItem>
@@ -315,7 +317,7 @@ is not a count or mass unit) is `PACKAGING_INVALID`.
 p, _ := units.NewPackaging(units.C62)
 p, _ = p.Level(units.XCT, 24)
 p, _ = p.Level(units.XPX, 40)
-parts, err := p.Breakdown(units.MustParseQuantity("1000", "C62"))
+parts, err := p.Breakdown(units.MustOf("1000", units.C62))
 fmt.Println(parts, err)                     // [1 XPX 1 XCT 16 C62] <nil>
 ```
 
@@ -326,8 +328,8 @@ fmt.Println(parts, err)                     // [1 XPX 1 XCT 16 C62] <nil>
 
 ```java
 Packaging p = Packaging.of(Unit.C62).level(Unit.XCT, 24).level(Unit.XPX, 40);
-assertThat(p.convertExact(q("1", Unit.XPX), Unit.C62)).isEqualTo(q("960", Unit.C62));
-assertThat(p.breakdown(q("1000", Unit.C62))).containsExactly(q("1", Unit.XPX), q("1", Unit.XCT), q("16", Unit.C62));
+Quantity eaches = p.convertExact(Quantity.parse("1", Unit.XPX), Unit.C62);     // 960 C62
+List<Quantity> parts = p.breakdown(Quantity.parse("1000", Unit.C62));          // [1 XPX, 1 XCT, 16 C62]
 ```
 
 </TabItem>
@@ -342,8 +344,8 @@ multiplies and rounds the money once; the exact form is unrounded.
 <TabItem label="Go">
 
 ```go
-price, _ := units.NewUnitPrice(money.MustParse("0.40", "ZAR"), units.KGM)
-charge, err := price.TimesExact(units.MustParseQuantity("7.8312", "TNE"))
+price, _ := units.NewUnitPrice(money.MustOf("0.40", money.ZAR), units.KGM)
+charge, err := price.TimesExact(units.MustOf("7.8312", units.TNE))
 fmt.Println(charge, err)                    // 3132.480 ZAR <nil>
 ```
 
@@ -353,9 +355,9 @@ fmt.Println(charge, err)                    // 3132.480 ZAR <nil>
 <TabItem label="Java">
 
 ```java
-UnitPrice price = new UnitPrice(Money.parse("0.40", "ZAR"), Unit.KGM);
-assertThat(price.timesExact(q("7.8312", Unit.TNE)).amount()).hasToString("3132.480");
-assertThat(price.times(q("7.8312", Unit.TNE), 2, RoundingMode.HALF_EVEN)).isEqualTo(Money.parse("3132.48", "ZAR"));
+UnitPrice price = new UnitPrice(Money.parse("0.40", Currency.ZAR), Unit.KGM);
+Money exact = price.timesExact(Quantity.parse("7.8312", Unit.TNE));                          // 3132.480 ZAR
+Money rounded = price.times(Quantity.parse("7.8312", Unit.TNE), 2, RoundingMode.HALF_EVEN);  // 3132.48 ZAR
 ```
 
 </TabItem>
@@ -371,7 +373,7 @@ factor, in either form the trade uses: kilograms per cubic metre (`167`) or a di
 
 ```go
 air, _ := units.KgPerCubicMetre(decimal.MustParse("167"))
-w, err := units.ChargeableWeight(units.MustParseQuantity("100", "KGM"), units.MustParseQuantity("1", "MTQ"), air, 0, decimal.HalfEven)
+w, err := units.ChargeableWeight(units.MustOf("100", units.KGM), units.MustOf("1", units.MTQ), air, 0, decimal.HalfEven)
 fmt.Println(w, err)                         // 167 KGM <nil>
 ```
 
@@ -381,8 +383,12 @@ fmt.Println(w, err)                         // 167 KGM <nil>
 <TabItem label="Java">
 
 ```java
-Quantity light = ChargeableWeight.of(q("100", Unit.KGM), q("1", Unit.MTQ), DensityFactor.kgPerCubicMetre(167), 0, RoundingMode.HALF_EVEN);
-assertThat(light).isEqualTo(q("167", Unit.KGM));
+Quantity light = ChargeableWeight.of(
+    Quantity.parse("100", Unit.KGM),
+    Quantity.parse("1", Unit.MTQ),
+    DensityFactor.kgPerCubicMetre(167),
+    0,
+    RoundingMode.HALF_EVEN); // 167 KGM
 ```
 
 `DensityFactor.divisor(6000)` is the other form.
@@ -465,18 +471,18 @@ checked there too (`TestMeasureValuesRoundTripThroughPostgres`).
 
 | Group | Symbol | Purpose |
 |---|---|---|
-| Money | `money.Parse(amount, code)` / `MustParse`, `money.FromMinorUnits`, `money.Zero` | Construct exact decimal money values with ISO 4217 currencies |
-| Money math | `m.Add`, `m.Sub`, `m.Mul`, `m.Allocate(ratios...)`, `m.Convert(target, rate)` | Currency-checked arithmetic, lossless allocation, and FX conversion |
-| Units | `units.ParseQuantity(amount, unit)` / `MustParseQuantity`, `q.In(unit)`, `q.Add`, `q.Sub` | Dimension-safe physical quantities and conversions |
+| Money | `money.Of(amount, money.ZAR)` / `MustOf`, `money.Parse(amount, code)` / `MustParse`, `money.Zero(money.ZAR)`, `money.ZAR`..`money.ZWR` | Construct exact decimal money values with typed ISO 4217 currencies |
+| Money math | `m.Plus`, `m.Minus`, `m.Times`, `m.Round`, `m.Allocate(ratios, mode)`, `fx.Convert(m, mode)` | Currency-checked arithmetic, lossless allocation, and FX conversion |
+| Units | `units.Of(val, units.KGM)` / `MustOf`, `units.ParseQuantity`, `q.To`, `q.ToExact`, `units.NewUnitPrice`, `units.ChargeableWeight` | Dimension-safe physical quantities, conversions, pricing, and chargeable weight |
 
 </TabItem>
 <TabItem label="Java">
 
 | Group | Symbol | Purpose |
 |---|---|---|
-| Money | `Money.of(amount, Currency.of(code))`, `Money.ofMinorUnits(...)`, `Money.zero(...)` (`framework-core`) | Construct exact `BigDecimal` money values with ISO 4217 currencies |
-| Money math | `m.add`, `m.subtract`, `m.multiply`, `m.allocate(...)`, `m.convert(target, rate)` | Currency-checked arithmetic, lossless allocation, and FX conversion |
-| Units | `Quantity.of(amount, Unit.of(code))`, `q.in(unit)`, `q.add`, `q.subtract` | Dimension-safe physical quantities and conversions |
+| Money | `Money.parse(amount, Currency.ZAR)`, `Money.parse(amount, code)`, `Money.zero(Currency.ZAR)`, `Currency.ZAR`..`Currency.ZWR` (`framework-core`) | Construct exact `BigDecimal` money values with typed ISO 4217 currencies |
+| Money math | `m.plus`, `m.minus`, `m.times`, `m.round`, `m.allocate(ratios, mode)`, `rate.convert(m, mode)` | Currency-checked arithmetic, lossless allocation, and FX conversion |
+| Units | `Quantity.parse(val, Unit.KGM)`, `Quantity.parse(val, code)`, `q.to`, `q.toExact`, `UnitPrice`, `ChargeableWeight.of` | Dimension-safe physical quantities, conversions, pricing, and chargeable weight |
 
 </TabItem>
 </LangTabs>

@@ -35,19 +35,30 @@ const languages = place?.product.languages?.filter((l) => !l.soon) ?? [];
 	languages.length > 1 && (
 		<p class="fc-showing">
 			{languages.map((l) => (
-				<span data-for-lang={l.label}>
-					<span class="fc-showing-chip">
-						Showing <strong>{l.label}</strong>
+				<>
+					<span data-for-lang={l.label} data-has-lang={l.label}>
+						<span class="fc-showing-chip">
+							Showing <strong>{l.label}</strong>
+						</span>
+						<span class="fc-showing-also">
+							Also in{' '}
+							{languages
+								.filter((o) => o !== l)
+								.map((o) => o.label)
+								.join(', ')}
+							: switch in the header
+						</span>
 					</span>
-					<span class="fc-showing-also">
-						Also in{' '}
-						{languages
-							.filter((o) => o !== l)
-							.map((o) => o.label)
-							.join(', ')}
-						: switch in the header
+					<span data-for-lang={l.label} data-missing-lang={l.label}>
+						<span class="fc-showing-chip fc-showing-missing">
+							Not yet in <strong>{l.label}</strong>
+						</span>
+						<span class="fc-showing-also">
+							Showing available languages below &mdash; switch in the header or see{' '}
+							<a href="/framework/status/">framework status</a>
+						</span>
 					</span>
-				</span>
+				</>
 			))}
 		</p>
 	)

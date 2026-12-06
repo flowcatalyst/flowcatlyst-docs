@@ -55,7 +55,7 @@ Every [principal](/concepts/principals/) has a **tier**, which says which client
 | Tier | Reaches | Typical holders |
 |---|---|---|
 | `ANCHOR` | Every client, present and future | Platform staff and operators; application service accounts |
-| `PARTNER` | The clients explicitly granted to it | An agency or a logistics partner serving several clients |
+| `PARTNER` | The clients explicitly granted to it | A managed-service partner, reseller, or agency serving several clients |
 | `CLIENT` | Its one home client | A client's own staff |
 
 The tier travels in tokens as the `tier` claim. The client list travels as the `clients` claim:

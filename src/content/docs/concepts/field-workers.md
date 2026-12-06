@@ -24,8 +24,9 @@ sources:
   - "go:internal/platform/pushgw/auth.go, fieldscope.go (push-gateway work landing on main)"
 ---
 
-Field workers are the people who do the physical work: drivers, warehouse staff, people at a yard
-gate. They sign in on a phone of their own or on a shared handheld, often wearing gloves, often
+Field workers are frontline staff who do physical or on-site work: service technicians, inspectors,
+warehouse staff, drivers, care workers, or people at a site gate. They sign in on a phone of their
+own or on a shared handheld, often wearing gloves, often
 with poor coverage, and usually without an email address. FlowCatalyst gives them a sign-in of
 their own: a **PIN held by the platform** and a **session bound to the device's key**, so
 applications for field workers neither store PINs nor write session code.
@@ -43,7 +44,7 @@ They are not [principals](/concepts/principals/), and their tokens carry no plat
 | **Field policy** | Per client: PIN length, lock thresholds, idle and shift limits, and the switches for enrolment, badges, impersonation, photos and unlock keys. A client with no policy gets the defaults. An application can override eight members of it for itself (see [Application overrides](#application-overrides-of-the-field-policy)). |
 | **Field session** | One login family: rotating refresh tokens bound to one device key, with an idle limit and an absolute limit. |
 
-What a worker may *do* (which routes, loads, gates or picking zones) stays in the application. The
+What a worker may *do* (which jobs, sites, zones, routes, or work orders) stays in the application. The
 platform stores only "this worker may sign in to that application".
 
 ## Signing in
