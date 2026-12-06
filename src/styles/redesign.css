@@ -450,7 +450,9 @@ button.sl-menu-button:has(~ :popover-open) {
 	color: var(--sl-color-text-accent);
 }
 
-/* ---- Page column: centred between the sidebar and the table of contents -------------------- */
+/* ---- Page column: starts at the left, beside the sidebar ------------------------------------ */
+/* The text keeps its reading width and every page starts at the same place; a wide table grows to
+   the right from that edge (see the table rules), so headings, text and tables share a left edge. */
 
 .content-panel {
 	padding-block: 1.5rem;
@@ -463,8 +465,11 @@ button.sl-menu-button:has(~ :popover-open) {
 	padding-top: 0.5rem;
 }
 @media (min-width: 72rem) {
+	:root[data-has-sidebar] .main-pane {
+		--fc-content-start: 1.5rem;
+		--sl-content-margin-inline: var(--fc-content-start) auto;
+	}
 	:root[data-has-sidebar][data-has-toc] .main-pane {
-		--sl-content-margin-inline: auto;
 		width: calc(100% - var(--fc-toc-width));
 	}
 	.right-sidebar-container {
@@ -585,20 +590,17 @@ h1#_top {
 .sl-markdown-content td code:not(:where(.not-content *)) {
 	overflow-wrap: anywhere;
 }
-/* A table of four columns or more may be wider than the text: it takes the room it needs, centred
-   on the column and up to the sidebar and the table of contents, in place of squeezing each column
-   to its longest word. */
+/* A table of four columns or more may be wider than the text: it takes the room it needs, from the
+   text's left edge to the right, up to the table of contents (or the window's edge), in place of
+   squeezing each column to its longest word. */
 @media (min-width: 72rem) {
 	:root[data-has-sidebar] .sl-markdown-content > table:has(tr > :nth-child(4)) {
-		position: relative;
-		left: 50%;
-		transform: translateX(-50%);
 		width: max-content;
 		min-width: 100%;
-		max-width: calc(100vw - var(--sl-sidebar-width) - 5rem);
+		max-width: calc(100vw - var(--sl-sidebar-width) - var(--fc-content-start, 0rem) - 2 * var(--sl-content-pad-x) - 0.5rem);
 	}
 	:root[data-has-sidebar][data-has-toc] .sl-markdown-content > table:has(tr > :nth-child(4)) {
-		max-width: calc(100vw - var(--sl-sidebar-width) - var(--fc-toc-width) - 5rem);
+		max-width: calc(100vw - var(--sl-sidebar-width) - var(--fc-toc-width) - var(--fc-content-start, 0rem) - 2 * var(--sl-content-pad-x) - 0.5rem);
 	}
 }
 .sl-markdown-content th:not(:where(.not-content *)) {
