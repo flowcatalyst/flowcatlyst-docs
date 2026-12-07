@@ -3,13 +3,14 @@ title: "Push to clients (server-sent events)"
 description: "Normative contract: push to clients (server-sent events)."
 sources:
   - "fw:docs/contracts/push.md"
+generated: true
 ---
 
 :::note[Source]
 This page mirrors the framework contract `docs/contracts/push.md` and is normative. Requirement wording (MUST, SHOULD, MAY) is as in the source. Java names are given where the shape matters; the rules are language-neutral.
 :::
 
-Status: **accepted 2026-11-08 (ruling in section 16). P1a built in Go (2026-11-08): the core
+Status: **accepted 2026-11-08 (owner rulings in section 16). P1a built in Go (2026-11-08): the core
 module (`go/push`), the A1 `postgres` driver, `usecase.Push`, tickets, the HTTP routes, the
 conformance vectors and the A1 contract tests; amendments from that build in section 17. A2
 (`redis`) built in Go the same day (`RedisStreamLog`; the contract tests run on both drivers;
@@ -28,7 +29,8 @@ the Java side of amendment 16 and of `push.driver=platform`. `push.driver=platfo
 for applications that use the gateway, is built in Go (2026-11-09, amendment 17 of section 17).
 The A1 log is a table partitioned by day, with its ids from a counter row (2026-12-03, owner ruling,
 amendment 18 of section 17): built in Go and in Java (`framework-push`, the same day), so a Java
-host and a Go host of this version share a database again.**
+host and a Go host of this version share a database again. The in-process watch says when it is open
+(2026-12-04, amendment 19 of section 17), in Go and in Java.**
 Drivers: `postgres` (A1) and
 `redis` (A2), behind one contract. A platform push gateway (A4) is sketched in section 12 so that
 nothing here rules it out.
@@ -51,8 +53,8 @@ another.
 
 - **Topic:** `{application}:{segment}(:{segment})*`. The application segment is the application's
   code (`[a-z][a-z0-9-]*`, as permission codes); each further segment is `[0-9A-Za-z_.-]+`. At most
-  255 characters, at least two segments. Examples: `shop:order:ord_0ABCDEFGH01`,
-  `shop:store:12:dock`, `shop:user:prn_0ABC`. Every topic starts with its application's code,
+  255 characters, at least two segments. Examples: `example:order:ord_0ABCDEFGH01`,
+  `example:store:12:dock`, `example:user:prn_0ABC`. Every topic starts with its application's code,
   so topics from different applications never collide on a shared host (section 12).
 - **Type:** `[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)*`, at most 100 characters, for example
   `order.updated`. The types `reset`, `auth-expired`, `subscribed` and every type starting `fw.` are
@@ -167,7 +169,7 @@ no DEFAULT partition: the application registers it with the partition manager (p
 Go `partitions.WithTable(push.LogTable())` and `push.LogPartitions(parts)`), and the module refuses
 to start the `postgres` driver without that (amendment 18).
 
-`push.retention` defaults to 24 h and is configurable from 10 minutes up to 24 h, never more (decided 2026-11-08). Each driver passes the same contract tests and
+`push.retention` defaults to 24 h and is configurable from 10 minutes up to 24 h, never more (owner, 2026-11-08). Each driver passes the same contract tests and
 conformance vectors (section 13); application code and clients cannot tell them apart.
 
 ## 5. Clients (tenants) and who receives what
@@ -191,7 +193,7 @@ A client opens a stream in two steps. Both steps are the same on every host (A1,
 **6.1 Subscribe.** `POST {base}/push/subscriptions`, JSON:
 
 ```json
-{ "topics": ["shop:order:ord_1", "shop:user:prn_0ABC"], "tickets": ["<ticket>", "..."] }
+{ "topics": ["example:order:ord_1", "example:user:prn_0ABC"], "tickets": ["<ticket>", "..."] }
 ```
 
 The request is authenticated the application's usual way (session cookie with its CSRF rule,
@@ -203,8 +205,8 @@ grants it. The answer is `200`:
 {
   "streamToken": "<opaque>",
   "expiresAt": "2026-11-08T13:00:00Z",
-  "granted": ["shop:order:ord_1"],
-  "denied": [{ "topic": "shop:user:prn_0ABC", "code": "TOPIC_FORBIDDEN" }]
+  "granted": ["example:order:ord_1"],
+  "denied": [{ "topic": "example:user:prn_0ABC", "code": "TOPIC_FORBIDDEN" }]
 }
 ```
 
@@ -239,7 +241,7 @@ Each push is sent as:
 ```
 id: 1042
 event: order.updated
-data: {"topic":"shop:order:ord_1","data":{"orderId":"ord_1","version":7}}
+data: {"topic":"example:order:ord_1","data":{"orderId":"ord_1","version":7}}
 
 ```
 
@@ -249,10 +251,10 @@ The `data` line is one JSON object: `topic` and `data`. The vectors (section 13)
 subscribe without a ticket:
 
 ```java
-push.topic("shop:order:{id}").requires("shop:order:view");      // any order of the stream's client
-push.topic("shop:user:{principal}");                               // only your own
-push.topic("shop:store:{id}:dock").requires("shop:dock:view");
-push.topic("shop:announcements").requires("shop:app:use");
+push.topic("example:order:{id}").requires("example:order:view");      // any order of the stream's client
+push.topic("example:user:{principal}");                               // only your own
+push.topic("example:store:{id}:dock").requires("example:dock:view");
+push.topic("example:announcements").requires("example:app:use");
 ```
 
 - A pattern's segments are literals or placeholders.
@@ -338,7 +340,7 @@ The SDKs provide one reader per platform, all following sections 6 and 7:
     tickets fetched from the application;
   - listen with `fetch` streaming (headers allowed) or `EventSource`, and keep the last id;
   - reconnect with jitter;
-  - expose `onPush(topic, handler)`, `onReset` and `onAuthExpired` (resubscribe by default).
+  - expose `onPush(topic, handler)`, `onReset()` and `onAuthExpired()` (resubscribe by default).
 - **Server-rendered pages (Datastar):** a helper that subscribes and turns a push into a fragment
   reload.
 - **Android (field-android):** the same reader in the foreground. In the background a device does
@@ -360,7 +362,7 @@ so a push for a change the snapshot already holds is harmless; a missed one is n
   behind it is visible to a state read that starts afterwards. A change the snapshot lacks therefore
   has a push above the cursor.
 - **A cursor that lags the log is correct** (more pushes are replayed), so a host may use its
-  in-memory last id: no I/O. Go: `pushes.Cursor`; `"0"` for an empty log, which replays everything
+  in-memory last id: no I/O. Go: `pushes.Cursor()`; `"0"` for an empty log, which replays everything
   after 0 (or resets with `retention` if the log has trimmed past it).
 - The endpoint chooses the field name; `pushCursor` is recommended for JSON bodies.
 - The client passes it as `Last-Event-ID` on its first listen (field-js: the `lastEventId` option of
@@ -459,7 +461,7 @@ In `conformance/push/`, shared by Go and Java (and later Rust and the gateway):
 - `spelling.json` (2026-11-19, written by Java): tickets and stream tokens as issued and re-spelled
   every way, with the answer each gets; `issued-before.json`: tickets and stream tokens the Go and
   Java code issued before the spelling rule, which must still verify ([token
-  spelling](/framework/specs/token-spelling/)).
+  spelling](token-spelling.md)).
 
 ## 14. Tests (contract test suite, each driver)
 
@@ -484,7 +486,7 @@ In `conformance/push/`, shared by Go and Java (and later Rust and the gateway):
 - Exactly-once beyond what the ids give: a client that resumes from an older id gets those pushes
   again, and drops ids it has already applied.
 
-## 16. Ruling (2026-11-08)
+## 16. Owner rulings (2026-11-08)
 
 1. **Tickets are EdDSA from the start**, so the A4 gateway verifies them without the application's secret.
 2. **One subscribe mode:** subscribe, then listen. No direct `GET /push/stream?topic=...` with header
@@ -502,7 +504,7 @@ Smallest calls made where the text was silent or could not be built as written:
 1. **Publishing (section 2).** Go `usecase.Push(topic, type, data)` is a plan step (passed to
    `NewPlan` like `Insert` or `Append`); a failure writing it is `INTERNAL` with step code `PUSH`. A
    plan whose only steps are pushes is valid (it is not "appends only"). The runner learns
-   `push.max-data-bytes` from `usecase.WithPushMaxDataBytes` (`pushes.RunnerOption`; default 16384).
+   `push.max-data-bytes` from `usecase.WithPushMaxDataBytes` (`pushes.RunnerOption()`; default 16384).
    `fw_push_published_total` is counted by the relay as it logs (committed pushes only).
 2. **The relay (section 3)** holds its lock (lease `push.relay.lease`, default 5 s, refreshed every
    third of it; 15 s fixed until amendment 11) for as long as it runs: one gated
@@ -556,7 +558,7 @@ Smallest calls made where the text was silent or could not be built as written:
    `max-deleted-entry-id`; ids are `ms * 2^20 + seq`, not contiguous. A1's and A2's `Log` interface is
    the same. The channel for `End` is `fw:push:end` (`PUBLISH`/`SUBSCRIBE`); both keys take an optional
    prefix.
-11. **After the first load test** (Go, 2026-11-08; [resultsnull, section
+11. **After the first load test** (Go, 2026-11-08; results, section
    "After the fixes"). Four findings fixed:
    - **Relay failover (sections 3 and 10).** The lease is `push.relay.lease`, default 5 s (1 s to
      60 s), refreshed every third of it; a cleanly stopping relay releases the lock (it did, once its
@@ -591,7 +593,7 @@ Smallest calls made where the text was silent or could not be built as written:
      still ends the stream. A stream keeps two goroutines (the handler and net/http's read of the
      connection, which notices a client that left at once); one would need a hijacked connection
      that notices a closed client only at its next write.
-12. **Snapshot cursor (section 9.1, 2026-11-09).** Go `pushes.Cursor` returns the hub's highest
+12. **Snapshot cursor (section 9.1, 2026-11-09).** Go `pushes.Cursor()` returns the hub's highest
     dispatched id as a decimal string ("0" for an empty log), with no context and no error. It is
     read before the state; a lagging cursor is safe. `Last-Event-ID: 0` works as any other id: it
     replays everything after 0, or resets with `retention` if the log has trimmed past it.
@@ -640,7 +642,7 @@ Smallest calls made where the text was silent or could not be built as written:
       once. **Difference from Go:** a client that went away is noticed at the stream's next write,
       at the latest at the heartbeat (`http.sse.heartbeat`, 25 s by default, which the push stream
       uses), not at once; its slot under the limits of section 8 is freed then.
-    - **Authentication (6.1).** `PushAuth.authModule` authenticates a subscribe through the auth
+    - **Authentication (6.1).** `PushAuth.authModule()` authenticates a subscribe through the auth
       module as Go's `AuthModule` does. The build added `AuthContextResolver.carriesCredentials` and
       `AuthContextResolver.authenticated` and `FieldPrincipal.keyThumbprint` (the token's
       `cnf.jkt`), the parallels of Go's `Module.CarriesCredentials`, `auth.Current` and
@@ -699,7 +701,7 @@ Smallest calls made where the text was silent or could not be built as written:
       names the topic), never an error for the whole subscribe. In this mode the rules declared on
       `Declared` (`Topic`, `PublicTopic`) are a start-up problem: the providers are the only source.
       `push.ticket.key` is used only to mint tickets (`Ticket` mints for the host's `Application`) and
-      to serve `GET {base}/push/keys`; `DeclareWith(app, OptionalTicketKey)` makes it optional for a
+      to serve `GET {base}/push/keys`; `DeclareWith(app, OptionalTicketKey())` makes it optional for a
       host that mints nothing, and the endpoint then answers `{"keys":[]}` and `Ticket` fails. A
       single-application host still needs the key, and `Build` reports its absence.
     - **Limits per application (8).** `AppLimits{MaxStreams, MaxDataBytes}` come from an
@@ -735,10 +737,10 @@ Smallest calls made where the text was silent or could not be built as written:
       through the framework's dispatcher: the error envelope, the correlation id, the body limit and
       an access log that never records the query (so the stream token is not logged). `httpfw.WithDrain`
       (new, public) gives a dispatcher the drain signal that `httpfw.Draining` returns.
-      `Pushes.Drain` begins the module's drain for a host without an httpfw server: the hub ends
+      `Pushes.Drain()` begins the module's drain for a host without an httpfw server: the hub ends
       every stream at once (reason `drain`) and a subscribe or listen is `503 UNAVAILABLE` (8, 17.11).
       It is idempotent, and the module also calls it when the application shuts down.
-      `DeclareWith(app, ExternalMigrations)` leaves the module's migration set out: the host
+      `DeclareWith(app, ExternalMigrations())` leaves the module's migration set out: the host
       creates `fw_push_outbox`, `fw_push_log` and (since amendment 18) `fw_push_log_head` itself,
       byte for byte as the files of `go/push/migrations` in their order (`V0001`, then `V0002`), and
       keeps them identical to those when the module changes. With the `postgres` driver it also
@@ -758,7 +760,7 @@ Smallest calls made where the text was silent or could not be built as written:
     (`usecase.Push`, `Pushes.Publish`); the application moves between the two by configuration.
     - **Setting.** `push.driver` accepts `platform` next to `postgres` and `redis`. With it the module
       keeps no log, hub, relay or retention loop and no `push:log` health check, serves **no routes**
-      (`Routes` is empty, `Handler` answers 404, `Drain` does nothing), and needs no
+      (`Routes()` is empty, `Handler()` answers 404, `Drain()` does nothing), and needs no
       `push.stream.secret` (a value that is set is ignored, so a deployment can switch by changing one
       key; `Authenticate` and `RedisLog` options are ignored with a warning, `BasePath` has no effect).
       `push.ticket.key` is **required** (tickets are still minted here and verified by the gateway),
@@ -778,28 +780,28 @@ Smallest calls made where the text was silent or could not be built as written:
       `conformance/outbox/outbox-push.json`, which the Go outbox conformance test writes and compares
       byte for byte, with its `invalidPushes` (the codes of section 1, and `PUSH_ID_INVALID`,
       `CLIENT_INVALID`).
-    - **Options.** `usecase.Push(topic, type, data, opts...)` takes `PushUngrouped` (no message
+    - **Options.** `usecase.Push(topic, type, data, opts...)` takes `PushUngrouped()` (no message
       group: the processor sends such rows concurrently, no order), `PushMessageGroup(g)`,
       `PushID(id)` (the row id and `pushId`, `[0-9A-Za-z_-]{1,26}`) and `PushClientCode(code)` (a
       client other than the Context's, by identifier). The first two are ordering hints the hosted
       drivers ignore (they log in commit order). `PushID` and `PushClientCode` exist only in this row:
       with a hosted driver a push that carries them fails the run as `INTERNAL` / `INVALID_PUSH`
       (reason `OPTION_UNSUPPORTED`) rather than lose them silently. The runner learns the driver from
-      `Pushes.RunnerOption` (`usecase.WithPlatformPushes`); `usecase.NewRunner(b, outbox, db,
-      pushes.RunnerOption)` is unchanged. The data limit is `push.max-data-bytes`, as before.
+      `Pushes.RunnerOption()` (`usecase.WithPlatformPushes`); `usecase.NewRunner(b, outbox, db,
+      pushes.RunnerOption())` is unchanged. The data limit is `push.max-data-bytes`, as before.
     - **Ordering.** The guarantee "log order = commit order" is the gateway's (spec 6.5): the pushes
       of one message group (default one topic) of this application arrive in outbox order.
     - **Sync.** The `flowcatalyst` module (`flowcatalyst.WithPushes(pushes)`) sends the gateway the
       rules declared on `push.Declared` and the JWKS of `push.ticket.key` with
       `POST /api/applications/{app}/push/sync`, body `{"rules": [{"pattern", "requires", "public"}],
-      "keys": <JWKS>}` (`Pushes.GatewaySync`), a declarative full replace, as a category `PUSH` after
+      "keys": <JWKS>}` (`Pushes.GatewaySync()`), a declarative full replace, as a category `PUSH` after
       the definitions: by the `sync` command (with `--dry-run` it lists the patterns and sends
       nothing) and, when `flowcatalyst.sync.on-boot` is set, at start-up (a failure is logged, never
       fatal). Without `WithPushes`, or with another driver, the module does nothing for push. With the
       module disabled the rules are not synced (warned at start). The private seeds never leave the
       application.
-    - **No local cursor.** The gateway owns the log, so `Pushes.Cursor` returns `""` (and
-      `HasCursor` is false) instead of a number that means nothing to the gateway. A snapshot
+    - **No local cursor.** The gateway owns the log, so `Pushes.Cursor()` returns `""` (and
+      `HasCursor()` is false) instead of a number that means nothing to the gateway. A snapshot
       endpoint that returns `""` gives the client nothing to send as `Last-Event-ID`; its first listen
       is then live, and the client closes the gap between its state read and the listen by reading the
       state once more when its stream reports `subscribed` (section 9.1's reasoning, applied by the
@@ -1027,3 +1029,36 @@ Smallest calls made where the text was silent or could not be built as written:
       - **Statements.** JDBC writes `?` for `$n`, so `Prune`'s cut-off is bound twice.
         `PostgresLogTest` holds the tests listed above and compares the statements and the
         migration files with Go's in this repository.
+19. **The in-process watch says when it is open (2026-12-04, owner request; Go and Java).** Go
+    `Pushes.Watch(ctx, cx, topics, onEntry, opts ...WatchOption)` and Java
+    `Pushes.watch(context, topics, onEntry)` subscribe a server-side reader (the live bridges of the
+    server-rendered UI) to concrete topics, under the rules of a stream (client isolation, the
+    stream limits, revocation, the drain) but without a ticket or a `Last-Event-ID`: the watch starts
+    at the hub's position when it opens. A caller that reads state and then keeps it current must
+    know when that position is fixed, or a change between its read and the opening is lost until the
+    next push. So the watch says it:
+    - **Go** `push.OnOpen(fn func()) WatchOption`; **Java** the overload
+      `watch(Context, List<String>, EntryConsumer, Runnable onOpen)` (the three-argument form passes a
+      no-op).
+    - The function is called once, on the watching goroutine or thread, as soon as the stream is in
+      the hub, before the first entry. From then on every push the watch may receive whose
+      transaction commits after the call is passed to `onEntry`: it is logged with an id above every
+      id logged before it, so above the hub's last dispatched id, and the hub dispatches every id
+      above that to the streams it holds.
+    - It is not called when the watch returns or throws before opening: no topics or too many, a
+      malformed topic, the stream limit, the server's drain, and in Go `ErrPlatformDriver`.
+    - **Every driver honours it** because the hub, not the log driver, hands entries to streams: the
+      signal is given once the stream is registered with the hub, the same for A1 (`postgres`) and A2
+      (`redis`), and for any driver behind the `Log` interface. There is no memory driver in Go or Java
+      (Java's `MemLog` is a test double of the hub's tests).
+    - **The bridges wait for it** (server-rendered UI contract section 17 rule 4; long-running
+      operations section 18 decision 7): Go `fwui.Live` and Java `PushLive.stream` start the watch,
+      wait for the signal, the watch's end, the request's end or two seconds, whichever comes first,
+      and only then render the first patch. Past two seconds they render anyway, as before the signal
+      existed. The wait is not configurable.
+    - Tests (each fails without the signal): on both drivers, a push committed right after the signal
+      is the watch's first entry, a push dispatched before it is not delivered, and the signal is
+      called once, before any entry (Go `watch_test.go`, Java `DeliveryTest` and
+      `RedisDeliveryTest`); a watch that cannot open never signals; and in each bridge a stream is
+      open when the first render runs and a push committed inside that render is rendered again
+      (Go `live_test.go`, Java `PushLiveTest`).

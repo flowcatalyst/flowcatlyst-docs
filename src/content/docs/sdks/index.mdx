@@ -117,7 +117,7 @@ SDKs are installed from a git tag; the Java SDK comes from the platform reposito
 <LangTabs>
   <TabItem label="Go">
     ```sh
-    go get github.com/flowcatalyst/go-sdk@v0.7.0
+    go get github.com/flowcatalyst/go-sdk@v0.8.0
     ```
 
     The Go module proxy serves the tag. Go 1.27 or later. See the [Go SDK](/sdks/go/).
@@ -134,7 +134,7 @@ SDKs are installed from a git tag; the Java SDK comes from the platform reposito
     <dependency>
       <groupId>io.flowcatalyst</groupId>
       <artifactId>flowcatalyst-sdk</artifactId>
-      <version>0.0.38</version>
+      <version>0.0.39</version>
     </dependency>
     ```
 
@@ -144,7 +144,7 @@ SDKs are installed from a git tag; the Java SDK comes from the platform reposito
   </TabItem>
   <TabItem label="TypeScript">
     ```sh
-    npm install github:flowcatalyst/typescript-sdk#v0.29.0
+    npm install github:flowcatalyst/typescript-sdk#v0.30.0
     ```
 
     The split repository's tag carries the built `dist/`, so no build step is needed. See the
@@ -156,7 +156,7 @@ SDKs are installed from a git tag; the Java SDK comes from the platform reposito
       "repositories": [
         { "type": "vcs", "url": "https://github.com/flowcatalyst/laravel-sdk" }
       ],
-      "require": { "flowcatalyst/laravel-sdk": "^0.18" }
+      "require": { "flowcatalyst/laravel-sdk": "^0.28" }
     }
     ```
 
@@ -182,10 +182,10 @@ SDKs are installed from a git tag; the Java SDK comes from the platform reposito
 
 | SDK | Current version | Tag | How it reaches you |
 |---|---|---|---|
-| Go | v0.7.0 | `go-sdk/vX.Y.Z`; the release script publishes `vX.Y.Z` to `flowcatalyst/go-sdk` | Go module proxy |
-| Java | 0.0.38 | `java-sdk/vX.Y.Z`; a workflow deploys to GitHub Packages | GitHub Packages Maven registry |
-| TypeScript | v0.29.0 | `typescript-sdk/vX.Y.Z`; a workflow splits to `flowcatalyst/typescript-sdk` and tags `vX.Y.Z` | Git dependency |
-| PHP (Laravel) | v0.27.0 | `laravel-sdk/vX.Y.Z`; a workflow splits to `flowcatalyst/laravel-sdk` and tags `vX.Y.Z` | Composer `vcs` repository |
+| Go | v0.8.0 | `go-sdk/vX.Y.Z`; the release script publishes `vX.Y.Z` to `flowcatalyst/go-sdk` | Go module proxy |
+| Java | 0.0.39 | `java-sdk/vX.Y.Z`; a workflow deploys to GitHub Packages | GitHub Packages Maven registry |
+| TypeScript | v0.30.0 | `typescript-sdk/vX.Y.Z`; a workflow splits to `flowcatalyst/typescript-sdk` and tags `vX.Y.Z` | Git dependency |
+| PHP (Laravel) | v0.28.0 | `laravel-sdk/vX.Y.Z`; a workflow splits to `flowcatalyst/laravel-sdk` and tags `vX.Y.Z` | Composer `vcs` repository |
 | Rust | 0.1.0 (unreleased) | none | Git dependency on a commit |
 | Python | 0.0.1 (unreleased) | none | Install from a checkout |
 

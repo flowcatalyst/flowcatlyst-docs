@@ -1,15 +1,16 @@
 ---
 title: "Changelog"
-description: "Go SDK releases from v0.0.1 to v0.7.0, newest first, built from the release tags and the commits that changed the SDK, with the breaking changes called out."
+description: "Go SDK releases from v0.0.1 to v0.8.0, newest first, built from the release tags and the commits that changed the SDK, with the breaking changes called out."
 sources:
-  - "go: git tags pkg/fcsdk/v0.0.1 to v0.0.8 and go-sdk/v0.0.9 to v0.7.0"
+  - "go: git tags pkg/fcsdk/v0.0.1 to v0.0.8 and go-sdk/v0.0.9 to v0.8.0"
   - "go: git log of pkg/fcsdk between each pair of tags"
   - "go:pkg/fcsdk/README.md (Unreleased; v0.3.0 to v0.6.0; Changes before 0.1.0)"
   - "go:pkg/fcsdk/client/retry.go"
   - "go:pkg/fcsdk/client/errors.go"
+  - "go:pkg/fcsdk/webhook/delivery.go"
   - "go:docs/releasing.md (Go SDK)"
   - "go: commits c5018474, a7748549, ca89efcd and eb94615d (v0.0.18 to v0.1.0)"
-  - "go: commits fc805c16 (v0.2.0) and 7a1db01b (v0.7.0)"
+  - "go: commits fc805c16 (v0.2.0), 7a1db01b (v0.7.0) and b0832de9 (v0.8.0)"
 ---
 
 This is built from the release tags and the commits that touched the SDK between them. The SDK is
@@ -18,6 +19,16 @@ dates.
 
 To move between releases, change the version in `go get github.com/flowcatalyst/go-sdk@vX.Y.Z`. The
 module path changed once, at v0.0.9.
+
+## v0.8.0 (2026-12-02)
+
+- **Typed webhook delivery envelope.** `webhook.Delivery[T]`, `webhook.RawDelivery`,
+  `webhook.ParseDelivery[T]` and `*webhook.DeliveryError` (with `Code`, `Field`, and sentinel errors
+  such as `ErrDeliveryMissingField`). Verify the HMAC signature over the raw request body, then parse
+  the same bytes into a typed delivery envelope (`id`, `type`, `attemptNumber`, optional metadata and
+  `data`). Absent and `null` optional fields decode to their zero value; unknown fields are ignored.
+  Data-only subscriptions send the bare payload and should be unmarshalled directly without
+  `ParseDelivery`.
 
 ## v0.7.0 (2026-11-30)
 

@@ -3,6 +3,7 @@ title: "Per-client secrets"
 description: "Normative contract: per-client secrets."
 sources:
   - "fw:docs/contracts/secrets.md"
+generated: true
 ---
 
 :::note[Source]
@@ -20,7 +21,7 @@ An application keeps, per client, a **reference** to a credential it needs to ac
 moment of use it asks the framework to resolve the reference **for the client it is acting for**:
 
 ```java
-Secret password = resolver.require(ctx.client, SecretRef.parse("files:sftp-password"));
+Secret password = resolver.require(ctx.client(), SecretRef.parse("files:sftp-password"));
 ```
 
 Application-wide secrets (database password, the platform client secret) are not this: they are
@@ -58,7 +59,7 @@ store directly), the store's own access control, and wiping values from memory (
     or content). An unknown store name is `IllegalArgumentException`.
   - `require(ClientId, SecretRef)` returns the `Secret` or throws `SecretNotFoundException` (for
     `NotFound` and `Refused`; the message names the store, client and name).
-  - `evict(ClientId, SecretRef)` and `evictAll` drop cached values.
+  - `evict(ClientId, SecretRef)` and `evictAll()` drop cached values.
 - `SecretStore` is the driver interface (`find(ClientId, name)`, `evict`, `evictAll`). Instances
   are configured like every capability (core contract section 2):
 
@@ -78,7 +79,7 @@ With no instance configured the resolver exists and every `resolve` throws
 ## 4. Drivers
 
 *Amended 2026-10-14 ([config and code](/framework/specs/config-and-code/), section 3.8): stores are wired in code,
-`SecretsModule.builder.store(name, SecretStores.env(prefix) | SecretStores.file(dir))`, each
+`SecretsModule.builder().store(name, SecretStores.env(prefix) | SecretStores.file(dir))`, each
 with a `CachePolicy`; there is no `secrets` configuration. The YAML in section 3 is replaced by
 that; the rules of each driver below are unchanged.*
 
@@ -108,18 +109,50 @@ that; the rules of each driver below are unchanged.*
 
 ### `platform`
 
-Built 2026-10-23 as `PlatformSecrets.store` in `framework-flowcatalyst` (core cannot depend on the platform
-client); `SecretStores.platform` stays as a placeholder whose start-up failure names it. A reference is the
+Built 2026-10-23 as `PlatformSecrets.store()` in `framework-flowcatalyst` (core cannot depend on the platform
+client); `SecretStores.platform()` stays as a placeholder whose start-up failure names it. A reference is the
 platform configuration property `(application, section, name)` at the client's scope, read with the platform's
 reveal call as the application's service account; the section defaults to `secrets`; no fall-back to the global
 value. The design, the result table and the cache rules are in [platform-config](/framework/specs/platform-config/) section 3.
 
 Go: built 2026-11-07 as `flowcatalyst.PlatformSecrets(client)` in the flowcatalyst module (`.Section`,
-`.WithCache`), over `PlatformClient.RevealConfigSecret`; `secrets.Platform` is the placeholder whose
+`.WithCache`), over `PlatformClient.RevealConfigSecret`; `secrets.Platform()` is the placeholder whose
 start-up failure names it. The Go cache now has the amended behaviours of platform-config section 3
 (canonical client keys through the optional `Canonicalizer`, single flight, stale on error with
 `CachePolicy.StaleIfError`); `secrets.Cached` and `secrets.NewStoreError` are the Go counterparts of
 `SecretStores.cached` and `SecretStoreException`.
+
+### Writing a secret (amended 2026-12-03, Go; Java 2026-12-04)
+
+A store could only be read. [Data protection](/framework/specs/data-protection/) (sections 7 and 8) needs two
+writes: a client's key ring on its first protected write, and the marker that takes a destroyed
+key's place. A driver that can write has an **optional capability** for it: in Go the interface
+`secrets.Writer` (`Put(ctx, client, name, value)`, replacing whatever is there), reached through
+`Resolver.Writable(ref)` and `Resolver.Put(ctx, client, ref, value)`.
+
+- The rules of section 2 hold for a write as for a read: the client comes from the caller, never
+  from the reference; the name is a secret name; the value is only ever in a `Secret` and is in no
+  error, result or log line.
+- `Put` looks through the cache to the driver, refuses an empty value (the stores read one as "no
+  such secret"), fails as *read-only* (`secrets.ErrReadOnly`) for a driver without the capability,
+  and drops this process's cached value of that secret whether or not the write succeeded. Other
+  replicas keep theirs until their cache lets go of it.
+- There is no "create only if absent" yet: a caller that must not overwrite takes a lock and reads
+  first (data-protection contract section 7).
+- The `platform` driver has the capability (the platform's set call with `valueType` `SECRET`, as
+  the application's service account; a failure is a `StoreError` naming the store, client and
+  secret). `env` and `file` do not, and will not.
+- **A memory store** (`secrets.NewMemoryStore()`, `secrets.Memory(store)`) is a writable store for
+  tests and local development. It loses everything with the process, so start-up refuses it unless
+  `APP_ENV` is `local` or `test`.
+- It is not a way for an application to manage its clients' credentials: those are set by an
+  operator (the admin page of platform-config section 4, or the store itself).
+- **Java** (2026-12-04): the capability is the interface `SecretWriter` (`put(ClientId, name,
+  Secret)`), reached through `SecretResolver.writable(ref)` and `SecretResolver.put(client, ref,
+  value)`. An empty value is an `IllegalArgumentException`; a store without the capability throws
+  `SecretReadOnlyException`; a failed write is a `SecretStoreException` without the value.
+  `PlatformSecrets.store()` writes (the same set call); the memory store is `MemorySecretStore`
+  with `SecretStores.memory(store)`, refused the same way.
 
 History: until 2026-10-23 this driver was blocked, because the platform had no endpoint that returned a per-client
 secret to an application, confined to its own application, audited and encrypted at rest. The reveal endpoint
@@ -139,7 +172,7 @@ secret to an application, confined to its own application, audited and encrypted
    the values are stored in plaintext, `app_platform_configs.value`). The framework does not use
    these endpoints for secrets.
 
-## Rulings pending
+## Rulings pending owner
 
 1. Whether service-scoped (not per-client) secrets should also go through `SecretResolver`
    (today: config settings of type `secret`).

@@ -2,7 +2,8 @@
 title: "Flags"
 description: "Syncing feature flag definitions, fetching conditional ETag/304 snapshots, streaming live watch events, and setting delegated client overrides with the Go SDK."
 sources:
-  - "go:pkg/fcsdk/flags/flags.go"
+  - "fw:docs/contracts/flags.md"
+  - "fw:go/flowcatalyst/platformflags.go"
   - "go:pkg/fcsdk/sync/definitions.go"
   - "go:pkg/fcsdk/client/client.go"
 ---

@@ -3,6 +3,7 @@ title: "The application admin skeleton"
 description: "Normative contract: the application admin skeleton."
 sources:
   - "fw:docs/contracts/admin.md"
+generated: true
 ---
 
 :::note[Source]
@@ -12,12 +13,12 @@ This page mirrors the framework contract `docs/contracts/admin.md` and is normat
 Status: written 2026-10-16 with the build of M4d. Language-neutral: the wire (section 4), the
 permission model (section 3) and the UI contract (section 6) are the same for the Java and the Go
 framework (Go milestone G6 builds the server half against the vector of section 8). Java
-specifics are marked. Open questions are collected in section 9; the build proceeds on the
+specifics are marked. Owner questions are collected in section 9; the build proceeds on the
 recommended defaults, each recorded there.
 
 Builds on: [core](/framework/specs/core/) (`Context.permissions`, section 3), [http](/framework/specs/http/) (the error
 envelope), [openapi](/framework/specs/openapi/) (typed operations, `x-fw-permission`), [sessions and
-login](/framework/specs/sessions-and-login/) (the session's `permissions`, 4.5 client rules, section 7.3 the
+login](sessions-and-login.md) (the session's `permissions`, 4.5 client rules, section 7.3 the
 permission mapping), [flowcatalyst](/framework/specs/flowcatalyst/) (definitions sync; section 5 platform work).
 
 ## 1. What an application admin is
@@ -156,7 +157,7 @@ role on the platform: people who held the old one must be given the new one.
    refuses a route whose `meta.permission` the session lacks (sessions contract 4.5, rule 5). This
    is courtesy: layers 1 and 2 decide.
 
-## 3a. Operators-only sections (2026-11-14, ruling)
+## 3a. Operators-only sections (2026-11-14, owner ruling)
 
 Some data is not one client's: a database partition holds every client's rows. A section marked **operators
 only** (Go `Section.OperatorsOnly()`, `Section.ForOperators`; Java `AdminSection.operatorsOnly()`, `AdminSection.forOperators()`) may be used only by a **platform operator**, in
@@ -269,7 +270,7 @@ Backend-agnostic: the package holds no generated client. The application loads t
 with its own generated `getAdminNavigation` and passes the result in.
 
 - **`AdminPage`** (the page-kit contract M4e pages fill): `{ id, title, icon, permission, path
-  (absolute, `/admin` or under it, equal to the server section's `path`), component:  => Promise<Component>, children? }`. A page is built from the kit's
+  (absolute, `/admin` or under it, equal to the server section's `path`), component: () => Promise<Component>, children? }`. A page is built from the kit's
   patterns: `FwListPage` + `FwRecordDrawer` (+ `useDrawerRoute`) + `FwFormDialog`
   (+ `useDirtyForm`, `useConfirm`, `useListState`); every page's route carries `meta.permission`
   and the page's `permission` must equal its server section's.
@@ -303,7 +304,7 @@ the navigation filter; about (checks, readiness); the OpenAPI document contains 
 `x-fw-permission`; the vector (section 8). **Mutation check:** a build of the operation gate that
 skips the permission check must fail a test (done 2026-10-16: three server mutants, the gate in
 `OperationRoute`, the navigation filter and the foreign-application check, each failed tests; three
-UI mutants, the `can` filter, the route permission rule and `meta.permission`, each failed a vitest or
+UI mutants, the `can()` filter, the route permission rule and `meta.permission`, each failed a vitest or
 a Playwright test). In
 `orders-demo`: two principals, an administrator and a clerk; the committed `web/openapi.json`. UI:
 vitest for the pure functions, the gallery page under strict axe and CSP in both colour modes at
@@ -337,7 +338,7 @@ projection of a status to the documents, the refusals. The Java tests run it (`P
   the admin operations (vector `openapi/orders-demo-admin.json`); the orders-only document stays the
   shared vector `openapi/orders-demo.json` until the Go framework builds admin (G6).
 
-## 9. Rulings (defaults applied; decided ones marked)
+## 9. Rulings (defaults applied; owner-decided ones marked)
 
 1. **Permission names:** `{app}:admin:{section}:{action}` with `{app}:admin:console:view` for entry
    and one suggested role `{app}:admin`. Alternative: three-segment `{app}:admin:{action}`; not
@@ -349,7 +350,7 @@ projection of a status to the documents, the refusals. The Java tests run it (`P
    or `framework-auth`.
 4. **How admin data reaches the platform (M4e):** the application's service account, with the user's
    permissions enforced in the framework first (flowcatalyst.md section 5, item 2). Alternative: an
-   `apiAccess` OAuth client per user. **RULED 2026-10-16: the service account**, after the
+   `apiAccess` OAuth client per user. **RULED by the owner 2026-10-16: the service account**, after the
    application has enforced the signed-in user's admin permission (sections 3 and 11).
 5. **The about answer omits failure messages.** Alternative: include them for holders of a stronger
    permission. Not built.
@@ -380,12 +381,12 @@ Masking (the rule the vector `conformance/admin/config.json` pins; the core's `S
    `credential`, `api-key`, `private-key`, `access-key`, `signing-key`, `salt`) is withheld the same way,
    even when declared as plain text (a second line of defence, not a substitute for declaring secrets);
 3. a URL value is shown without user info and without query (`jdbc:` URLs too);
-4. `AdminConfigModule.withoutValues` withholds every value (state and source only).
+4. `AdminConfigModule.withoutValues()` withholds every value (state and source only).
 
 Not shown, and why: the database and Redis *instance* sections (they are read through `InstanceConfig`,
 not declared settings, and carry passwords); per-client secrets of `SecretResolver` (looked up by client
 and name); range-check results (a value out of range fails start-up, so every setting shown has passed
-its module's checks; the page says nothing about them). Open question: whether non-secret values
+its module's checks; the page says nothing about them). Owner question: whether non-secret values
 should be shown at all (default: shown, with the masking above).
 
 ## 11. The platform-projected sections (M4e slice 2, built 2026-10-16)
@@ -393,7 +394,7 @@ should be shown at all (default: shown, with the masking above).
 Sections `event-types` (`/admin/event-types`, `{app}:admin:event-types:view`) and `roles`
 (`/admin/roles`, `{app}:admin:roles:view`), module `PlatformAdminModule` in `framework-flowcatalyst`
 (it needs `PlatformClient`). Read-only. The platform is called with the **application's service
-account** (ruling, section 9 item 4) **after** the operation gate checked the signed-in user's
+account** (owner ruling, section 9 item 4) **after** the operation gate checked the signed-in user's
 permission (a refused caller never reaches the platform); the framework adds the confinement the
 platform does not guarantee (below).
 
@@ -520,9 +521,9 @@ Vector `conformance/admin/activity.json`.
    no subscriber application on a job, so the label cannot name it (platform gap).
 3. Payloads (`data`) and subscriber responses are shown to the holders of `activity:view`; both are bounded.
 
-### 12.3 Rulings taken (defaults applied; to be confirmed)
+### 12.3 Rulings taken (defaults applied; owner to confirm)
 
-**Decided 2026-10-16: ruling 1 confirmed** (application-wide; the permission is the gate). Rulings 2 to 5 are still defaults.
+**Owner 2026-10-16: ruling 1 confirmed** (application-wide; the permission is the gate). Rulings 2 to 5 are still defaults.
 
 1. The admin pages are **application-wide**: they are not narrowed to the signed-in user's client. The permission
    is the gate; the service account reaches every client the application is enabled for. (Narrowing by the
@@ -535,7 +536,7 @@ Vector `conformance/admin/activity.json`.
 5. Admin writes are not audited by the framework: the platform records them against the service account, not
    against the signed-in user. (Platform gap: no way to name the acting user.)
 
-## 13. The shared data pages (ruled 2026-10-18)
+## 13. The shared data pages (owner ruling 2026-10-18, friction F18)
 
 Sections 10 to 12 define the wire. This section defines the **pages** in `@flowcatalyst/ui` that
 show them, so that an application mounts the admin area instead of copying 1,500 lines of Vue.
@@ -596,3 +597,11 @@ and the rules are in the [partitions contract](/framework/specs/partitions/), se
 `partitions/partitionsadmin`; the Java one is the module `framework-partitions-admin` (`PartitionsAdminModule`, listed after
 `AdminModule` and `PartitionsModule`; `framework-admin` does not depend on `framework-partitions`). `AdminDefinitions` lists its two
 permissions like any section's, and the FlowCatalyst module's start-up refusal (section 3a, rule 4) covers them in Java as in Go.
+
+## 16. Server-rendered pages (2026-12-04)
+
+The sections above have server-rendered pages too, for a service whose UI is the server-rendered kit (owner
+ruling 2026-12-04, application template decision 5 (c)): the shell, `about`, `config`, `event-types`, `roles`,
+`users`, `activity` and (Java) `platform-config`, in Go's `go/ui/fwui/adminui` and Java's
+`io.flowcatalyst.framework.ui.admin`. They call the operations of this contract in process and add no wire. The
+contract is [admin-ui.md](/framework/specs/admin-ui/).

@@ -116,7 +116,7 @@ vectors** check that implementations agree byte for byte.
 |---|---|
 | **Go** | Full implementation of the framework contracts; currently has the most internal use. Go 1.27, standard library first, explicit Declare -> Build wiring. |
 | **Java** | Full peer implementation of the same contracts. Java 25, Vert.x 5 on virtual threads, linear Declare -> Build, no reflection or classpath scanning. |
-| **Rust** | Active peer implementation of the same contracts (Rust 1.98 / edition 2024). Core (`fw-core`), PostgreSQL & migrations (`fw-db`), Redis (`fw-redis`), locks (`fw-locks`), object stores (`fw-objectstore`), write path (`fw-usecase`), and test kit (`fw-test`) are built; HTTP, UI, and FlowCatalyst integration crates are still ahead. |
+| **Rust** | Full peer implementation of the same contracts across all 30 workspace crates (`rust/crates/fw-*`, Rust 1.98 / edition 2024): foundation, PostgreSQL & migrations, Redis, locks, object stores, write path, HTTP/OpenAPI, auth & field workers, FlowCatalyst integration, partitioned push, server-rendered UI & themes, tracing, data protection, MCP, long-running operations, client lifecycle, metering, mail, doclinks, and test kit (not yet published to crates.io). |
 | **TypeScript** | Parked at the design stage; nothing was built. |
 
 No language is "the reference framework": the written contracts and shared conformance vectors are the

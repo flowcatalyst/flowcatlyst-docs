@@ -3,6 +3,7 @@ title: "Background work and metrics"
 description: "Normative contract: background work and metrics."
 sources:
   - "fw:docs/contracts/background-and-metrics.md"
+generated: true
 ---
 
 :::note[Source]
@@ -33,9 +34,18 @@ app.get(Background.class)
 - **Schedule:** wait `initialDelay` (default zero), run, then wait `interval` after the run ended
   (fixed delay; runs never overlap), and so on. `interval` is 10 ms to 24 h. Waiting uses real time
   and ends early when the loop is stopped.
-- **The task** is `void run(LoopTick tick) throws Exception`. `LoopTick` gives `loop` (the name),
-  `run` (1, 2, ...), `fencingToken` (`OptionalLong`, present when a lock gate admitted the run)
-  and `stopping` (true once shutdown began; long tasks should check it and return).
+- **Jitter** (added 2026-12-03; built in Go as `Options.Jitter` and in Java as
+  `LoopOptions.jitter`): with `jitter` set,
+  each wait between runs is `interval` lengthened or shortened by a random amount up to `jitter`,
+  so replicas started together do not run in step. Zero, the default, means every wait is
+  `interval`. It must be less than `interval`. The initial delay is not spread.
+- **No run of its own at shutdown** (ruling 2026-12-03). Loops stop first, before the server
+  drains, so a last run of a loop would miss what the requests still in flight do. Work that must
+  happen once when the application stops, such as writing out what requests buffered, is a
+  shutdown action (`OnShutdown`), which runs after the server drained.
+- **The task** is `void run(LoopTick tick) throws Exception`. `LoopTick` gives `loop()` (the name),
+  `run()` (1, 2, ...), `fencingToken()` (`OptionalLong`, present when a lock gate admitted the run)
+  and `stopping()` (true once shutdown began; long tasks should check it and return).
 - **Failures:** an exception from a run is logged at ERROR with the loop name and run number, and
   the loop continues with its next run. An `Error` is logged and ends the loop (its health check
   reports it). The interrupt flag is cleared between runs.
@@ -47,12 +57,12 @@ app.get(Background.class)
   the lock with `withLock(key, lease, 0)`, so a held lock skips the run instead of waiting, and the
   lease is refreshed while the task runs (locks contract section 4). A lock store that is down is a
   failed run.
-- **Stop:** `App.close` stops every loop **first**, before any module's `shutdown` hook, so a
+- **Stop:** `App.close()` stops every loop **first**, before any module's `shutdown` hook, so a
   loop never runs against a service that has been shut down. All loops are signalled together;
   waiting loops end at once; a running task gets until `app.shutdown.drain` to return, then its
   thread is interrupted, logged at WARN as an overrun and left behind (as for shutdown hooks).
 - **Health:** each loop adds the check `background:<name>`, **informational** by default
-  (`LoopOptions.critical` makes it critical; `app.health.*` overrides apply). It is `Down` when the
+  (`LoopOptions.critical()` makes it critical; `app.health.*` overrides apply). It is `Down` when the
   last `downAfterFailures` runs (default 3, 1 to 1000) all failed (`Lost` counts as a failure,
   `Skipped` does not), when the loop ended on an `Error`, or when `stuckAfter` is set and the current
   run has lasted longer. The reason names the count and the exception **class** only, never its
@@ -68,17 +78,17 @@ names; `labels(values...)` returns the series to record on (cache it on hot path
 
 | Instrument | Create | Record |
 |---|---|---|
-| counter | `metrics.counter(name, help, labelNames...)` | `inc`, `inc(amount)` (amount ≥ 0) |
+| counter | `metrics.counter(name, help, labelNames...)` | `inc()`, `inc(amount)` (amount ≥ 0) |
 | gauge | `metrics.gauge(name, help, labelNames...)` | `set(v)`, `inc(d)`, `dec(d)` |
 | gauge (callback) | `metrics.gauge(name, help, DoubleSupplier)` | read when exported |
 | timer | `metrics.timer(name, help, labelNames...)` or with explicit bucket bounds | `record(Duration)`, `recordNanos(long)`, `time(Callable)` |
 
-A family with no labels records directly on itself (`counter.inc`).
+A family with no labels records directly on itself (`counter.inc()`).
 
 **Drivers**, chosen by `app.metrics.driver` (`memory` default, or `noop`):
 
-- `memory`: in-process, lock-free adders; `snapshot` returns every series.
-- `noop`: every instrument does nothing; `snapshot` is empty. Validation still runs, so a name
+- `memory`: in-process, lock-free adders; `snapshot()` returns every series.
+- `noop`: every instrument does nothing; `snapshot()` is empty. Validation still runs, so a name
   that is wrong fails in tests with either driver.
 
 A real exporter (OpenTelemetry, Micrometer) is a later driver; `Metrics` is an interface for that.
@@ -143,7 +153,7 @@ so request paths never become label values. `status` is the numeric status. Use-
   provider fails start-up as usual; `AppBuilder.override(Metrics.class, ...)` works in tests).
   `Health` is now a seeded framework service (it cannot be provided or overridden) so `Background`
   can add its checks.
-- `Metrics.readable` says whether `snapshot` returns what was recorded (false for `noop`); the
+- `Metrics.readable()` says whether `snapshot()` returns what was recorded (false for `noop`); the
   Jetty module uses it for its start-up warning. A callback gauge can be registered once per name; a
   second registration, or a plain gauge of the same name, is `IllegalArgumentException`. A callback
   that throws is left out of the snapshot (WARN once).
@@ -154,13 +164,13 @@ so request paths never become label values. `status` is the numeric status. Use-
   duration covers every attempt of a run, retries and their waits included.
 - `fw_metrics_dropped_series_total` exists from start (without series) in the `memory` driver.
 - `LockGate.service` throws `IllegalStateException` when no lock instance is configured (from
-  `Locks.defaultInstance`).
+  `Locks.defaultInstance()`).
 
 ## 4. Tests
 
 Background: start after `started`, fixed delay without overlap, initial delay, failure keeps the
 loop, consecutive-failure health and recovery, `Error` ends the loop, stuck run, stop before module
-hooks, stop within the drain with an interrupt for a task that ignores the stop, `stopping`,
+hooks, stop within the drain with an interrupt for a task that ignores the stop, `stopping()`,
 registration rules, gate outcomes (ran / skipped / lost) and the lock gate end to end on the memory
 driver with two "replicas". Metrics: every naming rule, idempotent re-creation, label truncation,
 the cardinality bound and its counter, each instrument, histogram buckets, the noop driver, the exact

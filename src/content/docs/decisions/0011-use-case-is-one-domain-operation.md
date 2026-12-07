@@ -7,7 +7,7 @@ sources:
   - "go:docs/conventions.md (section 2)"
   - "go:tools/analyzer/uowseal"
   - "fw:docs/contracts/write-path.md"
-  - "go:git history: f8f08b16, c3bc618f (2026-06-25)"
+  - "go: git history: f8f08b16, c3bc618f (2026-06-25)"
 ---
 
 ## Status

@@ -7,7 +7,7 @@ sources:
   - "go:internal/ids/ids.go"
   - "go:pkg/fcsdk/tsid"
   - "go:docs/wire-contract.md"
-  - "go:git history: 5708cfc (monotonic TSID counter)"
+  - "go: git history: 5708cfc (monotonic TSID counter)"
 ---
 
 ## Status

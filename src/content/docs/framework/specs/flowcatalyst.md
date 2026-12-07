@@ -3,6 +3,7 @@ title: "The FlowCatalyst module, client side and receivers"
 description: "Normative contract: the FlowCatalyst module, client side and receivers."
 sources:
   - "fw:docs/contracts/flowcatalyst.md"
+generated: true
 ---
 
 :::note[Source]
@@ -14,7 +15,7 @@ the receiver principal, added and built 2026-10-14). Facts come from `docs/resea
 file reference); where this contract and that sheet disagree, the sheet's source wins and this
 file is wrong. Sessions and login are M4c and have their own contract.
 
-Ruling used: handler failure or timeout in a receiver is a transient error (2026-10-09);
+Owner rulings used: handler failure or timeout in a receiver is a transient error (2026-10-09);
 each application delivers its own outbox with its own credentials (2026-10-08).
 
 ## 1. Module, settings, client
@@ -42,11 +43,11 @@ client-credentials (the application's service account). Application code uses th
 methods; the SDK types do not appear in framework contracts. Adds a health check `flowcatalyst`
 (token fetch succeeds within `app.health.timeout`).
 
-*Amended 2026-11-07 (early-adopter port, item 11):* `PlatformClient` also gives the platform's base URL
+*Amended 2026-11-07 (example-go port, item 11):* `PlatformClient` also gives the platform's base URL
 (`flowcatalyst.base-url` without a trailing slash) and, for the platform APIs the wrapper does not
 cover, the SDK's own client over the wrapper's cached token: a call answered `401` clears the token
 and is sent once more with a fresh one. This is the one place an SDK type appears (Go
-`PlatformClient.BaseURL` and `SDK`, a `github.com/flowcatalyst/go-sdk` client; Java as its guide
+`PlatformClient.BaseURL()` and `SDK()`, a `github.com/flowcatalyst/go-sdk` client; Java as its guide
 says). Both fail as disabled while `flowcatalyst.enabled` is false.
 
 Failure of the platform at start-up does not stop the application (the platform is not on the
@@ -86,7 +87,13 @@ segment must equal `flowcatalyst.application`); a bad one fails start-up.
   role grants `console:view`, by definition or through the permission mapping; with a name it is a start-up
   problem); the skip then applies to the chosen name. An empty or malformed name fails the ordinary role-name
   check at start-up and never falls back to `admin`.
-- **Client-managed roles (2026-11-13, request).** A role can be marked client-managed (Java
+- **An event type of a framework module (2026-12-03, long-running operations contract section
+  10a).** The receiving half of long-running operations (Go `ServeLongRuns`) adds the event type
+  `{application}:long-run:run:ended` to the catalog at build time, unless the application declared
+  the code itself, so the sync sends it with the application's own and a subscription may name it.
+  It is the first event type a framework module contributes; a module that emits an event of its
+  own does the same.
+- **Client-managed roles (2026-11-13, owner request).** A role can be marked client-managed (Java
   `Definition.Role.withClientManaged()`, Go `Role.WithClientManaged()`): the platform's
   `clientManaged` flag, which lets a client's own administrators assign the role to their users.
   The sync sends `clientManaged: true` for a marked role and leaves the field off for any other
@@ -101,6 +108,12 @@ segment must equal `flowcatalyst.application`); a bad one fails start-up.
   wildcards match by the platform's rule). In Java the module takes the admin sections from the registry itself;
   the refusal is made even when `flowcatalyst.enabled` is false, and `DefinitionSync.run` makes it again before it
   sends anything (`IllegalStateException`, "the definitions are not sent").
+- **Mail types (2026-12-04, Go, [mail contract](/framework/specs/mail/) sections 2 and 15).** With `WithMail` the
+  module checks that every message type's code starts with `flowcatalyst.application` and syncs the
+  types as the category `MAIL_TYPES`, right after `EVENT_TYPES`, to
+  `POST /api/applications/{app}/mail-types/sync` (a route the platform does not have yet).
+  `OnMailOutcomes` adds the subscription of the platform's mail outcome events to the catalog at
+  build time, as `ServeLongRuns` adds its event type.
 - **Docs sync:** the platform has `POST /api/applications/{appCode}/docs/sync` but the Java SDK
   has no docs category. Platform/SDK work: add it to the SDK; until then `docs(...)` definitions
   are accepted and skipped with a warning.
@@ -130,7 +143,7 @@ permissions and the batch endpoints confine it to its own application, 2026-10-0
 - An application that wants events, dispatch jobs, subscriptions or scheduled jobs needs a
   platform. Without one the framework provides none of them: no local fan-out, no local
   subscriptions, no local job dispatch. (An earlier draft of this section specified an in-process
-  processor; the maintainers ruled it out.)
+  processor; the owner ruled it out.)
 - The module provides what the operator needs to run the processor correctly: a health check
   `outbox` that is `Down` when the oldest pending row in `outbox_messages` is older than
   `flowcatalyst.outbox.stale-after` (default `5m`), and a `docs` page generated into the
@@ -176,7 +189,7 @@ Handlers are registered by event type (exact or `*` suffix on a segment boundary
 wins; duplicates fail start-up):
 
 ```java
-receivers.onDispatch("orders:billing:invoice:created", (ctx, delivery) -> DispatchResult.ack);
+receivers.onDispatch("orders:billing:invoice:created", (ctx, delivery) -> DispatchResult.ack());
 ```
 
 - `delivery` carries job id, type, attempt number, subject, message group, parsed `data`
@@ -188,7 +201,7 @@ receivers.onDispatch("orders:billing:invoice:created", (ctx, delivery) -> Dispat
   "delaySeconds":n}` (the platform reschedules without spending retry budget; default 30 s).
   `Reject(reason)` → `422` with header `FlowCatalyst-Outcome: reject` (terminal; the reason is
   returned in the envelope message and never contains handler internals).
-- **A handler that throws, or exceeds the job's timeout, is a transient error** (ruling):
+- **A handler that throws, or exceeds the job's timeout, is a transient error** (owner ruling):
   the response is `503 UNAVAILABLE` and the exception is logged with the job id and correlation
   id. The platform retries with its own backoff up to the job's max retries. A handler that
   wants a terminal failure returns `Reject` explicitly.
@@ -280,10 +293,10 @@ signature check and dispatch receiver, scheduled-job receiver) are `b52c323`, `b
 
 - Settings are optional in the declaration and validated when `flowcatalyst.enabled` is true: one
   `StartupException` naming every missing or malformed key. Disabled means no validation and an
-  empty catalog; `PlatformClient` is still provided and every method but `isEnabled` throws.
+  empty catalog; `PlatformClient` is still provided and every method but `isEnabled()` throws.
 - Definition validation runs at start-up step 3 (settings are unreadable in `register`) and
   reports one problem per issue naming the contributing module. Rules **stricter than the
-  platform's** (kept, may be relaxed): lowercase `[a-z0-9][a-z0-9_-]*` segments; event type,
+  platform's** (kept, owner may relax): lowercase `[a-z0-9][a-z0-9_-]*` segments; event type,
   permission and process codes start with the application code; role names carry no `app:`
   prefix; cron has 6 fields; subscriptions name at least one event type; codes unique across
   modules.
@@ -355,13 +368,13 @@ As built in slice 4 (signature check and the dispatch receiver, 2026-10-09):
   when it is a JSON object whose `id` and `type` equal them; then `attemptNumber` must be a
   positive integer, `source`, `subject`, `correlationId`, `messageGroup`, `clientId` and
   `clientCode` strings when present, and keys unique, else `400 VALIDATION` and no handler runs.
-  *Amended 2026-11-07 (integration of the early-adopter fixes):* the signature covers the body, so the
+  *Amended 2026-11-07 (integration of the example-go fixes):* the signature covers the body, so the
   envelope's `clientCode`, but not `X-FlowCatalyst-Client`; when both are present (a non-empty
   `clientCode`) and the header's code differs, the delivery is `400 {"error":"CLIENT_MISMATCH"}`, no
   handler runs, and the platform treats it as terminal like any `4xx`. Vector: "client header names
   another client than the envelope's clientCode" in `conformance/receivers/dispatch.json`.
-  Any other body is data-only: `data` is the body parsed as JSON (empty when it is not JSON),
-  `attemptNumber` is empty.
+  Any other body is data-only: `data()` is the body parsed as JSON (empty when it is not JSON),
+  `attemptNumber()` is empty.
 - **Context.** Client: the code from `X-FlowCatalyst-Client`, or `Receivers.PLATFORM_CLIENT`
   (`_platform`, which no platform client identifier can equal) for a platform-scoped job.
   Application: `flowcatalyst.application`. Correlation id: the envelope's when it is printable
@@ -392,12 +405,12 @@ As built in slice 5 (the scheduled-job receiver, 2026-10-09):
 - **Registration.** `receivers.onScheduledJob(jobCode, (ctx, firing) -> JobResult...)` in `boot`;
   codes are `[A-Za-z0-9._:-]{1,186}` (so `scheduled-job:{code}` is a valid lock name); a duplicate
   or malformed code fails start-up. The section 4 example's `Result.of(...)` is
-  `JobResult.of(value)`; also `JobResult.success` and `JobResult.failure(message)` (a failure
+  `JobResult.of(value)`; also `JobResult.success()` and `JobResult.failure(message)` (a failure
   without throwing). A `null` result is a failure.
 - **Lock check at start-up.** Any registered job handler requires a `Locks` service with a default
   instance (start-up fails otherwise, naming the job codes): which firings need the lock is only
   known from the envelope, so every job counts as possibly needing it. Exception: a handler
-  registered `JobOptions.alwaysConcurrent` (follow-up 3).
+  registered `JobOptions.alwaysConcurrent()` (follow-up 3).
 - **Validation** (`400 VALIDATION`, nothing runs): one JSON object with unique keys; `jobId` and
   `instanceId` strings matching `[A-Za-z0-9._:-]{1,128}` (the instance id goes into a platform URL
   and logs), `jobCode` as above, `firedAt` an RFC 3339 time, `triggerKind` `CRON` or `MANUAL`,
@@ -410,7 +423,7 @@ As built in slice 5 (the scheduled-job receiver, 2026-10-09):
 - **Context.** Client `Receivers.PLATFORM_CLIENT` (the envelope names no client), application,
   correlation id as above, execution id = instance id. *Amended by section 4b:* principal = the
   service principal, kind `SERVICE`, causation = the instance id. The firing exposes every envelope field,
-  `fencingToken` (the overlap lock's, empty for a concurrent job) and `log(level, message)`.
+  `fencingToken()` (the overlap lock's, empty for a concurrent job) and `log(level, message)`.
 - **Run.** A virtual thread per firing takes the lock with `LockStore.withLock(key, lease, 0)` from
   the default lock instance and runs the handler on a second virtual thread bounded by the
   timeout. New settings: `flowcatalyst.receivers.job-lock-lease` (default `10m`, 1 s to 24 h;
@@ -462,8 +475,8 @@ As built in slice 5 (the scheduled-job receiver, 2026-10-09):
    without one, the idempotent `DELETE` just runs. The task exists only when the database module
    is listed and the table exists. Retention must exceed the platform's retry horizon, or a late
    redelivery runs the work again.
-3. **Lock opt-out.** `Receivers.onScheduledJob(code, handler, JobOptions.alwaysConcurrent)`
-   (`JobOptions.exclusive` is the default). Such handlers do not count when start-up checks for a
+3. **Lock opt-out.** `Receivers.onScheduledJob(code, handler, JobOptions.alwaysConcurrent())`
+   (`JobOptions.exclusive()` is the default). Such handlers do not count when start-up checks for a
    lock instance. If a firing for one says `concurrent=false` (or omits it, which means false), the
    **handler is not run**: the definition asked for exclusion that this registration cannot give,
    and running it unprotected would silently break that. The firing is logged at ERROR and, when it
@@ -494,10 +507,10 @@ As built in slice 5 (the scheduled-job receiver, 2026-10-09):
    registered in `boot` and answer 404 themselves. Observable difference from a missing route:
    a `GET` to them is `405` with `Allow: POST`, not `404`. `enabled=false` is known in `boot`, so
    there nothing is registered and every method is `404`.
-6. **Docs.** The guide has a Receivers page (on this site, [Receivers](/framework/flowcatalyst/receivers/)) documenting all of the
+6. **Docs.** The guide has a Receivers page (on the docs site, `/framework/flowcatalyst/receivers/`) documenting all of the
    above; STATUS rows M4a and M4b are Built.
 
-## 4b. The receiver principal (ruled 2026-10-12)
+## 4b. The receiver principal (owner ruling 2026-10-12, re-confirmed 2026-10-14)
 
 A use case run by a receiver always has a principal: the **application's service principal**, kind
 `SERVICE` (core contract section 3), the principal the module's own credentials
@@ -530,8 +543,8 @@ decoding to one JSON object with unique keys, with `sub` a string matching
 `[A-Za-z0-9._:-]{1,128}` and `type` exactly `SERVICE`. Anything else does not identify a service
 principal.
 
-**Cached with the token.** `PlatformClient.servicePrincipal` returns the id for the current
-token (the SDK's cache, refreshed 60 s before expiry or after `clearToken`). The id is kept with
+**Cached with the token.** `PlatformClient.servicePrincipal()` returns the id for the current
+token (the SDK's cache, refreshed 60 s before expiry or after `clearToken()`). The id is kept with
 the token it came from and decoded again only when the token changes, so a delivery makes no extra
 request and a new token (rotated credentials, a different account) is picked up with it.
 
@@ -575,7 +588,7 @@ permissions (`scope`) are the platform's (`platform:application-service:...`), n
 application's; a use case that must admit receiver runs checks the principal kind (the write-path
 contract's service grant, Go `usecase.RequireService`, amended 2026-11-07).
 
-*Amended 2026-11-07 (early-adopter port, items 16 and 19):* a dispatch job the application wrote in a
+*Amended 2026-11-07 (example-go port, items 16 and 19):* a dispatch job the application wrote in a
 client's context carries that client (`clientCode`, write-path contract section 7a), so the platform
 delivers it with `X-FlowCatalyst-Client` and the handler's context is that client's: no handler has to
 re-scope a context from a client named in the payload. The receivers' test helpers build what the

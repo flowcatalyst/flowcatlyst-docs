@@ -2,11 +2,9 @@
 title: "Manage feature flags"
 description: "Operate feature flags in the FlowCatalyst console: emergency kill switches, global defaults and targeting rules, per-client overrides and locks, the evaluation simulator, client and application tabs, and orphaned flag hygiene."
 sources:
-  - "go:internal/ui/pages/flags.go"
-  - "go:internal/ui/pages/flags.templ"
-  - "go:internal/ui/pages/flag_detail.go"
-  - "go:internal/ui/pages/flag_detail.templ"
-  - "go:internal/platform/featureflag/api/api.go"
+  - "fw:docs/contracts/flags.md"
+  - "fw:go/flags/flagsadmin/flagsadmin.go"
+  - "fw:framework-http/src/main/java/io/flowcatalyst/framework/flags/admin/FlagsAdmin.java"
   - "go:internal/platform/seed/permissions.go"
 ---
 

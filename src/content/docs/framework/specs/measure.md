@@ -3,13 +3,14 @@ title: "Money, currency and units of measure"
 description: "Normative contract: money, currency and units of measure."
 sources:
   - "fw:docs/contracts/measure.md"
+generated: true
 ---
 
 :::note[Source]
 This page mirrors the framework contract `docs/contracts/measure.md` and is normative. Requirement wording (MUST, SHOULD, MAY) is as in the source. Java names are given where the shape matters; the rules are language-neutral.
 :::
 
-Status: ruling 2026-11-03 (plan and reasoning: [`../money-and-units-plan.md`null).
+Status: owner rulings 2026-11-03 (plan and reasoning: [`../money-and-units-plan.md`](../money-and-units-plan.md)).
 Java: module `framework-measure`. Go: packages `decimal`, `money`, `units` in the core module
 `github.com/flowcatalyst/framework/go`, standard library only.
 
@@ -18,7 +19,7 @@ measure with the standard conversions, packaging levels, prices per unit and cha
 Both languages give the same result to the last digit; the conformance vectors in
 `conformance/measure/` (written by Java, compared by Go) are the proof.
 
-Rulings (decided 2026-11-03): the Go decimal is our own, not a library; units travel as UN/ECE
+Rulings (owner, 2026-11-03): the Go decimal is our own, not a library; units travel as UN/ECE
 Recommendation 20 codes; money travels as an object with a string amount; packaging and
 temperature are in the first cut.
 
@@ -29,7 +30,7 @@ An exact base-10 number: an unscaled integer and a scale (value = unscaled × 10
 
 - **Text**: plain decimal only, `-?[0-9]+(\.[0-9]+)?`. No exponent, grouping, `+`, or locale on input
   or output. Formatting keeps the scale: `3132.40` prints `3132.40`, `0.0` prints `0.0`
-  (Java: `toPlainString`). Leading zeros on input are accepted and dropped (`007.5` is `7.5`).
+  (Java: `toPlainString()`). Leading zeros on input are accepted and dropped (`007.5` is `7.5`).
 - **Scale of results** (as `BigDecimal`): `add`/`subtract` take the larger scale; `multiply` adds the
   scales.
 - **No unrounded division.** `divide(b, scale, mode)` only. Division by zero is the error
@@ -49,7 +50,7 @@ An exact base-10 number: an unscaled integer and a scale (value = unscaled × 10
 An ISO 4217 alphabetic code (`^[A-Z]{3}$`) and its minor units (ZAR 2, JPY 0, BHD 3). The table
 is `conformance/measure/iso4217.json`, generated once from JDK 25's `java.util.Currency` (codes with
 a fraction of −1, such as XAU, are left out) and embedded by both languages. An unknown code is the
-error `CURRENCY_UNKNOWN`. Java: `Currency.of("ZAR")`, `Currency.toJdk`. Go: `money.CurrencyOf`.
+error `CURRENCY_UNKNOWN`. Java: `Currency.of("ZAR")`, `Currency.toJdk()`. Go: `money.CurrencyOf`.
 
 ### 2.2 Money
 
@@ -134,7 +135,7 @@ The table is `conformance/measure/units.json`, embedded by both languages.
   `BX`, `PK`, `BG`, `CR`, `DR`). Aliases are case-insensitive. An application may register more on
   a `UnitRegistry` (a partner's own codes); the built-in table cannot be changed. Unknown is
   `UNIT_UNKNOWN`.
-- Output is always the code; `symbol` is for display.
+- Output is always the code; `symbol()` is for display.
 
 ### 3.2 Quantity
 
@@ -201,7 +202,7 @@ Every failure is a validation error with one of these codes: `DECIMAL_INVALID`,
 `UNIT_UNKNOWN`, `DIMENSION_MISMATCH`, `NO_CONVERSION`, `CONVERSION_INEXACT`,
 `TEMPERATURE_NOT_ADDITIVE`, `UNIT_NOT_IN_PACKAGING`, `PACKAGING_INVALID`, `RATE_INVALID`.
 
-- Java: `MeasureException extends IllegalArgumentException`, carrying `code`.
+- Java: `MeasureException extends IllegalArgumentException`, carrying `code()`.
 - Go: `*decimal.Error` (code and message), used by all three packages. They are value types and
   import only the standard library and each other; they do not import `usecase` (amended
   2026-11-03: `usecase` pulls in the database, metrics and background packages). The error

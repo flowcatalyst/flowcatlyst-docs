@@ -8,7 +8,7 @@ sources:
   - "fw:framework-flowcatalyst/src/main/java/io/flowcatalyst/framework/flowcatalyst/FlowCatalyst.java"
   - "fw:framework-http/src/main/java/io/flowcatalyst/framework/auth/Auth.java"
   - "fw:framework-data/src/main/java/io/flowcatalyst/framework/push/Pushes.java"
-  - "fw:framework-data/src/main/java/io/flowcatalyst/framework/idempotency/database/DatabaseIdempotencyStore.java"
+  - "fw:framework-data/src/main/java/io/flowcatalyst/framework/http/idempotency/database/DatabaseIdempotencyStore.java"
   - "fw:framework-http/src/main/java/io/flowcatalyst/framework/httpclient/module/ServiceClients.java"
   - "fw:go/fw/app.go"
   - "fw:go/httpfw/declare.go"

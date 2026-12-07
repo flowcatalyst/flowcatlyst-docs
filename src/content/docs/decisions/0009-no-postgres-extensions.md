@@ -4,7 +4,8 @@ description: "The platform requires no PostgreSQL extensions, and its own code c
 sources:
   - "go:README.md (PostgreSQL extensions: none required)"
   - "go:internal/stream/partition_manager.go"
-  - "go:internal/migrate/sql/019 and 022 (partitioning migrations)"
+  - "go:internal/migrate/sql/019_partition_messaging_tables.sql"
+  - "go:internal/migrate/sql/022_partition_scheduled_job_history.sql"
   - "go:docs/environment-variables.md (stream partition settings)"
   - "go:docs/embedded-postgres-postgis.md"
 ---

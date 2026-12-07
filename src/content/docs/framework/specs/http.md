@@ -1,37 +1,39 @@
 ---
 title: "HTTP (server, routing, middleware, validation, errors, Datastar)"
-description: "Normative contract: hTTP (server, routing, middleware, validation, errors, Datastar)."
+description: "Normative contract: HTTP (server, routing, middleware, validation, errors, Datastar)."
 sources:
   - "fw:docs/contracts/http.md"
+generated: true
 ---
 
 :::note[Source]
 This page mirrors the framework contract `docs/contracts/http.md` and is normative. Requirement wording (MUST, SHOULD, MAY) is as in the source. Java names are given where the shape matters; the rules are language-neutral.
 :::
 
-Status: M3. Ruling 2026-10-08: Jetty 12 (12.1.x, core handlers, no Servlet API).
+Status: M3. Amended 2026-12-05: Vert.x 5 (`vertx-core`, single event loop dispatching onto virtual
+threads; replaces Jetty 12 / `framework-http-jetty`).
 Java names are given where the shape matters; the rules are language-neutral.
 
 ## 1. Modules and layering
 
 | Module | Contents |
 |---|---|
-| `framework-http` | the contracts below (`Routes`, `Request`, `Response`, `Middleware`, `Validator`, `HttpErrors`, `ContextResolver`, `Datastar`) and the Jetty-free pieces: router, pipeline, validation, error mapping, the in-memory test client |
-| `framework-http-jetty` | `JettyHttpModule`: the only code that imports `org.eclipse.jetty.*` |
+| `framework-http` | the contracts below (`Routes`, `Request`, `Response`, `Middleware`, `Validator`, `HttpErrors`, `ContextResolver`, `Datastar`) and the server-free pieces: router, pipeline, validation, error mapping, the in-memory test client |
+| `framework-http-vertx` | `VertxHttpModule`: the only HTTP server code that imports `io.vertx.*` |
 
 Application code and other framework modules depend on `framework-http` only. The server is
-swappable because nothing in `framework-http` mentions Jetty types. The router, pipeline and
-error mapping are tested without a socket through `TestClient` (section 9); the Jetty module is
+swappable because nothing in `framework-http` mentions Vert.x types. The router, pipeline and
+error mapping are tested without a socket through `TestClient` (section 9); the Vert.x module is
 tested with real requests.
 
 **Dependencies (MA item 8, 2026-10-10).** `framework-http` depends on `framework-core` and Jackson
-only; `framework-http-jetty` adds Jetty. Neither may have `framework-usecase`, `framework-database`,
+only; `framework-http-vertx` adds `vertx-core`. Neither may have `framework-usecase`, `framework-database`,
 HikariCP or the PostgreSQL driver on its classpath in any scope; a Maven Enforcer
 `bannedDependencies` execution (`http-only-classpath`, parent POM) fails the build otherwise.
 Ruling taken (the plan offered two ways): instead of moving `UseCaseError` and `ErrorKind` to a new
 module (a split package, or a package rename that breaks every application) or moving
 `HttpErrors.of` to the use-case side (a use-case to HTTP dependency), core gained the interface
-`ServiceError` (`httpStatus`, `code`, `message`, `details`), `UseCaseError` implements it,
+`ServiceError` (`httpStatus()`, `code()`, `message()`, `details()`), `UseCaseError` implements it,
 and `HttpErrors.of` takes it. Source compatible: no package or class moved and
 `HttpErrors.of(useCaseError)` compiles unchanged; binary incompatible for code compiled against the
 old signature (pre-release, recompile). Build-level change for applications: one that relied on
@@ -45,7 +47,7 @@ A module declares routes in `boot` (never `register`) through a provided service
 ```java
 routes.get("/orders/{id}", orders::show);
 routes.post("/orders", orders::create);
-routes.add(Method.PUT, "/orders/{id}", handler, RouteOptions.requiresContext);
+routes.add(Method.PUT, "/orders/{id}", handler, RouteOptions.requiresContext());
 ```
 
 - A `Handler` is `Response handle(Request request) throws Exception`.
@@ -72,25 +74,25 @@ routes.add(Method.PUT, "/orders/{id}", handler, RouteOptions.requiresContext);
 
 ## 3. Request and response
 
-`Request` (immutable view, no Jetty types): `method`, `path`, `pathParam(name)` (throws
+`Request` (immutable view, no Jetty types): `method()`, `path()`, `pathParam(name)` (throws
 `IllegalArgumentException` for an undeclared name), `query(name)` (first value or null),
-`queries(name)`, `header(name)` (case-insensitive, first), `headers(name)`, `body`
-(`InputStream`, read at most once), `bodyBytes` (reads and caches; limit section 8), `context`
+`queries(name)`, `header(name)` (case-insensitive, first), `headers(name)`, `body()`
+(`InputStream`, read at most once), `bodyBytes()` (reads and caches; limit section 8), `context()`
 (section 6; throws `IllegalStateException` on a route without `requiresContext`),
-`correlationId`, `attribute(key)` / `attribute(key, value)` (typed keys, for middleware to pass
+`correlationId()`, `attribute(key)` / `attribute(key, value)` (typed keys, for middleware to pass
 values on).
 
-*Added by MA item 9:* `remoteAddress` (`@Nullable`), the IP literal of the connection's peer as
+*Added by MA item 9:* `remoteAddress()` (`@Nullable`), the IP literal of the connection's peer as
 the server adapter saw it (a proxy's address behind one); never taken from a header.
 
-*Added by M4c:* `rawQuery` (`@Nullable`), the query string as sent, so a redirect can carry the
-request's own target; `contentLength` is public (the declared body length, `-1` when none was
+*Added by M4c:* `rawQuery()` (`@Nullable`), the query string as sent, so a redirect can carry the
+request's own target; `contentLength()` is public (the declared body length, `-1` when none was
 declared), so a check can tell whether a body was sent; `Response.redirect(location)`, a `302` with
 `Location` and no body.
 
 `Response` is a value built with static factories and fluent `header(name, value)`:
 `Response.ok(body)`, `Response.json(status, object)` (Jackson 3, records and maps only),
-`Response.text(status, string)`, `Response.noContent`, `Response.html(status, string), Response.bytes(status, contentType,
+`Response.text(status, string)`, `Response.noContent()`, `Response.html(status, string), Response.bytes(status, contentType,
 bytes)`, `Response.stream(status, contentType, StreamBody)` (a callback that writes to an
 `OutputStream`; used by Datastar). Default JSON content type `application/json`. Response
 header names/values containing CR or LF fail with `IllegalArgumentException` at construction.
@@ -146,7 +148,7 @@ Every non-2xx response the framework produces has the platform's envelope, conte
 | uncaught exception | 500 | `INTERNAL` (message `internal error`; cause logged with the correlation id, never returned) |
 
 Use-case results map by `ErrorKind` (write-path contract section 5): status from
-`UseCaseError.httpStatus`, `error` = the error's `code`, `message` = its message, `details` =
+`UseCaseError.httpStatus()`, `error` = the error's `code`, `message` = its message, `details` =
 its details. Helper `HttpErrors.of(UseCaseError)` returns the `Response`. (As built after MA item 8:
 `HttpErrors.of(ServiceError)`, the core interface `UseCaseError` implements; section 1.)
 
@@ -154,11 +156,36 @@ Handlers signal errors by returning `HttpErrors.…` responses or by throwing `H
 code, message, details)`; the error-mapping middleware turns the exception into the envelope.
 `ValidationException` (section 7) is a `HttpException` with status 400.
 
+*Added 2026-12-03 (built in Go and in Java): what is logged for a request that failed.* The
+fields are those of the tracing contract's section 9, rules 7 and 8.
+
+| The request ended with | Line |
+|---|---|
+| an expected outcome (a status below 500) | none of its own; the access line carries `error_code` and `error_origin` |
+| a `5xx` service error its maker already logged (a use case's `INTERNAL`) | none of its own; the access line carries `error_code` |
+| a `5xx` service error nobody logged | `ERROR` `request failed` |
+| any other error | `ERROR` `unhandled error` (answered `500 INTERNAL`, as above) |
+| a service that is unavailable (resilience contract 1.8) | `WARN` `service unavailable` |
+
+A failure line names the request by its correlation id, method and matched route pattern, never by
+its path, query or body, and then the error by rule 7. An HTTP error records where it was made (Go:
+`Error.Origin()`; Java: `HttpException.origin()`), as a use-case error does.
+
+In Java a handler answers with a `Response` or throws, so the rows read: a *service error* is a
+thrown `HttpException`, or a `ServiceError` answered with `HttpErrors.of` (which is what
+`Outcome.failed` does); *any other error* is any other exception, and its line keeps the text it
+had, `unhandled exception (correlation id ...)`; the `request failed` and `service unavailable`
+lines name the correlation id the same way. An envelope a handler builds itself with
+`HttpErrors.error` and its helpers is that handler's own answer, as a response written directly is
+in Go: the error mapping logs no line for it whatever its status, and the access line carries its
+`error_code` and `error_origin` (the method that called `HttpErrors`). The code and the origin
+travel with the `Response` to the framework's middleware and are never sent.
+
 ## 6. Context
 
 `ContextResolver` is a provided service (optional): `Context resolve(Request request) throws
 Exception`, throwing `HttpException(401, UNAUTHENTICATED, ...)` when it cannot. A route declared
-`requiresContext` gets `request.context` populated by it. The framework supplies no real
+`requiresContext()` gets `request.context()` populated by it. The framework supplies no real
 resolver in M3 (M4 brings login); a test resolver is used in tests.
 
 **Start-up fails** if any route requires a context and no `ContextResolver` is provided; the
@@ -173,7 +200,7 @@ itself still has no cookie or session support.
 **Correlation id:** the `X-Correlation-Id` request header is used when present and valid
 (`[A-Za-z0-9._-]{1,100}`), else one is generated; an invalid supplied value is replaced, not
 rejected. It is echoed in the response header on every response including errors and 404s, put
-on the request (`correlationId`), and the resolved `Context` must carry it: after the
+on the request (`correlationId()`), and the resolved `Context` must carry it: after the
 resolver returns, the framework replaces the context's correlation id with the request's.
 
 ## 7. Typed request validation
@@ -185,7 +212,7 @@ ISO dates, no default typing). Validation is an explicit function the record's a
 ```java
 record CreateOrder(String customer, int quantity) {
   static final Validator<CreateOrder> V = Validator.of(CreateOrder.class)
-      .field("customer", CreateOrder::customer, Rules.notBlank, Rules.maxLength(100))
+      .field("customer", CreateOrder::customer, Rules.notBlank(), Rules.maxLength(100))
       .field("quantity", CreateOrder::quantity, Rules.range(1, 1000));
 }
 CreateOrder body = request.json(CreateOrder.V);
@@ -239,51 +266,53 @@ A validator with a `FieldOf` spec copies the value to the heap once for each `Va
 function can be given its address; a validator of `Field` specs alone costs what it did. The lookup
 by reflection runs only when the spec is made.
 
-## 8. Server (Jetty)
+## 8. Server (Vert.x 5)
 
 *Note 2026-10-14 ([config and code](/framework/specs/config-and-code/), sections 3.4 and 11): the settings below are
 configuration, as written here (they were briefly `HttpOptions`). The module claims the `http`
 component, so a misspelt key under it fails start-up.*
 
-`JettyHttpModule` (module id `http`) provides `Routes`, registers the health endpoints in `boot`, compiles the route
-table and starts the server in `started` (after every module's `boot`), and stops it in
-`shutdown`. **Module order is irrelevant**: the module may be listed before or after the modules
+`VertxHttpModule` (module id `http`) provides `Routes`, registers the health endpoints in `boot`, compiles the route
+table and starts the server in `serve` (after every module's `boot`), and stops it in
+`stopServing`. **Module order is irrelevant**: the module may be listed before or after the modules
 that register routes. `ContextResolver` is optional and found with `App.find`. Settings (declared by the module):
 
 | Key | Type | Default |
 |---|---|---|
 | `http.host` | string | `0.0.0.0` |
-| `http.port` | integer | `8080` (`0` = any free port; `HttpServer.port` returns the bound one) |
+| `http.port` | integer | `8080` (`0` = any free port; `HttpServer.port()` returns the bound one) |
 | `http.max-body-bytes` | long | `5242880` (5 MiB) |
 | `http.request-timeout` | duration | `30s` (idle and total read) |
 | `http.shutdown-grace` | duration | falls back to `app.shutdown.drain` |
 
-- Jetty core `Handler.Abstract` as the only handler; **virtual threads** for request execution
-  (a `QueuedThreadPool` with `setVirtualThreadsExecutor(Executors.newVirtualThreadPerTaskExecutor)`).
+- Single Vert.x 5 event loop (`setEventLoopPoolSize(1)`) for socket I/O, framing and response writes;
+  every request is dispatched onto its own **virtual thread** (`Executors.newThreadPerTaskExecutor(Thread.ofVirtual()...)`),
+  with response writes marshalled back to the event loop via `Context.runOnContext`.
   No Servlet, no sessions, no static files.
 - Server header, version and stack traces are never sent.
 - Body over `http.max-body-bytes` (by `Content-Length` or while reading): 413, connection
   closed after the response.
-- The module's `started` fails (`StartupException`) when the port cannot be bound.
+- The module's `serve` fails (`StartupException`) when the port cannot be bound.
 - **Health endpoints**, registered by the module: `GET /health/live` always `200
-  {"status":"UP"}`; `GET /health/ready` runs `App.health.check` and returns `200
+  {"status":"UP"}`; `GET /health/ready` runs `App.health().check()` and returns `200
   {"status":"UP","checks":{name:{"status":"UP"}}}` or `503` with `DOWN` / `TIMED_OUT` and the
   reason for `Down`. Both without authentication; no context.
   *Amended by MA item 7 (core contract section 1, criticality):* the status code follows
-  `HealthReport.isReady`, so only **critical** checks can make it `503`. Top-level `status` is
+  `HealthReport.isReady()`, so only **critical** checks can make it `503`. Top-level `status` is
   `UP` (every check up, 200), `DEGRADED` (only informational checks are not up, 200) or `DOWN` (a
   critical check is not up, 503). An informational check's entry carries `"informational": true`;
   a critical one has no such key. A probe that reads only the status code sees no change for
   critical checks; one that compares the body's `status` with `UP` must accept `DEGRADED`.
-- **Graceful shutdown** (`shutdown` hook): stop accepting (close connectors), let in-flight
-  requests finish up to `http.shutdown-grace`, then interrupt the rest. New requests arriving
-  during the drain on existing connections get 503 `UNAVAILABLE` with `Connection: close`.
+- **Graceful shutdown** (`stopServing` hook): mark draining and run `beforeDrain` hooks, then stop
+  accepting new connections and close idle keep-alive connections (`HttpServer.shutdown(grace)`),
+  letting in-flight requests finish up to `http.shutdown-grace` before interrupting the rest. Any
+  request arriving once shutdown has begun gets 503 `UNAVAILABLE` with `Connection: close`.
   `/health/ready` returns 503 from the moment shutdown begins.
 
 ## 9. Test support
 
 `TestClient` (in `framework-http`, main source set, small): builds against `Routes`, runs the
-full pipeline in-process, no socket. `client.get("/x").header(...).send` returns a
+full pipeline in-process, no socket. `client.get("/x").header(...).send()` returns a
 `TestResponse` (status, headers, body text, `json(Class)`). Used by the router, pipeline,
 error-mapping and validation tests, and by applications' own tests.
 
@@ -316,10 +345,10 @@ published spec when implementing and flag any difference).
     app can do that with `patchElements`).
   - Each event ends with a blank line; `eventId` → `id:`; `retry` → `retry:` only when it is not
     the default (1000 ms).
-  - `close` ends the stream. A client disconnect surfaces as `ClientDisconnectedException`
+  - `close()` ends the stream. A client disconnect surfaces as `ClientDisconnectedException`
     (unchecked) from the next write; handlers may let it propagate: it is logged at DEBUG, not as
     an error, and produces no response body.
-- Writes are flushed per event. The generator is not thread-safe except `close`.
+- Writes are flushed per event. The generator is not thread-safe except `close()`.
 
 ## 11. Out of scope for M3
 
@@ -328,9 +357,9 @@ sessions (M4), OpenAPI generation, rate limiting (added by MA item 9, rate-limit
 `ContextResolver` or authentication.
 
 *Amended 2026-10-14 (UI direction):* static assets and the SPA fallback are specified in
-[`static-assets-and-spa.md`](/framework/specs/static-assets-and-spa/) (built with MS, 2026-10-14); typed operations and OpenAPI
-generation in [`openapi.md`](/framework/specs/openapi/) (built with MO, 2026-10-14: `Operation`, `Routes.bind`, the
-`openapi` command claimed by the HTTP module; `Rule.describe` and `Validator.fields` give the
+[`static-assets-and-spa.md`](static-assets-and-spa.md) (built with MS, 2026-10-14); typed operations and OpenAPI
+generation in [`openapi.md`](openapi.md) (built with MO, 2026-10-14: `Operation`, `Routes.bind`, the
+`openapi` command claimed by the HTTP module; `Rule.describe()` and `Validator.fields()` give the
 document the validation rules as data). Both are shared with the Go implementation.
 
 ## 12. Test requirements
@@ -341,13 +370,13 @@ propagation); error envelope for each row of the section 5 table; use-case error
 every `ErrorKind`; validator (all errors collected, nested paths, `each`, JSON decode errors do
 not echo values, unknown property rejected, 415); correlation id (generated, echoed, invalid
 replaced, in `Context`); `requiresContext` start-up failure; Jetty: real request, virtual
-thread asserted (`Thread.currentThread.isVirtual`), body limit 413, port 0, health endpoints,
+thread asserted (`Thread.currentThread().isVirtual()`), body limit 413, port 0, health endpoints,
 graceful shutdown with an in-flight request, bind failure; Datastar: exact wire bytes for each
 event with each option, signals from query and body, disconnect handling.
 
-## 13. Additions of 2026-11-07 (early-adopter fixes, items B1 to B3; approved)
+## 13. Additions of 2026-11-07 (example-go fixes, items B1 to B3; owner-approved)
 
-Found by the first Go application and approved in the early-adopter fix list;
+Found by the first Go application (example-go) and approved in `docs/example-go-fixes-2026-11.md`;
 built in both frameworks with the names below. The integration of the two (2026-11-07) settled the
 points where they first differed: CORS never allows credentials (13.4), and the Java
 `Idempotency-Key` middleware follows the Go one, table included (13.6). Differences that remain are
@@ -393,9 +422,9 @@ settings and their defaults: `http.cors.allowed-methods` (`GET, HEAD, POST, PUT,
 `http.cors.allowed-headers` (`Authorization`, `Content-Type`, `DPoP`, `Idempotency-Key`,
 `Last-Event-ID`, `X-Correlation-Id`, `traceparent`, `tracestate`), `http.cors.exposed-headers`
 (`X-Correlation-Id`, `Idempotency-Replayed`, `traceparent`), `http.cors.max-age` (`10m`). The two
-trace headers were added 2026-12-03, so that a browser application may send its own trace context
-and read the trace id of the response; the order of the names in a default list is each
-implementation's own. A malformed setting fails start-up naming it.
+trace headers were added 2026-12-03 (owner ruling), so that a browser application may send its own
+trace context and read the trace id of the response ([tracing](/framework/specs/tracing/)); the order of the
+names in a default list is each implementation's own. A malformed setting fails start-up naming it.
 A request from an allowed origin gets `Access-Control-Allow-Origin` (the origin, or `*`) and
 `Access-Control-Expose-Headers`; a preflight from an allowed origin is answered `204` with
 `Access-Control-Allow-Methods`, `-Allow-Headers` and `-Max-Age`, before the application's middleware
@@ -467,7 +496,7 @@ A request with `Idempotency-Key` runs once per (client, principal, key):
   `400 IDEMPOTENCY_KEY_INVALID`. A context without a principal is `400 IDEMPOTENCY_KEY_UNSUPPORTED`:
   the key cannot be scoped to a caller, so the request is not run unprotected.
 - `request_hash` is the hex SHA-256 of `METHOD SP path "?" query LF body` (the path and query as
-  sent; Go uses `URL.EscapedPath`). The body is read within the route's body limit and handed on.
+  sent; Go uses `URL.EscapedPath()`). The body is read within the route's body limit and handed on.
 - The first request takes the key with a new random `token`: an insert, or the takeover of a row
   older than the retention (24 h; kept answer or not) or of an unfinished one older than the in-flight
   timeout (5 min: the process that ran it may have stopped). A takeover replaces the hash and the

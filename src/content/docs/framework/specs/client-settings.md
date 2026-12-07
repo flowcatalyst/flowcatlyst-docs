@@ -3,13 +3,15 @@ title: "Per-client settings"
 description: "Normative contract: per-client settings."
 sources:
   - "fw:docs/contracts/client-settings.md"
+generated: true
 ---
 
 :::note[Source]
 This page mirrors the framework contract `docs/contracts/client-settings.md` and is normative. Requirement wording (MUST, SHOULD, MAY) is as in the source. Java names are given where the shape matters; the rules are language-neutral.
 :::
 
-Status: written 2026-10-18 with the first build (ruled 2026-10-18)"). Language-neutral where it says so; Java names where the shape matters.
+Status: written 2026-10-18 with the first build (owner ruling 2026-10-18: "M5 first slice only:
+per-client settings (F6)"). Language-neutral where it says so; Java names where the shape matters.
 Cache, storage, metering, messaging and the platform config driver are **not** part of this slice
 (section 9).
 
@@ -42,7 +44,7 @@ record SlaMinutes(int low, int normal, int high, int urgent) {}
 
 static final ClientSetting<SlaMinutes> SLA =
     ClientSetting.of("tickets.sla", SlaMinutes.class, new SlaMinutes(2880, 1440, 480, 60))
-        .rule(v -> v.urgent <= v.high ? Optional.empty : Optional.of("..."));
+        .rule(v -> v.urgent() <= v.high() ? Optional.empty() : Optional.of("..."));
 ```
 
 `ClientSetting<T>`:
@@ -94,7 +96,7 @@ supplies is the aggregate and its repository, so the write is an ordinary use ca
 plan:
 
 ```java
-ClientSettings settings = repository.forClient(db, context.client);      // loaded, or an empty version-0 one
+ClientSettings settings = repository.forClient(db, context.client());      // loaded, or an empty version-0 one
 ClientSettings changed = settings.with(SLA, new SlaMinutes(...));          // runs the rule
 return Plan.save(changed, repository, new SlaPolicyChanged(...));          // insert at version 0, else update
 ```
@@ -118,17 +120,17 @@ provides `ClientSettingsRepository` and `ClientSettingsStore`), `ClientSetting<T
 `ClientSettingsId`, `ClientSettingsRepository`, `ClientSettingsStore`. Depends on `framework-core`,
 `framework-database` and `framework-usecase`.
 
-## 7. Rulings taken (confirmed 2026-10-19)
+## 7. Rulings taken (confirmed by the owner 2026-10-19)
 
-The defaults below, as implemented in Java and in Go, are confirmed (2026-10-19).
+The defaults below, as implemented in Java and in Go, are confirmed by the owner (2026-10-19).
 
 1. **Definitions in code, values in the database** (section 2). Alternative: a settings list in
-   configuration with a default per key. Not chosen: the rule puts many-instance things in
+   configuration with a default per key. Not chosen: the owner's rule puts many-instance things in
    code, and a typed value carries a rule and a type that YAML cannot.
 2. **One row per client, one version for all of a client's settings** (section 3). Alternative: a row
    per `(client, key)`. Chosen against: it loses atomic multi-setting changes and costs a read per key.
 3. **No cache, no framework use case or endpoint in this slice** (sections 4, 5, 9).
-4. **A value that does not decode is an error, not the default** (section 4), by principle
+4. **A value that does not decode is an error, not the default** (section 4), by the owner's principle
    of never skipping silently.
 5. **Keys are the application's namespace** (`tickets.sla`): the framework does not prefix them. The
    application code is a sensible first segment.

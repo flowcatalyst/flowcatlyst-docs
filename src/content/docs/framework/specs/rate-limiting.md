@@ -3,6 +3,7 @@ title: "Rate limiting for HTTP routes"
 description: "Normative contract: rate limiting for HTTP routes."
 sources:
   - "fw:docs/contracts/rate-limiting.md"
+generated: true
 ---
 
 :::note[Source]
@@ -10,19 +11,19 @@ This page mirrors the framework contract `docs/contracts/rate-limiting.md` and i
 :::
 
 Status: built 2026-10-10. Amended 2026-10-13 (MA item 10): limiters are built in code, not
-declared in configuration (ruling; section 1), and a middleware may decide each request with
+declared in configuration (owner ruling; section 1), and a middleware may decide each request with
 its own policy (section 3a). Security-sensitive: a limiter that can be bypassed or turned against
 legitimate callers is worse than none. Read section 5 before changing anything here.
 
 ## 1. Model
 
 A **limiter** is a value with a name, a policy and a store, **built in code** by the application
-and held in its own wiring (ruled 2026-10-13):
+and held in its own wiring (owner ruling 2026-10-13: behaviour is code, not configuration):
 
 ```java
 RateLimiter api = MemoryRateLimiter.create("api", new RateLimitPolicy(100, Duration.ofMinutes(1), 20));
 RateLimiter login =
-    RedisRateLimiter.create("login", app.get(RedisConnections.class).defaultInstance, RateLimitPolicy.of(5, Duration.ofMinutes(1)));
+    RedisRateLimiter.create("login", app.get(RedisConnections.class).defaultInstance(), RateLimitPolicy.of(5, Duration.ofMinutes(1)));
 ```
 
 There is no `rate-limits` configuration section, no registry and no rate-limit module. Only the
@@ -50,7 +51,7 @@ application that wants its numbers tunable declares its own settings and passes 
   `Limited(retryAfter, resetAfter)` (`resetAfter`: time until the bucket is full again). `cost` is
   1 to `burst`. A store that cannot answer throws `RateLimitStoreException` (unchecked).
   `acquire(key, cost, policy)` decides with the given policy instead of the default (`cost` 1 to
-  that policy's `burst`); `supportsPerRequestPolicy` says whether a limiter implements it. Both are
+  that policy's `burst`); `supportsPerRequestPolicy()` says whether a limiter implements it. Both are
   default methods, so a limiter written against the original interface still compiles: it reports
   false, and its three-argument `acquire` accepts only its own policy
   (`UnsupportedOperationException` otherwise).
@@ -64,7 +65,7 @@ application that wants its numbers tunable declares its own settings and passes 
 `MemoryRateLimiter.create(name, policy)`, `create(name, policy, maxKeys)`,
 `create(name, policy, maxKeys, clock)`. One process only: with several replicas each has its own
 budget, so the effective limit is multiplied by the replica count. Time from a `MonotonicClock`
-(default `MonotonicClock.system`; tests pass their own). Keys in a `ConcurrentHashMap`, each
+(default `MonotonicClock.system()`; tests pass their own). Keys in a `ConcurrentHashMap`, each
 decision atomic per key. **Bounded:** at most `maxKeys` keys (default 100 000, 1 to 10 000 000). When full, keys whose bucket is full again (`stored <= now`) are purged
 (at most once a second); if it is still full, new keys share **one overflow bucket** (logged at WARN
 once a minute), so a flood of distinct keys can neither grow memory nor reset the limits of existing
@@ -86,13 +87,13 @@ Valkey (database contract section 3); if the server loses data the affected buck
 ## 3. The middleware
 
 ```java
-Middleware<Request, Response> limit = RateLimit.by(limiters.get("api"), KeyResolvers.clientAddress).build;
-routes.post("/login", handler, RouteOptions.none.with(limit));
+Middleware<Request, Response> limit = RateLimit.by(limiters.get("api"), KeyResolvers.clientAddress()).build();
+routes.post("/login", handler, RouteOptions.none().with(limit));
 ```
 
 `RateLimit.by(limiter, keyResolver)` with `cost(n)` (default 1), `headers(boolean)` (default true),
 `onStoreFailure(ALLOW | DENY)` (default `ALLOW`), `policy(PolicyResolver)` (default none: every
-request uses the limiter's default policy; section 3a), then `build`.
+request uses the limiter's default policy; section 3a), then `build()`.
 
 - **Limited:** `429` with the standard envelope `{"error":"RATE_LIMITED","message":"too many
   requests"}`, `Retry-After` in whole seconds (rounded up, at least 1), and the handler is not
@@ -106,8 +107,8 @@ request uses the limiter's default policy; section 3a), then `build`.
   request in one shared bucket `-` (never unlimited: a caller must not escape the limit by omitting
   what the key is made of). Keys longer than 200 characters are replaced by their SHA-256.
 - **Where it runs:** as global middleware (`Routes.use`) it runs before routing and before context
-  resolution, so it sees no route and no `Context`; as route middleware (`RouteOptions.none.with(...)`) it runs
-  after context resolution, so `KeyResolvers.client` and `principal` work there.
+  resolution, so it sees no route and no `Context`; as route middleware (`RouteOptions.none().with(...)`) it runs
+  after context resolution, so `KeyResolvers.client()` and `principal()` work there.
 - **Metrics:** `fw_http_rate_limited_total{limiter}` (limited answers),
   `fw_http_rate_limit_store_failures_total{limiter}` and
   `fw_http_rate_limit_policy_failures_total{limiter}` (section 3a).
@@ -118,7 +119,7 @@ For a limit that differs per caller and changes while the application runs (for 
 ingestion's limit, set in a control plane), the middleware takes a resolver:
 
 ```java
-RateLimit.by(ingest, ingestionKey).policy(request -> plane.policyFor(request)).build;
+RateLimit.by(ingest, ingestionKey).policy(request -> plane.policyFor(request)).build();
 ```
 
 `PolicyResolver` is `@Nullable RateLimitPolicy policy(Request)`. It runs on every request, after the
@@ -128,7 +129,7 @@ Without a resolver every request uses the limiter's default policy, exactly as b
 **No limit (2026-10-16, additive).** A resolver returns the constant `RateLimitPolicy.UNLIMITED` to
 let a request through unlimited: the middleware calls the handler without computing a decision, reads
 and writes no state, and sends no `RateLimit-*` headers. It is recognised by identity only
-(`isUnlimited`), so a policy with equal numbers, a null, or a throwing resolver can never mean "no
+(`isUnlimited()`), so a policy with equal numbers, a null, or a throwing resolver can never mean "no
 limit" (section 5). Not for `RateLimiter.acquire` called directly. Go has `ratelimit.Unlimited` (2026-10-18, recognised by an unexported flag, so `NewPolicy` with the same numbers is an ordinary policy); Rust has no equivalent
 yet (section 6: the shared vectors cover per-request policies and `UNLIMITED`).
 
@@ -187,7 +188,7 @@ cap: `tat = min(max(stored, now), now + B * T)`. Call `debt = stored - now` (tim
   a store outage. The failure is logged and counted either way, so nothing is skipped silently.
 
 **Build time.** `cost(n)` is checked against the limiter's default policy, as before. `policy(resolver)` on
-a limiter whose `supportsPerRequestPolicy` is false is refused with `IllegalArgumentException`
+a limiter whose `supportsPerRequestPolicy()` is false is refused with `IllegalArgumentException`
 when the middleware is built, not at the first request. Both shipped drivers support it.
 
 **Lookup cost.** The resolver runs on the request thread for every request, before the store call.
@@ -203,7 +204,7 @@ runs one script that takes the interval and burst as arguments, and there is no 
 
 `KeyResolver` is `@Nullable String key(Request)`. `KeyResolvers`:
 
-- `clientAddress`: the connection's remote address (`Request.remoteAddress`, new: the server
+- `clientAddress()`: the connection's remote address (`Request.remoteAddress()`, new: the server
   adapter fills it; the in-memory test client uses `127.0.0.1` unless a test sets another). IPv6
   addresses are grouped by their /64 prefix, since one host commonly holds a whole /64.
 - `forwardedFor(trustedProxies)`: for an application behind `trustedProxies` (1 to 10) proxies that
@@ -214,11 +215,11 @@ runs one script that takes the interval and burst as arguments, and there is no 
   Several header lines are read in order as one list.
 - `header(name)`: a header's value, **hashed** (SHA-256, hex) so an API key never becomes a
   Redis key, a log line or a metric label. A missing header is null (the shared bucket).
-- `client`, `principal`: from the route's `Context` (route middleware only); null without one.
+- `client()`, `principal()`: from the route's `Context` (route middleware only); null without one.
 
 ## 4a. As built (2026-10-10)
 
-- `Request.remoteAddress` is new (http contract section 3): the peer's IP literal, filled by the
+- `Request.remoteAddress()` is new (http contract section 3): the peer's IP literal, filled by the
   Jetty adapter from the connection, never from a header; `RawRequest` gained the component (the old
   constructor remains, with no address); `TestClient` calls default to `127.0.0.1` and take
   `.remoteAddress(value)`.
@@ -244,7 +245,7 @@ runs one script that takes the interval and burst as arguments, and there is no 
 
 | Threat | Handling |
 |---|---|
-| Spoofed `X-Forwarded-For` to dodge or frame | Only `forwardedFor(n)` reads it, and only the entry the trusted proxies wrote; `clientAddress` never reads headers |
+| Spoofed `X-Forwarded-For` to dodge or frame | Only `forwardedFor(n)` reads it, and only the entry the trusted proxies wrote; `clientAddress()` never reads headers |
 | Distinct keys to exhaust memory | `memory`: bounded map, purge, overflow bucket; `redis`: keys expire when their bucket is full |
 | Omitting the key material | null key → one shared bucket, not unlimited |
 | IPv6 address rotation | /64 grouping |
@@ -257,14 +258,14 @@ runs one script that takes the interval and burst as arguments, and there is no 
 | Resolver throws or is slow | a throw is a policy failure (section 3a: counted, logged, then `ALLOW` = the limiter's default policy or `DENY` = 503); never unlimited. Slowness is the application's: the resolver must be an in-memory lookup |
 | Unbounded distinct policies | no per-policy state anywhere; ranges checked by `RateLimitPolicy` |
 
-### Rulings pending
+### Rulings pending owner
 
 1. Fail open (`ALLOW`) on a store outage by default: availability over protection. A login or
    password-reset limiter should set `DENY`.
 2. IPv6 grouping by /64 by default (fixed, not configurable).
 3. The overflow bucket when the `memory` map is full, instead of refusing new keys or evicting
    existing ones.
-4. **RULED 2026-10-18 (confirmed as written).** Per-request policies (section 3a): the cap at an empty bucket after a policy change (instead of
+4. **RULED by the owner 2026-10-18 (confirmed as written).** Per-request policies (section 3a): the cap at an empty bucket after a policy change (instead of
    keeping the old debt); null from the resolver means the limiter's default policy, uncounted; a resolver
    failure follows `onStoreFailure` (`ALLOW` = the limiter's default policy, not unlimited).
 
@@ -279,3 +280,9 @@ microseconds so both drivers agree. Section 4 says "IP literal" without defining
 `InetAddress.ofLiteral` accepts, which is wider than `netip` (zone `%1`, leading zeros `010.001.001.001` read as
 decimal, short `1.2.3` read as `1.2.0.3`, a bare integer `2130706433`, IPv4-mapped IPv6 normalised to IPv4); each is
 a case in which a stricter parser may differ and say why.
+
+## Concurrency limits (approved 2026-12-02)
+
+A cap on requests running at once, with a bounded queue (`503 OVERLOADED`) and a per-key cap
+(`429 CONCURRENCY_LIMITED`), is specified in [circuit breakers and concurrency limits](/framework/specs/resilience/),
+section 2. It reuses this contract's key resolvers.

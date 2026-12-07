@@ -3,15 +3,15 @@ title: "The spelling of signed and sealed values"
 description: "Normative contract: the spelling of signed and sealed values."
 sources:
   - "fw:docs/contracts/token-spelling.md"
+generated: true
 ---
 
 :::note[Source]
 This page mirrors the framework contract `docs/contracts/token-spelling.md` and is normative. Requirement wording (MUST, SHOULD, MAY) is as in the source. Java names are given where the shape matters; the rules are language-neutral.
 :::
 
-
 Status: written 2026-11-19, before the code, for every implementation (Java, Go; Rust has no auth
-or push code yet and follows this text when it gets some). Ruling (2026-11-19): "I would say
+or push code yet and follows this text when it gets some). Owner's ruling (2026-11-19): "I would say
 yes to strict decoding in the sdks and the framework. And lenient on 3rd party." The platform made
 the same change the same day (`flowcatalyst-go`, `docs/platform-bug-fixes.md`, F53, helper
 `internal/platform/auth/compactjws`).

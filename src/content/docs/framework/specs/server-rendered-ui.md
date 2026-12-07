@@ -3,6 +3,7 @@ title: "Server-rendered UI (Java `framework-ui`, Go `go/ui`)"
 description: "Normative contract: server-rendered UI (Java `framework-ui`, Go `go/ui`)."
 sources:
   - "fw:docs/contracts/server-rendered-ui.md"
+generated: true
 ---
 
 :::note[Source]
@@ -10,10 +11,12 @@ This page mirrors the framework contract `docs/contracts/server-rendered-ui.md` 
 :::
 
 Written 2026-11-02 from the Java module as built (M-UI, 2026-10-16) and the platform's templ port, with the
-rulings of 2026-11-02 (section 14). Both frameworks' **primary** UI stays the shared Nuxt UI package
-(`docs/go/ui.md`); this module is the optional one, for an application that wants server-rendered pages without
-a JavaScript build. Java renders with JTE (`framework-ui`), Go with templ (module `go/ui`). Both render the same
-markup from the same specs, and are held to it by the same fixtures.
+owner's rulings of 2026-11-02 (section 14). **Owner ruling 2026-11-17: this is the frameworks' default UI**, the
+Go implementation first; the shared Nuxt UI package (`docs/go/ui.md`) is the second option. (It reverses the
+ruling of 2026-10-14, repeated here on 2026-11-02, that the Nuxt UI package was primary and this module the
+optional one.) It is still a module an application chooses, and it needs no JavaScript build. Java renders with JTE (`framework-ui`), Go with templ (module `go/ui`). Both render the same
+markup from the same specs, and are held to it by the same fixtures. *Amended 2026-12-04:* the design tokens are a
+stable contract, with an application theme and an optional per-client override (section 18).
 
 ## 1. Shape
 
@@ -35,7 +38,8 @@ The Go module's packages that are plain `net/http` (`kit`, `ds`, `assets`, `view
 ## 2. Components
 
 1. The reference is `ui-kit/components/<name>.md` (purpose, props, variants and states, markup, behaviour,
-   accessibility) and `ui-kit/theme/tokens.css`.
+   accessibility) and `ui-kit/theme/tokens.css` (its token names are listed in `ui-kit/theme/tokens.json`,
+   section 18).
 2. **Every spec with a fixture directory has a renderer in both implementations.** A renderer passes when its
    output for every case in `ui-kit/fixtures/<name>/` equals the golden HTML after the normalisation of
    `ui-kit/fixtures/README.md`. Props are decoded strictly (an unknown property fails the case) and every slot a
@@ -101,20 +105,22 @@ The Go module's packages that are plain `net/http` (`kit`, `ds`, `assets`, `view
    answer is always `200`** (Datastar applies no other status), and carries no CSP header (it is not a document).
 3. Any other request gets the full document with the given status (`200`, or `422` for a re-rendered form):
    - `<html lang>` (the request's resolved locale, [i18n.md](/framework/specs/i18n/); `en` without a resolver) with the theme attributes (section 10) and, with a shell, the shell attributes;
-   - a head with the title (page title + the configured suffix), the stylesheet `url("kit.css")`, Datastar
+   - a head with the title (page title + the configured suffix), the stylesheet `url("kit.css")` (then, when
+     configured, the application's theme and the client's stylesheet, section 18 rule 8), Datastar
      `url("datastar.js")` as `<script type="module">`, and the page's island scripts (section 6 rule 5);
    - with a shell: the app shell (section 7) around the flash stack and the content; without one:
      `<main class="mx-auto max-w-xl p-[24px]">` around the flash stack and the content;
    - the session-expired listener (section 8) when a login is configured;
    - no inline `<script>`, no `<style>` element, no `on*` attribute.
 4. Document headers: `Content-Security-Policy` (section 6), `Cross-Origin-Opener-Policy: same-origin`,
-   `Permissions-Policy: camera=, microphone=, geolocation=`, `X-Content-Type-Options: nosniff`,
-   `Cache-Control: private, no-cache`.
+   `Permissions-Policy: camera=(), microphone=(), geolocation=()`, `X-Content-Type-Options: nosniff`,
+   `Cache-Control: private, no-cache`, unless the handler set `Cache-Control: no-store` before the page was
+   answered: that is kept (section 20).
 5. The same template yields the same fragment both ways (a test renders one page as a document and as a patch and
    compares the `#fw-page` element).
 6. Flash messages given to a document render into its flash stack (section 9); a Datastar answer ignores them and
    patches a message instead (section 6, `flash`).
-7. *Amended 2026-11-13 (ruling):* an application may render its documents with **its own copy of the
+7. *Amended 2026-11-13 (owner ruling):* an application may render its documents with **its own copy of the
    kit** instead of the module's. What the copy supplies is six things, which the page layer asks of it: the
    **stylesheet** (an asset name, linked first), the **render context** (what its components read from the context,
    the module's kit puts the icon sprite's URL there), the **`<html>` attributes** for the request (the theme's
@@ -142,7 +148,7 @@ The Go module's packages that are plain `net/http` (`kit`, `ds`, `assets`, `view
    'none'; form-action 'self'; object-src 'none'`
    (`'unsafe-eval'`: Datastar compiles expressions with `Function`; `style-src-attr`: a few kit `style`
    attributes. Nothing else is relaxed.)
-   *Amended 2026-11-12 (ruling):* an application may name **extra image sources**, for images it loads from
+   *Amended 2026-11-12 (owner ruling):* an application may name **extra image sources**, for images it loads from
    another host (a map's tiles from `https://tile.openstreetmap.org`, which `img-src 'self' data:` blocks). They
    follow `data:` in `img-src`, in the order given, a duplicate kept once:
    `img-src 'self' data:[ <source>]...`. Every implementation of this contract offers it (Go:
@@ -198,7 +204,7 @@ when the page's scripts start. The views fill `NavOpen` and `NavScroll` from the
    `redirect`. An application with its own sign-in (the platform) may name the parameter (Go:
    `views.WithLogin(path, param)`).
 2. **Form posts (ruling R2; amends sessions contract 7.2 rule 5).** A route the application declares as a form
-   route (Java: a route option; Go: `httpfw.AcceptForms`) also accepts `application/x-www-form-urlencoded` and
+   route (Java: a route option; Go: `httpfw.AcceptForms()`) also accepts `application/x-www-form-urlencoded` and
    `multipart/form-data` bodies on cookie-authenticated requests. The provenance rules 1 to 4 of 7.2 are unchanged
    and still apply. Bearer requests are unaffected. Routes not declared keep the JSON-only rule.
 3. A local path (for `returnTo`, `redirect` and `replaceURL`, which carry user-visible paths with queries) starts
@@ -224,7 +230,8 @@ Cookies `fc_theme` (`light`, `dark`, `system`; anything else is `system`), `fc_s
 reported dark), `fc_sidebar` (`collapsed`), `fc_nav` (the key of the open navigation section, or `-` for
 none) and `fc_nav_scroll` (the navigation's scroll offset in pixels). The document's `<html>` attributes follow
 Java `Theme.htmlAttrs` and `Theme.shellHtmlAttrs`; where both set a class they are joined (Go: `kit.HTMLAttrs`;
-a look of an application's own does the same). The theme menu and the navigation set the cookies themselves.
+a look of an application's own does the same). The theme menu and the navigation set the cookies themselves. The colours, sizes and shapes the theme picks
+between are the design tokens of section 18.
 
 ## 11. Markdown
 
@@ -243,7 +250,7 @@ and `image/svg+xml`, never when the answer already has a `Content-Encoding`, the
 (so each SSE event reaches the browser), and an asset's `ETag` suffixed per encoding (`-br`, `-gz`). Static-assets
 contract ruling 6 is amended: the SPA handler still does not compress.
 
-The static files are compressed by the assets handler itself, also opt-in (Go: `assets.WithCompression`, added
+The static files are compressed by the assets handler itself, also opt-in (Go: `assets.WithCompression()`, added
 2026-11-03): each `text/css`, `text/javascript` and `image/svg+xml` file is compressed once per coding (Brotli 9,
 gzip 9), by the first request that negotiates it, and kept for the life of the instance; a compressed body that is not
 smaller than the file is not used. The answer has the coding, the variant's `ETag` (the suffix above) and its
@@ -259,9 +266,12 @@ every fixture case replaced, one at a time, by a payload set; the render must re
 `script` or an `on*` attribute), the pages suite (section 5: document vs patch, headers, no inline script,
 same fragment, escaping both ways, theme cookies, flash), the helpers (section 6: one event each, bytes per http
 contract 10), assets (section 4: caching, 304, 404, alias, pins, every icon exists), the CSP builder, the local-path
-check, the flash cookie and, for Go, compression.
+check, the flash cookie and, for Go, compression. *Added 2026-12-04* (section 18): the token list against
+`tokens.css`; the three `conformance/ui-theme` files; a theme served after the kit and one that fails the check
+failing the build; a client's override reaching only that client's documents and stylesheet, a refused override
+dropped whole, and nothing added (no link, no route, no call of the source) when the option is not used.
 
-## 14. Rulings (decided 2026-11-02)
+## 14. Rulings (owner, 2026-11-02)
 
 - **R1.** The FlowCatalyst platform stops keeping its own copy of the kit and imports the Go module, as the last
   phase.
@@ -356,3 +366,226 @@ Rules that these components add to the contract:
 the calendar; arrow-key navigation, checkboxes and drag and drop in the tree; horizontal bars, pies, a second
 axis, a logarithmic axis and a tooltip of the kit's own in charts; recently used items and nested pages in the
 command palette; a failed state and free-order steps in the stepper.
+
+## 17. The long-run component (added 2026-12-04)
+
+`long-run.md` (fixture directory `long-run`, 15 cases): one long-running operation's state, bar, count,
+failure, result link and cancel button, for the long-running operations contract (section 18 there, which
+holds its decisions). Go `kit.LongRun`, Java `Kit.longRun`; the server-rendered modules over a run's view are
+Go `fwui.LongRuns` and Java `LongRunViews`.
+
+Rules it adds:
+
+1. **The component opens its own stream** while the run is active, from an attribute: `data-live-url` holds the
+   path and `data-init` reads it (`@get(el.dataset.liveUrl, {retry: 'always'})`), so the path never enters the
+   expression. The path and the cancel path are local paths (the check of `autocomplete.md`'s `path`); anything
+   else is refused.
+2. **A patch of the component is a morph by its id** (`long-run-{run id}`), which leaves the live attribute as it
+   was, so the stream is never opened twice. The server ends the stream after rendering a final state and answers
+   `204` to a stream asked for a run that has ended.
+3. Refused, as section 3 rule 5 refuses a variant: an unknown state, a negative count, a live or cancel path that
+   is not a local path.
+4. **The stream's first render waits for its push watch to be open** (amended 2026-12-04): the live bridge
+   (Go `fwui.Live`, Java `PushLive.stream`) starts the watch, waits until the watch says it is open (push
+   contract amendment 19, for at most two seconds) and only then renders, so a change made after that render's
+   read always reaches the page. This holds for every caller of the bridge, not only this component.
+
+## 18. Theming: the design tokens, the application's theme, a client's override (2026-12-04)
+
+Owner decision 2026-12-04: **option 3 now, option 1 before 1.0.** Option 3 (this section): the templates stay as
+they are, and the kit's CSS custom properties become a stable, documented contract, wide enough that a business
+theme is one CSS file of token values. Option 1 (rule 13) is planned, not built. **Rules 1 to 12 are built**
+(2026-12-04), Go then Java.
+
+### The tokens
+
+1. **The list is `ui-kit/theme/tokens.json`**: every token's name, kind and group, in the order of the
+   documentation. It is normative: a name in it is a stable part of this contract, and nothing else is. Both
+   implementations embed it (Go: copied to `go/ui/theme/tokens.json` by `make -C go go-sync-shared`; Java: a
+   resource of `framework-ui` read from `ui-kit/theme`), and validate names against it. The defaults are in
+   `ui-kit/theme/tokens.css`; a test in each implementation fails when `tokens.css` declares a token that is not
+   listed or misses one that is.
+2. **Groups.** `semantic`: what a business theme normally sets (surfaces and text, `--primary` and the severity
+   colours with their foregrounds, borders, `--input`, `--ring`, `--subtle`). `components`: the colours of the
+   hand-built `fc-*` classes (`--fc-*`: buttons, tags, inputs, menus, flash and banner messages, code chips and
+   the code block, the empty state, the password meter). A status tag and a soft badge take a pair each, a tint
+   and a text of its hue: `--fc-tag-success-bg` and `--fc-tag-success-fg`, and the same for `info`, `warn`,
+   `danger` and `primary` (the secondary tag takes `--fc-secondary-bg` and `--fc-secondary-fg`); a theme that
+   sets `--primary` sets the `primary` pair with it. `shell`: the sidebar and top bar (`--sidebar-*` of the
+   Topcoat sidebar, `--fc-sidebar-background`, `--fc-topbar-background`, `--fc-sidebar-accent`,
+   `--fc-sidebar-ink` (the colour of the sidebar's text, rules and hover washes, mixed with transparency by
+   `color-mix`), `--fc-avatar-background`). `charts`: `--fc-chart-1` to `--fc-chart-8` (section 16 rule 4).
+   `shadows`: `--shadow-xs`, `--shadow-sm` and the `--fc-shadow-*` of popovers, menus, dialogs, the command
+   palette, the drawer, the narrow-screen sidebar, a pressed choice and a flash message. `shape`: `--radius-sm`,
+   `--radius-md`, `--radius-lg`, `--radius-xl` (the Tailwind utilities' radii) and `--fc-radius-control`,
+   `--fc-radius-card`, `--fc-radius-popover`, `--fc-radius-chip`, `--fc-radius-tag` (the hand-built classes'; the
+   first two default to `var(--radius-md)` and `var(--radius-xl)`; the last is the tag's and the badge's, a pill
+   by default). `type`: `--font-sans`, `--font-mono`, `--fc-font-size-root`
+   (the size of `html`, which every `rem` follows; 14px), and `--text-xs`, `--text-sm`, `--text-base`,
+   `--text-lg` with their `--line-height` companions. `spacing`: `--spacing`, the step of the Tailwind spacing
+   utilities. `focus`: `--fc-focus-ring` (the hand-built buttons', inputs' and menu items' focus outline, default
+   `var(--primary)`) and `--fc-focus-width` (2px, every hand-built focus outline); the utilities' focus ring and
+   the other hand-built outlines take `--ring`, a semantic token.
+3. **Kinds.** `color`, `background` (a colour or a linear gradient), `shadow`, `length`, `number` (a line
+   height), `font` (a font-family list). The colour, background and shadow tokens are **mode tokens**: they have
+   a light value (on `:root`) and a dark value (on `.dark`), and `tokens.css` declares every one of them in both
+   blocks, even where the two values are the same. The other kinds do not change with the mode and are declared
+   once (in `@theme` or on `:root`).
+4. **The look did not change.** Every raw colour, shadow and radius of `fc-components.css` that the tokens
+   replace kept its value in both modes: a token's light value is what the light rule had, its dark value what
+   the `.dark` override had (or the light value where there was none), and the dark override block is gone.
+   No template and no golden fixture changed. Checked by comparing the computed style of every element of every
+   golden fixture (and of one element per `fc-*` class), light and dark, plain, hovered and focused, wide and
+   narrow, before and after (the result is in `ui-kit/gallery/CHECKS.md`): equal everywhere except four
+   dark-mode rules, where a dark override had outweighed a rule by specificity, against the light look, and now
+   does not: the danger zone's section title is red in dark mode as in light; a disabled menu item, a disabled
+   danger row action and the pressed theme choice no longer take the hover colours in dark mode. The fonts moved
+   from Tailwind's `@theme inline` to `@theme`, so the utilities and the body read `var(--font-sans)` and an
+   override reaches them.
+4a. **The default look of 2026-12-05** (owner decision; rule 6 allows it, and this is its release note). The
+   default values changed, the names did not: the brand's blue (`#0967d2`) is the primary colour in place of
+   emerald and its navy the text, in both modes; the root is 14px with controls and table text at 13px
+   (`--text-sm`); controls are 6px, cards 12px, tags and badges pills; the shell is flat navy; shadows are two
+   soft layers. Every solid colour carries white text at 4.5:1 or better in the light mode, and `--field-border`
+   and `--input` read 3:1 or better against the card and the page in both modes. Eleven tokens were added
+   (the five `--fc-tag-*` pairs and `--fc-radius-tag`). Three things changed beside values: the tag classes
+   (`fc-tag-*`) and the badge's status variants are soft (a tint and a darker text; the fills remain as the
+   badge's `*-solid` variants), the badge is semibold with the tag's radius, and the list header (the table's
+   `caps` option and the data table's head) is in sentence case in `--muted-foreground` (the option keeps its
+   name). The hand-built classes' `font-size: 1rem` reads `--text-sm`, so their text stayed the size of the
+   utilities'. An application's theme and a client's override keep working: they set tokens by name. One that
+   set only `--primary` gets its own colour on buttons and the kit's blue on a primary tag until it sets the
+   `primary` pair.
+5. **Not tokens before option 1** (they keep their look and do not follow a theme): the utilities written into
+   templates with a fixed colour (`text-red-600` and `text-amber-600` on the confirm dialog's and the error
+   summary's icons, `bg-yellow-500/15 text-yellow-600` and `bg-red-500/15 text-red-600` in the permission-denied
+   dialog, `text-white/50` on the shell's user chevron, the dialog mask `[&]:bg-[rgb(15_23_42/0.4)]`); the select
+   chevron (an SVG data URL in `fc-components.css`, whose colour no custom property can reach); the markdown code
+   font (its own stack); the fixed pixel sizes of the hand-built classes (font sizes such as the page title's
+   24px, paddings, widths); and the focus ring width of the utilities (`ring-2`). Replacing any of them would
+   change the markup, which option 3 does not do.
+6. **What is stable before 1.0, and what is not.** Stable: the names in `tokens.json`, their kind, their group,
+   whether they are mode tokens, and what each one colours or sizes. Not stable: the default values (the kit's
+   look may still be refined; a release note says so), the markup, the class names (`fc-*` and the utilities),
+   Tailwind's own variables (`--color-*`, `--tw-*`, `--default-*`), the navy palette (`--color-navy-*`,
+   `--color-accent-*`), and anything else `kit.css` declares. A theme that sets only listed tokens keeps working;
+   one that targets classes may break with any release.
+
+### The application's theme
+
+7. **A theme is one CSS file of token values**, with at most two rules: `:root { ... }` and `.dark { ... }`, each
+   at most once, holding only custom-property declarations of listed tokens, each token at most once per rule.
+   Comments are allowed; nothing else is (no other selector, no at-rule, no `!important`, no ordinary property).
+   A non-mode token is set in `:root` only. **A mode token set in `:root` is also set in `.dark`**: the kit's
+   `.dark` rule comes before the theme in the cascade and has the same specificity as `:root`, so a light value
+   without a dark one would show in dark mode too; the check makes that mistake an error instead. A value is any
+   CSS value the application chooses (`var()` and `color-mix()` included: the file is the application's code),
+   but not empty, at most 1000 characters, without `<`, `\`, `@`, `{`, `}`, or a `;` outside parentheses and
+   quotes, and with its parentheses and quotes balanced. An example passes the check in both implementations'
+   tests: `ui-kit/theme/example-theme.css`, which the gallery can switch on.
+8. **Served as an asset, linked after the kit.** The file is an asset of the UI module, hashed and cached like
+   the kit's (section 4: `?v=`, the `ETag`, a year's `Cache-Control`). The document links, in order: the look's
+   stylesheet (`kit.css`), the application's theme, the further stylesheets of section 5 rule 7, then the
+   client's stylesheet (rule 10). Go: the file is added with `assets.WithFiles` and named with
+   `views.WithTheme(name)`; in `fwui`, `fwui.WithTheme(fsys, name)` does both. Java: `UiAssets.load().withFile(name, bytes)`
+   and `Views.Builder.theme(name)`. **A theme that fails the check, or a name that is not a CSS asset, fails the
+   build** (Go `views.New`, Java `Views.Builder.build()`), naming the line and the rule. Without a theme the
+   document is unchanged, byte for byte. Go: `theme.CheckFile(css)`; Java: `ThemeFile.check(css)`.
+
+### A client's override (optional)
+
+9. **The values.** A client's override is a `ClientTheme`: `tokens`, with `root` and `dark` (each a map from a
+   listed token's name, with its `--`, to a value), and `brand` (the kit's `Brand`, section 3 rule 3 and
+   `app-shell.md`). As JSON: `{"tokens": {"root": {"--primary": "#1d4ed8"}, "dark": {"--primary": "#60a5fa"}},
+   "brand": {"name": "...", "logoUrl": "...", "logoSvg": "", "logoHeight": 28}}`. The application gives the
+   source: a function of the request's context (Go `fwui.WithClientTheme(func(ctx, fw.Context) (views.ClientTheme,
+   error))`, or `views.WithClientTheme(func(*http.Request) (views.ClientTheme, error), report)` without the
+   framework; Java `Views.Builder.clientTheme(ClientThemeSource)`, called with the request's `Context`). The
+   framework stores nothing: a client setting (client-settings contract) of type `ClientTheme` is the expected
+   place, with the validation of rule 11 as its rule (Go `views.ClientTheme.Problem`, Java `ClientTheme::problem`),
+   so a bad value is refused when it is written.
+10. **Rendered as a small stylesheet of its own**, never inline: the page policy (section 6 rule 1, `style-src
+    'self'`, no `<style>` element) is unchanged and needs no nonce. The document of a request that has a context,
+    whose client's theme has at least one token, links `<prefix>client/theme.css?v=<the first 12 hex of the
+    sha256 of the stylesheet>` last (rule 8). That route resolves the client **from the request's own context**
+    (the session or bearer token), never from the URL, so a page can only ever load its own client's values and
+    no URL names another client. Its answer: `text/css; charset=utf-8`, the `ETag` of section 4, and
+    `Cache-Control: private, max-age=31536000, immutable` when `v` is the current version, `private, no-cache`
+    otherwise (the values changed since the page was rendered, or no `v`); `404` when the client has no tokens,
+    `503` with `no-store` when the source fails. The stylesheet is `:root{...}` with the `root` values and
+    `.dark{...}` with the `dark` ones, each declaration `name:value`, sorted by name, joined by `;`, each rule on a
+    line of its own and omitted when empty (`conformance/ui-theme/client-themes.json` has the exact bytes). A
+    version is therefore a revision of the values: a changed value is a new URL, an unchanged one is cached by the
+    browser for a year. **When unused it costs nothing**: without the option no route is registered, no source is
+    called and the document is unchanged, byte for byte; a client without tokens adds no link. When used it costs
+    one call of the source per document and per first fetch of a version (the source may cache).
+11. **Validated against the list and a strict grammar**, at write time (the setting's rule) and again at render
+    time: a token name that is not listed, a value of the wrong kind, a mode token in `root` without a `dark`
+    value or a non-mode token in `dark` (rule 7's rules), more than 200 characters, or anything outside the
+    grammar refuses **the whole override**. The grammar, per kind: `color` is `#` and 3, 4, 6 or 8 hex digits,
+    `transparent`, or `rgb`, `rgba`, `hsl`, `hsla`, `oklch`, `oklab`, `lab` or `lch` with three components and an
+    optional alpha (after `/` or a fourth comma), each a number with an optional `%`, `deg`, `rad`, `grad` or
+    `turn`, or `none`; `background` is a `color` or `linear-gradient(` an angle in `deg` or `to` one or two sides,
+    then two to five stops, each a `color` with an optional percentage `)`; `shadow` is `none` or one to four
+    shadows separated by commas, each an optional `inset`, two to four lengths (`0` or a number with `px`, `rem`
+    or `em`, negative allowed) and a `color`; `length` is `0` or a non-negative number below 10000 with `px`,
+    `rem` or `em`; `number` is a non-negative number below 100; `font` is one to eight families separated by
+    commas, each `"` 1 to 64 letters, digits, spaces, `_` or `-` `"`, or one to four words of letters, digits and
+    `-` (starting with a letter) separated by single spaces. Nothing else: no `var()`, `url()`, `calc()`,
+    `expression`, quotes outside a family name, `;`, braces, `<`, `\`, comments or non-ASCII characters, so one
+    client's value cannot add a rule, load anything, or reach outside its own declarations. The brand: `name` at
+    most 100 characters; `logoUrl` empty, a local path, or an absolute `http`/`https` URL of at most 2048
+    characters without white space or control characters (and the page policy's `img-src` must allow its host,
+    section 6 rule 1); `logoSvg` at most 32 KiB and containing `<svg` (it is only ever an `<img>` data URL,
+    section 3 rule 3); `logoHeight` 0 to 128. At render time an override that fails is **dropped whole** (the
+    page shows the application's theme) and the failure is logged without the values; it never fails the page.
+    The cases both implementations test are `conformance/ui-theme/values.json`, `client-themes.json` and
+    `theme-files.json` (new files; Rust reads none of them).
+12. **The brand.** When the document's shell is the kit's app shell (section 7, Go `views.WithShell`, Java
+    `Views.Builder.shell`) and the shell props have no brand, a client's `brand` with a logo or a name fills it.
+    With an application's own shell component (Go `views.WithShellComponent`) the brand is the application's to
+    place. *Fixed with this section:* Java's `Views` rebuilt the shell props without their `brand`, so a brand an
+    application set was dropped; it is now kept.
+
+### Planned before 1.0 (option 1, not built)
+
+13. Every utility class moves out of the templates into semantic `fc-*` classes defined in the kit's stylesheet,
+    so the markup carries meaning only and every visual decision is a token or a rule of the stylesheet; the
+    items of rule 5 then become tokens. The golden fixtures change once, for every component, in both
+    implementations; the token list of this section stays.
+
+### Where the implementations differ
+
+- Go's source is a function of the request (`views`) or of the framework's context (`fwui`); Java's is a
+  function of the `Context`, called only when the route resolved one (`Request.contextIfAny`, added for it).
+- Go registers the client stylesheet's route in `fwui` when the option is given; Java's application calls
+  `views.register(routes)` in its module, which registers the route only when a source is configured.
+- Java's `UiAssets` gained application files for the theme (`withFile`); Go already had `assets.WithFiles`.
+
+### Decisions the build made; the owner has not ruled on them
+
+- The override's JSON shape (`tokens.root`, `tokens.dark`, `brand`) and the full token names with their `--`.
+- The strict grammar of rule 11 and its limits (200 characters, 32 KiB of SVG, a logo at most 128px high).
+- The client stylesheet is found by the request's context, not by a client id in the URL, and is `private`.
+- A failing source drops the override and logs; it does not fail the page.
+- The application's theme is checked for structure and names but its values are free (rule 7).
+- Seven template utilities, the select chevron, the markdown code font and the hand-built pixel sizes stay
+  outside the tokens until option 1 (rule 5), rather than redefining Tailwind's palette entries to point at
+  tokens, which would have kept the markup but given `red-600` a second meaning.
+
+## 19. A page's edit of the shell (added 2026-12-04)
+
+For the admin pages ([admin-ui.md](/framework/specs/admin-ui/), section 11): a page may edit the shell's props for that page,
+Go `views.WithShellEdit(func(kit.AppShellProps) kit.AppShellProps)` (a page option), Java a `Views.page` overload
+taking a `UnaryOperator<Props.AppShell>`. The edit applies to what the application's shell function answered for
+the request, before the theme is filled in; without a shell, or (Go) with the application's own shell component,
+it does nothing. Without it the output is unchanged, byte for byte.
+
+## 20. An answer that must not be stored (added 2026-12-04)
+
+An answer that carries a credential shown once (the admin pages' invitation link, [admin-ui.md](/framework/specs/admin-ui/),
+section 6) is `Cache-Control: no-store`. Go: the handler sets the header before it answers; a document (section 3,
+item 4) and a Datastar stream (the stream's `no-cache`) keep a `no-store` the handler set and otherwise set their
+own value as before. Only `no-store` is kept: any other value the handler set is replaced as before. Java: the
+handler sets it on the `Response` the page or the stream returned (`Response.header` replaces), so `Views` is
+unchanged.

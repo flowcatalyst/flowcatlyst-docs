@@ -3,13 +3,14 @@ title: "Locks"
 description: "Normative contract: locks."
 sources:
   - "fw:docs/contracts/locks.md"
+generated: true
 ---
 
 :::note[Source]
 This page mirrors the framework contract `docs/contracts/locks.md` and is normative. Requirement wording (MUST, SHOULD, MAY) is as in the source. Java names are given where the shape matters; the rules are language-neutral.
 :::
 
-Status: M1. Drivers: `database`, `redis`, `memory` (decided 2026-10-08).
+Status: M1. Drivers: `database`, `redis`, `memory` (owner, 2026-10-08).
 
 A lock gives one holder at a time the right to do some work, for a bounded time (the lease).
 Holders can lose a lock without knowing it (a pause, a network split, an expired lease), so every
@@ -48,8 +49,8 @@ Results are sealed types; callers handle them with an exhaustive `switch`.
 `Lease` is a record: key, owner token (an opaque string of at least 128 random bits, unique per
 acquisition), fencing token (`long`), and a **local deadline**. The local deadline is the
 holder's monotonic clock reading taken *before* the acquire or refresh request was sent, plus the
-lease length. It is therefore never later than the store's own expiry. `Lease.remaining` and
-`Lease.expiredLocally` read it.
+lease length. It is therefore never later than the store's own expiry. `Lease.remaining()` and
+`Lease.expiredLocally()` read it.
 
 Arguments: lease length from 100 ms to 24 h inclusive, `maxWait` from zero to 24 h; outside that
 is `IllegalArgumentException`. A `Lease` from one store instance passed to another is
@@ -107,7 +108,7 @@ can pass the fencing token on to what it writes.
 5. Result, a sealed type:
    - `Completed(value)`: the action returned and the lock was held throughout.
    - `NotAcquired`.
-   - `Lost`: the lock was lost while the action ran. Its `value` returns an `Optional` that is
+   - `Lost`: the lock was lost while the action ran. Its `value()` returns an `Optional` that is
      present if the action still returned normally with a non-null value. The caller must treat
      the work as having run without exclusion.
 6. An exception from the action is rethrown after step 4: unchecked exceptions unchanged, checked
@@ -117,7 +118,7 @@ can pass the fencing token on to what it writes.
 ## 5. Drivers
 
 *Amended 2026-10-14 ([config and code](/framework/specs/config-and-code/), section 3.7): lock stores are wired in code,
-`LocksModule.builder.store(name, LockStores.memory | DatabaseLockStores.database(..) |
+`LocksModule.builder().store(name, LockStores.memory() | DatabaseLockStores.database(..) |
 RedisLockStores.redis(..)).defaultStore(name)`; there is no `locks` configuration. Where a driver
 below names a config key (`database`, `connection`, `prefix`), read the factory's argument.*
 
@@ -148,27 +149,27 @@ CREATE TABLE fw_lock (
 );
 ```
 
-Statements, each in autocommit, all using `clock_timestamp` (not `now`, which is the start of
+Statements, each in autocommit, all using `clock_timestamp()` (not `now()`, which is the start of
 the transaction):
 
 ```sql
 -- acquire: zero rows returned means Busy
 INSERT INTO fw_lock (lock_key, owner_token, fencing_token, expires_at)
-VALUES (?, ?, nextval('fw_lock_fence'), clock_timestamp + ? * interval '1 millisecond')
+VALUES (?, ?, nextval('fw_lock_fence'), clock_timestamp() + ? * interval '1 millisecond')
 ON CONFLICT (lock_key) DO UPDATE
    SET owner_token = EXCLUDED.owner_token,
        fencing_token = EXCLUDED.fencing_token,
        expires_at = EXCLUDED.expires_at
- WHERE fw_lock.expires_at <= clock_timestamp
+ WHERE fw_lock.expires_at <= clock_timestamp()
 RETURNING fencing_token;
 
 -- refresh: one row updated means Refreshed
-UPDATE fw_lock SET expires_at = clock_timestamp + ? * interval '1 millisecond'
- WHERE lock_key = ? AND owner_token = ? AND fencing_token = ? AND expires_at > clock_timestamp;
+UPDATE fw_lock SET expires_at = clock_timestamp() + ? * interval '1 millisecond'
+ WHERE lock_key = ? AND owner_token = ? AND fencing_token = ? AND expires_at > clock_timestamp();
 
 -- release: one row updated means Released
-UPDATE fw_lock SET owner_token = NULL, expires_at = clock_timestamp
- WHERE lock_key = ? AND owner_token = ? AND fencing_token = ? AND expires_at > clock_timestamp;
+UPDATE fw_lock SET owner_token = NULL, expires_at = clock_timestamp()
+ WHERE lock_key = ? AND owner_token = ? AND fencing_token = ? AND expires_at > clock_timestamp();
 ```
 
 Tokens come from one sequence for all keys, which satisfies guarantee 3 and means idle rows could
@@ -216,3 +217,8 @@ section 4, at least:
 - `withLock` keeps a lock beyond its lease length by refreshing it; reports `Lost` and interrupts
   the action when the lease is taken from it; releases after an exception and rethrows it;
 - argument limits throw `IllegalArgumentException`.
+
+## 7. Funnels (approved 2026-12-02)
+
+At most N holders of one key across the fleet, as N slot locks `K:slot:<n>` on any driver, is
+specified in [circuit breakers and concurrency limits](/framework/specs/resilience/), section 2a.

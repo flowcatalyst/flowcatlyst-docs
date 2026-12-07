@@ -3,6 +3,7 @@ title: "The write path (use cases, unit of work, optimistic locking, outbox)"
 description: "Normative contract: the write path (use cases, unit of work, optimistic locking, outbox)."
 sources:
   - "fw:docs/contracts/write-path.md"
+generated: true
 ---
 
 :::note[Source]
@@ -20,9 +21,9 @@ An aggregate is a record implementing `Aggregate`:
 
 | Method | Meaning |
 |---|---|
-| `id` | its id, a typed id record |
-| `client` | the `ClientId` it belongs to (design rule 8) |
-| `version` | `long`; `0` for an aggregate not yet stored |
+| `id()` | its id, a typed id record |
+| `client()` | the `ClientId` it belongs to (design rule 8) |
+| `version()` | `long`; `0` for an aggregate not yet stored |
 
 The aggregate holds what its rules need to decide (framework-plumbing.md section 7). Methods
 that change it return a new value; they do not write anything. Child collections belong to the
@@ -36,10 +37,10 @@ Written by the application, with explicit SQL. A repository for aggregate `A`:
 |---|---|---|
 | `find(db, client, id)` | no transaction (reads) | returns `Optional<A>`; filters by `client_id`; `db` is the `Database` instance, `id` the aggregate's typed id (`Repository<I, A>`) |
 | `insert(tx, a)` | the attempt's transaction | stores `a` with version `1` |
-| `update(tx, a)` | the attempt's transaction | updates the root row with `SET version = <a.version + 1> … WHERE id = ? AND client_id = ? AND version = <a.version>`, then writes children; returns the root update's row count |
+| `update(tx, a)` | the attempt's transaction | updates the root row with `SET version = <a.version() + 1> … WHERE id = ? AND client_id = ? AND version = <a.version()>`, then writes children; returns the root update's row count |
 | `delete(tx, a)` | the attempt's transaction | `DELETE … WHERE id = ? AND client_id = ? AND version = ?` (children by cascade or explicitly); returns the root delete's row count |
 
-The runner calls `insert` when `version == 0` and `update` otherwise. A row count of `0` from
+The runner calls `insert` when `version() == 0` and `update` otherwise. A row count of `0` from
 `update` or `delete` means the aggregate is stale: someone else committed a change since it was
 loaded. A count above `1` is a bug and fails the attempt as `INTERNAL`.
 
@@ -57,7 +58,7 @@ A use case is defined once, with:
 | authorize | **yes** | resource-level access check; returns `Optional<UseCaseError>`. `Authorize.PUBLIC` declares an operation deliberately open. A use case built without one fails when it is defined (the builder's `execute(...)` is the last call and throws `IllegalStateException`). |
 | execute | yes | loads what it needs (once), applies the rules, returns a `Decision`: `Plan` or `Rejected(UseCaseError)` |
 | load, authorizeLoaded | no (amendment 2026-10-18, friction F1) | for a use case that works on one stored record: `load(Load<C, L>, whenMissing)` finds it once per attempt, `authorizeLoaded(LoadedCheck<C, L>)` is the record-level access check, and `execute` then receives the record: `LoadedExecute<C, L, E>`. See "The load phase" below. |
-| conflict policy | no | `ConflictPolicy.fail` (default) or `ConflictPolicy.retry(maxAttempts, backoff)` |
+| conflict policy | no | `ConflictPolicy.fail()` (default) or `ConflictPolicy.retry(maxAttempts, backoff)` |
 
 Each phase receives the `Context` and the command. **Load once:** execute finds each aggregate
 once. If it needs fresh state, the attempt has failed and runs again from the start.
@@ -67,7 +68,7 @@ once. If it needs fresh state, the attempt has failed and runs again from the st
 `.andDelete(...)`, `.andEmit(...)` to add further aggregates and events. Every plan carries at
 least one event; the first is the use case's result. Events are written in step order.
 
-*Amended 2026-11-07 (early-adopter fixes A2, A3):*
+*Amended 2026-11-07 (example-go fixes A2, A3):*
 
 - **Append-only rows.** `plan.andAppend(row, Appender<R>)` (Go `usecase.Append(row, appender)`)
   adds a row that is only ever inserted. The runner writes it in the attempt's transaction in plan
@@ -97,7 +98,7 @@ away from the other access checks. A use case that works on one record can say s
 UseCase.named("add-comment", AddComment.class, TicketCommented.class)
     .validate(...)
     .authorize(requires(Permissions.COMMENT))          // permission-level, no record yet
-    .load((ctx, cmd) -> tickets.find(db, ctx.client, new TicketId(cmd.ticketId)), TICKET_NOT_FOUND)
+    .load((ctx, cmd) -> tickets.find(db, ctx.client(), new TicketId(cmd.ticketId())), TICKET_NOT_FOUND)
     .authorizeLoaded((ctx, cmd, ticket) -> ...)        // record-level, optional
     .execute((ctx, cmd, ticket) -> ...);               // gets the record that was checked
 ```
@@ -128,7 +129,7 @@ Order inside one attempt: validate, authorize, **load**, **authorizeLoaded**, ex
 
 1. validate, then authorize; the first error is the result.
 2. execute (with a load phase: load, then the record-level check, then execute; section 3a); `Rejected` is the result.
-3. Check every aggregate in the plan belongs to `context.client`. A mismatch fails as
+3. Check every aggregate in the plan belongs to `context.client()`. A mismatch fails as
    `INTERNAL` with code `CROSS_CLIENT_WRITE` and is logged as a bug. A plan of appends only fails as
    `INTERNAL` / `APPEND_ONLY_PLAN` (section 3, amended 2026-11-07), also logged as a bug.
 4. Begin a transaction (READ COMMITTED) on the default database instance.
@@ -142,10 +143,15 @@ Outcome of a failed write:
 | stale aggregate (row count 0) | conflict: apply the policy |
 | SQLSTATE `40001` or `40P01` (serialization failure, deadlock) | conflict: apply the policy |
 | `23505` | `CONFLICT` / `UNIQUE_VIOLATION`, not retried |
+| a write refuses the run with an expected error (Go: a repository or step returns a `*usecase.Error`; Java: it throws `RefusedWriteException(UseCaseError)`, amendment 2026-12-04) | that error is the result, not retried; logged once at `ERROR` only when it is `INTERNAL` |
 | any other exception from a phase, a repository or the database | `INTERNAL`, code naming the step (`VALIDATE`, `AUTHORIZE`, `LOAD`, `EXECUTE`, `BEGIN`, `PERSIST`, `PUSH` (a push to clients, [push contract](/framework/specs/push/) section 2), `OUTBOX`, `AUDIT`, `COMMIT`); the cause is logged, never put in the error message |
 | a plan with another client's aggregate | `INTERNAL` / `CROSS_CLIENT_WRITE` (step 3), not retried |
 | a plan of appends only (no aggregate step) | `INTERNAL` / `APPEND_ONLY_PLAN` (step 3), not retried |
 | the thread is interrupted while waiting between attempts | `INTERNAL` / `INTERRUPTED`, the interrupt flag is restored |
+
+A refusal from a write is for a rule that can only be decided inside the attempt's transaction,
+such as a count taken under a lock (the long-run start step's `LONG_RUN_LIMIT`, long-running
+operations contract section 5). A rule that can be decided before it belongs in execute.
 
 Every failed attempt rolls back fully. **Conflict policy:** `fail` returns `CONFLICT` with code
 `STALE_AGGREGATE`. `retry(n, backoff)` runs the whole use case again from step 1, up to `n`
@@ -194,6 +200,26 @@ the same as the SDKs:
 | `BUSINESS_RULE` | 409 |
 | `INTERNAL` | 500 |
 
+*Added 2026-12-03 (built in Go and in Java).* An error also carries two things for the log that
+a caller never sees, neither part of the message, the details or the HTTP envelope:
+
+- **Where it was made**: the function, file and line that called the constructor (Go:
+  `Error.Origin()`; Java: `UseCaseError.origin()`, read with `StackWalker`). An `INTERNAL` the
+  runner makes from a failed step has none; its code is the step.
+- **A cause** (Go: `Error.WithCause(err)`, found again with `errors.Is` and `errors.As`; Java:
+  `UseCaseError.withCause(throwable)`, read with `cause()`). An `INTERNAL` is made with its cause
+  instead of the cause being logged by hand beside it.
+
+In Java `UseCaseError` stays a record: the origin, the cause and the reported mark are components
+that `equals`, `hashCode` and `toString` leave out, so two errors a caller cannot tell apart are
+equal wherever they were made, and the four-argument constructor still makes an error (its origin
+is its caller).
+
+The runner logs every `INTERNAL` it returns once, at `ERROR`, with the use case, the step and the
+fields of the tracing contract's section 9 rule 7, and marks the error as reported (rule 8). This
+includes an `INTERNAL` a use case returned itself, which before this was returned without a line.
+An expected outcome is not logged at `ERROR`.
+
 ## 6. Events
 
 A domain event is a record implementing `DomainEvent`, carrying `EventMetadata` and its own data
@@ -212,6 +238,14 @@ fields. Metadata, as in the SDKs:
 | message group | `{domain}:{aggregate}:{id}` by default |
 
 The data payload is the record's own fields as JSON (Jackson 3, records only).
+
+**One event, several steps (amendment 2026-12-04, Java).** A Java plan's steps each carry an
+event, and one event instance may be carried by more than one step: the save of a registry row and
+the start of a long run in the same plan (`started.addTo(plan, event)` after `Plan.save(row, repo,
+event)`), because a long run's start in Java is a step with an event while Go's `started.Step()`
+has none. The runner writes each event **instance** once, in the order it first appears, and the
+use case's result is that event. Two distinct instances with equal fields are two events. Go is
+unchanged: its plan holds its events apart from its steps.
 
 ## 7. The outbox
 
@@ -278,6 +312,97 @@ processor reads them unchanged:
   byte for byte as it was edited for Go (`outbox-push.json` is Go's, push contract 17); and in
   Rust the same day (`fw-usecase` `outbox.rs`, `EventPayload` and `AuditPayload`, whose
   `clientCode` is optional), whose outbox vector test compares these rows.
+- *Amended 2026-12-03 (long-running operations contract, section 10a):* the long-run module also
+  writes an event row, `{application}:long-run:run:ended`, with the same outbox writer, in the
+  worker's transaction that ends a run. It is the one event the framework writes that no use case
+  of the application emitted; its type has the shape of section 6.
+- *Amended 2026-12-04 (metering contract, section 15): an outbox item as a plan step.* A framework
+  module that owns an outbox row type of its own (the closed set: `USAGE`, the metering contract's
+  usage record) adds the row to a plan as a step, built in Go as `usecase.ItemStep(OutboxItem{Type,
+  ID, Payload}, written)`. The runner writes it in plan order, in the attempt's transaction, with the
+  `Context`'s client in `client_id`, no message group and the trace context in `headers`; `written`
+  is called once it is written. It is neither an aggregate step (never the audit row's subject) nor
+  an append, so a plan of events and items with no aggregate step is allowed and not
+  `APPEND_ONLY_PLAN`. At step 3 an item of an unknown type, without an id or with an id over 26
+  characters, or without a payload, fails as `INTERNAL` / `INVALID_OUTBOX_ITEM`, logged as a bug; a
+  failure to write it is `INTERNAL` with the step code `OUTBOX`. An application never makes one:
+  it calls the module (`metering.Meters.Record`). Java built 2026-12-04 (below); Rust not yet.
+- *Amended 2026-12-04 (mail contract, section 15; coordinator ruling): a function run after the
+  commit, as a plan step.* A framework module that counts or logs what a run wrote adds
+  `usecase.AfterCommit(fn)` (Go, `fn func(ctx context.Context)`) to the plan: a step that writes
+  nothing, is neither an aggregate step nor an append (so a plan of events and such steps is not
+  `APPEND_ONLY_PLAN`), and whose `fn` the runner calls once, in plan order with the other such
+  steps, after the run's transaction commits and before `Run` returns, with the run's context (the
+  one `Run` was given, carrying the run's span), so a line logged with it carries `trace_id` and
+  `span_id`. It runs for the attempt that committed only: never for an
+  attempt discarded by a conflict, never when the run fails or rolls back. **Limit:** in a joined
+  run (section 4a) the runner cannot see the caller's commit, so `fn` runs when the run's savepoint
+  is released, and the caller's transaction may still roll back afterwards. A panic in `fn` is
+  recovered and logged at ERROR, and the run stays committed; a nil `fn` does nothing. A `NoChange`
+  plan has no steps, so it carries none. It is the modules' seam (the mail module's metric and log
+  line); an application's after-commit work is a receiver of the event, not this. Java built
+  2026-12-04 (below); Rust not yet.
+- *Amended 2026-12-04 (mail contract, sections 4 and 15): the item type `MAIL`, an item outside a
+  run, and a group of steps.* The closed set of item types is `USAGE` and `MAIL` (Go
+  `usecase.OutboxMail`, an outbound mail, delivered to `POST /api/mail/batch`); a mail row is written
+  by the mail module's step (`mail.Mails.Mail`), and a failure to write it is `INTERNAL` with the
+  step code `OUTBOX`. `OutboxWriter.WriteItem(ctx, tx, cx, item)` writes the row an item step
+  writes (the same checks, no message group, the trace context in `headers`) in a transaction the
+  caller owns, for a module that writes outside a use case (`Mails.Send`); an item the step would
+  refuse is an error and nothing is written. `usecase.Steps(steps...)` is one value standing for
+  several steps, which `NewPlan` puts in its place in order, so a module whose one thing needs two
+  steps (a mail: its row, then its report after the commit) hands the caller one; a nil step in it
+  is refused like any nil step. Java built 2026-12-04 (below); Rust not yet.
+- *Java (2026-12-04): the three amendments above.* A Java plan's steps each carry an event, so a
+  module's step is a type of its own, `ModuleStep` (sealed: `Item`, `AfterCommit`, `Group`), made
+  with `ModuleStep.item(OutboxItem, Runnable written)` (or without `written`),
+  `ModuleStep.afterCommit(Runnable)` and `ModuleStep.steps(ModuleStep...)` (Go's `Steps`), and added
+  with `Plan.andStep(step)`, which opens groups and places each step right after the event steps
+  added so far (the plan's last component, `List<Plan.Placed> moduleSteps`, as appends and pushes are
+  placed). An item is written after the appends and pushes of the step it follows, through
+  `Sink.writeItem(tx, context, item)` (a default that throws, so a sink that does not know items
+  fails at `OUTBOX`); `OutboxWriter.writeItem(tx, context, item)` is the same row in the caller's
+  transaction and throws `IllegalArgumentException` for a malformed item. `OutboxItem(Type type,
+  String id, String payload)` is a record whose type is the enum `OutboxItem.Type` (`USAGE`,
+  `MAIL`), so an unknown type cannot be built: the runner's step-3 refusal (`INVALID_OUTBOX_ITEM`)
+  covers the id (1 to 26 characters) and the payload (not empty), named by `OutboxItem.problem()`.
+  An after-commit function is a `Runnable`, run after the attempt's connection is closed and before
+  `run` returns, inside the run's span (Java's span travels in a `ScopedValue`, so a line logged in
+  it carries `trace_id` and `span_id` through the `MDC`); a `RuntimeException` from it is logged at
+  ERROR and the run stays `Committed`. A null step is refused where the group or the step is made
+  (`NullPointerException` from `List.copyOf`; inside `execute` that is `INTERNAL` / `EXECUTE`, as in
+  Go). Tests: `ModuleStepTest`.
+- *Amended 2026-12-04 (document-links contract, section 7 and decision 12, approved by the owner):
+  a module's own statement as a plan step.* A framework module that writes a row of its own table
+  with a use case's change (the document-links module: the link's row, and the revocation of a
+  client's links, an `UPDATE`) adds the statement to the plan as a step, built in Go as
+  `usecase.Statement(cx, write)`, `write func(ctx context.Context, tx *database.Tx) error`. The step
+  is bound to `cx`'s client when it is made; at step 3 a statement made for another client than the
+  run's fails as `INTERNAL` / `CROSS_CLIENT_WRITE` and one without a function as `INTERNAL` /
+  `INVALID_STATEMENT`, both logged as bugs. The runner calls `write` once per attempt, in plan order,
+  in the attempt's transaction (under the savepoint of a joined run), and classifies its error as an
+  aggregate step's is classified: a serialization failure or deadlock is a conflict (the attempt runs
+  again, `Execute` included, so the module makes a new step), a unique violation is `CONFLICT` /
+  `UNIQUE_VIOLATION`, anything else `INTERNAL` with the step code `PERSIST`. It is neither an
+  aggregate step (never the audit row's subject, never version-checked) nor an append, so a plan of
+  events and such steps with no aggregate step is allowed and not `APPEND_ONLY_PLAN`. An
+  application never makes one: it calls the module (`doclinks.Link.Step`, `doclinks.Links.Revoke`);
+  its own rows are aggregates or appends. Java: the Java mail port settled how a Java plan carries a
+  module's row, a `ModuleStep` (the Java note above), not `plan.andMail`; Java built the statement
+  step with the document links (2026-12-04, below). Rust not yet.
+- *Java (2026-12-04): the statement step.* `ModuleStep.Statement(ClientId client, ModuleStep.Write
+  write)`, the fourth kind of the sealed `ModuleStep`, made with `ModuleStep.statement(Context,
+  Write)` (bound to that `Context`'s client) and added with `Plan.andStep` like the others: placed
+  right after the event steps added so far, and written there with the items, in the order the
+  module steps were added. `Write` is `void write(Tx tx) throws SQLException`. At step 3, before the
+  transaction begins, the runner refuses a statement made for another client than the run's
+  (`INTERNAL` / `CROSS_CLIENT_WRITE`) and one whose function is null (`INTERNAL` /
+  `INVALID_STATEMENT`, which only code outside NullAway's checks can make), both logged at ERROR as
+  bugs; what the function throws is classified as an aggregate step's failure (`PERSIST`, a conflict,
+  `UNIQUE_VIOLATION`). As in Go, a statement is not version-checked and never the audit row's subject.
+  Unlike Go, a Java module step always follows a step of the plan (a Java plan begins with a step
+  that carries its event), so a statement runs after the first step: before an aggregate's write
+  only when the plan begins with `Plan.emit`. Tests: `StatementStepTest`.
 
 Nothing in M2 reads the outbox; delivering it is the platform's job (M3).
 
@@ -288,6 +413,10 @@ A plan may also carry **dispatch jobs**: `plan.andDispatch(DispatchJob)`. They a
 before the audit row), and the platform's outbox processor delivers them to
 `POST /api/dispatch-jobs/batch`. A plan still needs at least one event; dispatch jobs never replace
 it. Only the runner writes them.
+
+*Amended 2026-12-03 (long-running operations contract, section 5):* the long-run module also writes
+dispatch-job rows, with the same outbox writer, in the transaction of its start step and of each
+worker step.
 
 Facts this section is built on (platform Go source, read 2026-10-10):
 
@@ -331,17 +460,18 @@ The row:
 | `payload` | the batch item JSON below |
 | `status` | `0` |
 | `client_id` | the context's `ClientId` (as for event rows; the processor does not read it) |
-| `payload_size`, `headers`, `created_at`, `updated_at` | as for event rows (`headers` null) |
+| `payload_size`, `headers`, `created_at`, `updated_at` | as for event rows (`headers` null; amended 2026-12-03: in Go, a row of any type written inside a trace carries `{"traceparent","tracestate"}` there, [tracing contract](/framework/specs/tracing/) section 5; Java still writes null) |
 
 The payload is the batch item. Written always: `id`, `kind`, `code`, `source`, `targetUrl`,
 `payload`, `payloadContentType`, `dataOnly`, `correlationId` (the context's). Written only when set:
 `subject`, `externalId`, `eventId`, `clientId`, `clientCode` (below), `subscriptionId`,
 `serviceAccountId`, `dispatchPoolId`, `messageGroup`, `mode`, `sequence`, `timeoutSeconds`,
 `maxRetries`, `metadata` (array form, insertion order, only when not empty), `queue`, `descriptor`,
-`connectionId`, `idempotencyKey`, in that order (the batch item's). **Never written**, because the
-batch endpoint ignores them: `headers`, `retryStrategy`, `scheduledFor`, `expiresAt`, `causationId`.
+`connectionId`, `idempotencyKey`, `scheduledFor`, `expiresAt` (amendment 2026-12-03, below), in that
+order (the batch item's). **Never written**, because the batch endpoint ignores them: `headers`,
+`retryStrategy`, `causationId`.
 
-*Amended 2026-11-07 (early-adopter fixes A1; platform Go source read the same day:
+*Amended 2026-11-07 (example-go fixes A1; platform Go source read the same day:
 `dispatch_jobs_batch.go`, `client_code.go`, `job_connection.go`, `dispatchjob/keys.go`,
 `internal/server/delivery_creds.go`):*
 
@@ -394,7 +524,7 @@ batch endpoint ignores them: `headers`, `retryStrategy`, `scheduledFor`, `expire
 `Sink` gained `writeDispatchJobs(tx, context, jobs)`, a default method that throws; a `Sink` that does
 not support dispatch jobs fails the attempt at step `OUTBOX` when a plan carries one.
 
-*Amended 2026-11-07 (early-adopter port, item 16; the platform now takes these fields, verified in
+*Amended 2026-11-07 (example-go port, item 16; the platform now takes these fields, verified in
 flowcatalyst-go `internal/platform/shared/sdk/dispatch_jobs_batch.go`, `client_code.go`,
 `job_connection.go` and `internal/server/delivery_creds.go`):*
 
@@ -425,13 +555,52 @@ flowcatalyst-go `internal/platform/shared/sdk/dispatch_jobs_batch.go`, `client_c
   with both new fields, a platform-scoped job without `clientCode`, and the builder's refusals of the
   new fields.
 
+*Amended 2026-12-03 (durable timers, owner ruling the same day; the platform takes both fields since
+flowcatalyst-go `054aeaaf`, read in `internal/platform/shared/sdk/dispatch_jobs_batch.go`,
+`jobInstant` and `jobFromItem`). Built in Go, then in Java on 2026-12-04 (`DispatchJob.Builder`,
+`OutboxWriter`):*
+
+- **`scheduledFor`** (Go `usecase.ScheduledFor(t)`; Java `DispatchJob.Builder.scheduledFor(Instant)`):
+  the platform does not deliver the job before this instant. Absent: deliverable at once. This is the
+  framework's **durable timer**: a deadline, a reminder or a process manager's timeout is a dispatch
+  job to the application's own receiver, written in the use case's transaction and scheduled for the
+  instant it is due. There is no second mechanism.
+- **`expiresAt`** (Go `usecase.ExpiresAt(t)`; Java `expiresAt(Instant)`): the platform does not deliver
+  the job after this instant; a job still undelivered then becomes `EXPIRED`.
+- Both are written as `Instant.toString()` writes an instant (UTC, `Z`, a fraction of 0, 3, 6 or 9
+  digits), which the platform parses as RFC 3339. Payload order: `... connectionId, idempotencyKey,
+  scheduledFor, expiresAt` (the platform's `BatchItem` order).
+- Checked when the job is built, because the platform refuses the whole batch otherwise
+  (`400 VALIDATION`): `expiresAt` must be **after** `scheduledFor` when both are set ("expiresAt must
+  be after scheduledFor"); in Go the zero time is refused ("scheduledFor must be an instant, not the
+  zero time"; Java refuses `null`). The builder has no clock, so it does not compare either instant
+  with now: the caller takes them from the injected clock, and a `scheduledFor` in the past is
+  deliverable at once.
+- **A timer cannot be taken back.** The framework has no cancel. The handler decides from the state
+  it finds and answers `Ack` when there is nothing left to do (a no-change use case, section 3); an
+  `idempotencyKey` keeps a use case that runs twice from setting the timer twice.
+- Not written, although the batch item now has them: `dispatchPoolCode`, `connectionCode` (a pool
+  or connection named by code instead of by id). Open: they would let a job name what the
+  definitions declare, where today it needs the platform's generated id.
+- Vectors: the scheduled and bounded jobs and the two refusals are in their own file,
+  `conformance/outbox/outbox-timers.json` (same layout as `outbox.json`), written by Java's
+  `OutboxConformanceTest` and compared by Go's `TestOutboxTimersVector`. Not in `outbox.json`, as
+  first planned: Rust's outbox test reads every case of that file and the Rust writer has no timers
+  yet, so they move there when Rust builds them.
+- **Java** (2026-12-04): `scheduledFor(Instant)` and `expiresAt(Instant)` on `DispatchJob.Builder`,
+  the record's last two components, written by `OutboxWriter` as `Instant.toString()`. Java has no
+  zero time: each setter refuses `null` with `IllegalArgumentException` ("scheduledFor must be an
+  instant, not null"), at the call rather than in `build()`; `build()` refuses "expiresAt must be
+  after scheduledFor". Take the instant from the injected `InstantSource`.
+
 ### Platform work found
 
 - ~~The dispatch-jobs batch should accept `clientCode` and resolve it~~: done on the platform; the
   writer sends it since 2026-11-07.
 - The Java, TypeScript and Laravel SDKs write `metadata` as an object, which the batch endpoint
   rejects with `400` for the whole batch, and write fields the endpoint ignores (`headers`,
-  `retryStrategy`, `scheduledFor`, `expiresAt`, `idempotencyKey`, `connectionId`), and their default
+  `retryStrategy`, and when this was read `scheduledFor`, `expiresAt`, `idempotencyKey`,
+  `connectionId`, which the endpoint has taken since), and their default
   `maxRetries` is 5 against the platform's 3. Reported; the framework does not copy them.
 
 ## 8. Ids

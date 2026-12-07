@@ -3,6 +3,7 @@ title: "Sessions and login"
 description: "Normative contract: sessions and login."
 sources:
   - "fw:docs/contracts/sessions-and-login.md"
+generated: true
 ---
 
 :::note[Source]
@@ -11,7 +12,7 @@ This page mirrors the framework contract `docs/contracts/sessions-and-login.md` 
 
 Status: M4c, written 2026-10-13 before the Java code; Java built the same day (`framework-auth`,
 `framework-auth-database`, `framework-auth-redis`). Amendments found by the build are marked.
-*Amended 2026-10-14 for the SPA (UI direction, [`../handover.md`null): section 4.5 (what
+*Amended 2026-10-14 for the SPA (UI direction, [`../handover.md`](../handover.md)): section 4.5 (what
 a single-page application relies on, the two endpoints as typed operations) and 4.4 (`endSessionUrl`
 omitted rather than `null`); both built with MO the same day.* **Language-neutral and JSON-first**: Java,
 Go, Rust and TypeScript implement the same endpoints, cookies, JSON shapes, error codes and
@@ -22,7 +23,7 @@ read 2026-10-13); where this file and the platform disagree, the platform's sour
 file is wrong. The platform's F16 fixes (`docs/platform-bug-fixes.md`, F16 and its follow-up) are
 applied here on purpose: the same provenance rules, the same login-state binding, the same codes.
 
-Ruling used: the application is its own backend-for-frontend; tokens never reach the
+Owner rulings used: the application is its own backend-for-frontend; tokens never reach the
 browser; session drivers `cookie`, `database`, `redis` with `database` the default; behaviour in
 code, only connection and secret settings in configuration (2026-10-13); no framework-rendered
 login pages (the platform hosts the login UI), so M4c does not depend on M-UI.
@@ -58,7 +59,7 @@ HTTP-only application (ruling taken; section 12).
 
 ## 3. Configuration and code
 
-Only connection and secret settings are configuration (ruled 2026-10-13):
+Only connection and secret settings are configuration (owner ruling 2026-10-13):
 
 | Key | Type | Required | Meaning |
 |---|---|---|---|
@@ -68,7 +69,7 @@ Only connection and secret settings are configuration (ruled 2026-10-13):
 | `auth.public-base-url` | URI | yes | the application's public origin as the browser sees it, for example `https://ingest.example.com`; the redirect URI is `{public-base-url}/auth/callback` and the trusted origin of the CSRF check is its origin |
 | `auth.cookie-keys` | secret | only for the `cookie` driver | the keys that seal cookies (section 6.5) |
 
-Everything else is code, on the module's builder (Java: `AuthModule.builder`):
+Everything else is code, on the module's builder (Java: `AuthModule.builder()`):
 
 | Behaviour | Default |
 |---|---|
@@ -229,7 +230,7 @@ browser session only.
   read. *Amended 2026-10-14: was `null`; omitted matches section 6.1 ("optional values are omitted,
   not null") and the OpenAPI contract's "may be absent" rule. Built with MO: logout is a typed
   operation and the field is left out; an SPA that tests `endSessionUrl` for truthiness works with
-  both. Ruled 2026-10-14: typed operations omit `null`s, plain routes keep
+  both. Ruled by the owner 2026-10-14: typed operations omit `null`s, plain routes keep
   them (OpenAPI contract section 13, ruling 4), so the omission arrives with MO and nothing else
   changes on the wire.*
 - Without a session the answer is the same `200` (logout is idempotent).
@@ -261,7 +262,7 @@ generated. Their components are fixed here, identical in every implementation an
   but `default`.
 
 In TypeScript the union narrows on `session.authenticated === true`. Verified at U0
-([`../ui/u0.md`null): hey-api renders `const` as literal types (and `z.literal` in Zod).
+([`../ui/u0.md`](../ui/u0.md)): hey-api renders `const` as literal types (and `z.literal` in Zod).
 *Also checked with MO on the emitted `conformance/openapi/fixture.json` with hey-api 0.93.1, the
 platform's pin: the same.*
 
@@ -333,7 +334,7 @@ minute (5 seconds before the first read). Java had the same defect (an interrupt
 read and left the back-off set); fixed 2026-10-18 by running the read detached (section 14).
 
 *Amended 2026-10-18 (security review I2):* the standalone verifier (`NewPlatformTokens`) refuses an
-`http://` issuer unless the caller passes `AllowPlainHTTP` (local and test only); the module
+`http://` issuer unless the caller passes `AllowPlainHTTP()` (local and test only); the module
 already refuses it outside those environments.
 
 ### 5.3 Cookies
@@ -407,6 +408,17 @@ is exactly `api` (an identity token from a default login client is refused: [`to
 is a non-empty string. The keys being unreadable is not a refusal of the token: it is `503
 UNAVAILABLE` ("tokens cannot be checked right now"), so a platform outage is not reported as bad
 credentials.
+
+*Amended 2026-12-04 (MCP contract section 4.4):* on a route that is a protected resource of its own
+(the MCP endpoint), `aud` must be the resource's canonical URI (string, or an array containing it)
+instead of the issuer, and a token whose audience is the issuer is refused there (unless the MCP
+transition setting allows it); every other rule above is unchanged, and every other route keeps
+requiring the issuer. The platform issues such a token for an RFC 8707 `resource`. Go:
+`PlatformTokens.VerifyResource(ctx, token, resource, alsoIssuer)` and
+`ContextResolver.ResolveResource`; the verified token's `Resource` names the resource it was
+issued for. Java: `PlatformTokens.verifyResource(token, resource, alsoIssuer)` and
+`AuthContextResolver.resolveResource`; `AccessToken.resource()` is null for a token issued for the
+platform.
 
 The verifier is usable on its own, without sessions (Java: `PlatformTokens`), for an application
 that only accepts service tokens on some endpoints. Its result is a closed set: valid (the claims
@@ -578,7 +590,7 @@ session cookie:
 5. Then, if the request has a body (a declared length greater than 0, from the server or the
    `Content-Length` header, or `Transfer-Encoding` present), its media type must be `application/json` or `application/*+json`: otherwise `415
    UNSUPPORTED_MEDIA_TYPE`. A request without a body needs no `Content-Type`.
-   *Amended 2026-11-02 (ruling R2, [`server-rendered-ui.md`](/framework/specs/server-rendered-ui/) section 8):* a route
+   *Amended 2026-11-02 (owner ruling R2, [`server-rendered-ui.md`](server-rendered-ui.md) section 8):* a route
    the application declares as a form route (server-rendered pages) also accepts
    `application/x-www-form-urlencoded` and `multipart/form-data`. Rules 1 to 4 still apply to it unchanged.
 
@@ -595,7 +607,7 @@ The public sign-in routes take no unsafe requests (`/auth/login` and `/auth/call
 the platform hosts the credential forms). An application that adds a public `POST` next to them
 (for example a sign-up form) applies the platform's CredentialCSRF rule with the same guard in its
 "public" mode: the provenance check as above, but a request with neither header passes, and the
-body must be JSON for every caller (Java: `CsrfGuard.publicForm`).
+body must be JSON for every caller (Java: `CsrfGuard.publicForm()`).
 
 ### 7.3 The `Context`
 
@@ -726,8 +738,8 @@ permission matching with wildcards; `Auth.require`; rate limit on the public rou
 refused outside test mode. Security-relevant assertions are mutation-checked (a deliberately
 broken check must fail a test).
 
-*Amended 2026-11-02 (ruling R2, section 7.2 rule 5; Go built in GU2, Java in GU3).* Form routes add these CSRF
-cases, each with the route registered as a form route (Go `httpfw.AcceptForms`) unless it says otherwise: an
+*Amended 2026-11-02 (owner ruling R2, section 7.2 rule 5; Go built in GU2, Java in GU3).* Form routes add these CSRF
+cases, each with the route registered as a form route (Go `httpfw.AcceptForms()`) unless it says otherwise: an
 `application/x-www-form-urlencoded` body and a `multipart/form-data` body pass with `Sec-Fetch-Site: same-origin`
 and with a matching `Origin`; both are refused `403 CROSS_ORIGIN_REQUEST` with `Sec-Fetch-Site: cross-site`, with a
 foreign `Origin`, and with neither header (the provenance rules run first and are unchanged); `text/plain`, a body
@@ -744,12 +756,12 @@ JSON) are not written; they are listed for when Go implements this contract.
 
 ## 12. Rulings
 
-Ruled on 2026-10-14, for the SPA amendments (4.4, 4.5): typed operations omit `null`s
+Ruled by the owner on 2026-10-14, for the SPA amendments (4.4, 4.5): typed operations omit `null`s
 while plain routes keep them, so `endSessionUrl` is omitted once `/auth/session` and `/auth/logout`
 are typed operations (MO); the client package section 4.5 refers to is `@flowcatalyst/api-runtime`
 (linked by path until published under the `@flowcatalyst` scope). Rulings 1 to 7 below were taken
-with the contract and **RULED on 2026-10-14** (confirmed as written; each stays
-reversible by a later ruling like any other).
+with the contract and **RULED by the owner on 2026-10-14** (confirmed as written; each stays
+reversible by a later owner ruling like any other).
 
 1. **No platform tokens in the session; no refresh** (6.4). Simplest correct choice for M4c:
    nothing to leak, nothing to rotate, no cross-replica refresh race. Cost: role changes and
@@ -760,7 +772,7 @@ reversible by a later ruling like any other).
 3. **`/auth/session` answers 200 with `authenticated: false`** rather than 401 (the Go design's
    sketch said 401): the SPA reads it at start without an error path, and a 401 there would be
    redirected by nothing anyway.
-4. **http only in `local` and `test`** (5.3): a loud warning is logged; start-up also fails
+4. **http only in `local` and `test`** (5.3): the owner asked for a loud warning; start-up also fails
    outside those environments, because a session cookie over http in any shared environment is a
    credential in clear text.
 5. **CSRF applies to `/auth/logout`** (the platform leaves its own logout unguarded): a forced
@@ -770,7 +782,7 @@ reversible by a later ruling like any other).
 7. **The `Context` gains `permissions`** (core contract section 3), because `authorize` steps see the
    `Context` and nothing else.
 
-Ruled on 2026-10-15 (G9 of `ui/u3.md`): a failed or rate-limited `/auth/login` shows
+Ruled by the owner on 2026-10-15 (G9 of `ui/u3.md`): a failed or rate-limited `/auth/login` shows
 the SPA's sign-in-failed page to a **browser navigation**, through the failure handler, with the new
 code `RATE_LIMITED`; the contract is extended for frontends only, APIs keep the envelope (4.1.1).
 
@@ -804,7 +816,7 @@ red before the fix: an interrupted first key read started the 5 second back-off)
 6. **F1 (done: fixed, not only checked)** a cancelled request must not cancel the shared key read or start its back-off; Java runs the read on its own virtual thread; an interrupted caller only stops waiting (its interrupt flag is kept).
 7. **I3 (done)**: the default limiter logs the same one-time WARN the first time a request carries `X-Forwarded-For`.
 
-**Known limits, not addressed** (security review items I4, I6, I9 and I10; decided to skip;
+**Known limits, not addressed** (security review items I4, I6, I9 and I10; owner decision to skip;
 the review report holds their text): recorded here so they are not mistaken for oversights.
 
 ## 15. Field workers (amendment 2026-11-03)
@@ -882,7 +894,7 @@ is checked as received (both implementations trimmed whitespace around it before
 - `htm` equals the request method (`htm_mismatch`);
 - `htu` equals `auth.public-base-url` + the request path, with no query or fragment (`htu_mismatch`).
   The `Host` header is never used. The path is the escaped path as received (Go:
-  `URL.EscapedPath`), and the comparison is exact;
+  `URL.EscapedPath()`), and the comparison is exact;
 - `ath` equals base64url(SHA-256(access token)) (`ath_mismatch`);
 - `jti` is present (a string of at most 256 characters, else `invalid_proof`) and not seen before
   (`replayed`). The replay cache is written last, only for a proof that passed every other check;
@@ -912,7 +924,7 @@ The application issues its own nonces:
   (the decoded value after `<kid>:`), the salt is empty (RFC 5869: a string of zero bytes), the
   output is 32 bytes. The MAC input is the ASCII bytes `fw-field-nonce` followed by the 8 bucket
   bytes. A valid nonce is exactly 24 bytes (32 characters) of canonical base64url ([token
-  spelling](/framework/specs/token-spelling/), added 2026-11-19: no `=`, `+`, `/` or whitespace); the 16 MAC bytes
+  spelling](token-spelling.md), added 2026-11-19: no `=`, `+`, `/` or whitespace); the 16 MAC bytes
   are compared in constant time, trying every configured key;
 - a nonce is valid when its bucket is the current or the previous one and its MAC verifies under
   the key derived from **any** configured cookie key, so key rotation does not break devices.
@@ -935,7 +947,7 @@ also needs the access token (`ath`), and is limited to the same method and URL.
 |---|---|
 | `principal` | `sub` (`fwu_...`) |
 | principal kind | `FIELD_WORKER` (core contract section 3, amended 2026-11-03) |
-| `client` | `client_identifier`. A field worker belongs to exactly one client, and the token names it. *Amended 2026-11-07 (early-adopter fixes A5; before, the selector was not consulted at all):* the application's client selector **is** consulted, with the worker as a principal that has no `clients`; when it names a client other than the worker's (by identifier or by `clt_` id) and other than `_platform`, the request is refused `403 CLIENT_NOT_PERMITTED` (with the `DPoP-Nonce`), the same answer a user of another client gets. `_platform` or the worker's own client leaves the token's client. The check runs before the field permission resolver |
+| `client` | `client_identifier`. A field worker belongs to exactly one client, and the token names it. *Amended 2026-11-07 (example-go fixes A5; before, the selector was not consulted at all):* the application's client selector **is** consulted, with the worker as a principal that has no `clients`; when it names a client other than the worker's (by identifier or by `clt_` id) and other than `_platform`, the request is refused `403 CLIENT_NOT_PERMITTED` (with the `DPoP-Nonce`), the same answer a user of another client gets. `_platform` or the worker's own client leaves the token's client. The check runs before the field permission resolver |
 | subject name | `name` (core contract section 3, amended 2026-11-07); also a user's `name` claim, when the token or session carries one |
 | `application` | `aud` |
 | `permissions` | the field permission mapping (below) |
@@ -1025,7 +1037,7 @@ the receiver.
 - The test identity provider (9) mints field access tokens: Go `authtest.Provider.FieldToken(claims)`,
   Java `TestOidcProvider.fieldToken(..)`. Defaults are a valid token for the application under test,
   and any claim can be overridden.
-- **A test device**: Go `authtest.NewFieldDevice`, Java `TestFieldDevice`. It holds an ES256 key,
+- **A test device**: Go `authtest.NewFieldDevice()`, Java `TestFieldDevice`. It holds an ES256 key,
   gives its `jkt`, and `Proof(method, url, nonce, token)` returns a valid proof, with options to
   break each rule. A helper fetches an application nonce from a first `401`.
 - `fieldRequest` mints `linked_principal_id` when the principal's `linkedPrincipalId` is set (Go
@@ -1034,7 +1046,7 @@ the receiver.
   headers for a route under test. It is refused unless `APP_ENV` is `test`. *Go:*
   `auth.Testing.FieldRequest(provider, device, method, path, auth.FieldPrincipal{})` (the provider and
   the device above, passed as the interfaces `auth.FieldTokenMinter` and `auth.FieldProofSigner`;
-  zero fields of the principal get defaults); `Testing.FieldNonce` returns a current application
+  zero fields of the principal get defaults); `Testing.FieldNonce()` returns a current application
   nonce without the 401 round trip, and `authtest.NonceFrom(header)` reads one from a response.
 
 ### 15.9 Conformance

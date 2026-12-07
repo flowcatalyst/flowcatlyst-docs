@@ -3,6 +3,7 @@ title: "Static assets and the SPA"
 description: "Normative contract: static assets and the SPA."
 sources:
   - "fw:docs/contracts/static-assets-and-spa.md"
+generated: true
 ---
 
 :::note[Source]
@@ -10,11 +11,11 @@ This page mirrors the framework contract `docs/contracts/static-assets-and-spa.m
 :::
 
 Status: written 2026-10-14, before any code, for the UI direction decided that day; rulings 2, 4 and
-5 of section 12 confirmed the same day (Nuxt UI SPA as
-the primary UI for the Java and Go frameworks; [`../handover.md`null, "UI direction").
+5 of section 12 confirmed by the owner the same day (Nuxt UI SPA as
+the primary UI for the Java and Go frameworks; [`../handover.md`](../handover.md), "UI direction").
 *Built in Java 2026-10-14 (MS, `framework-http`); amendments the build found are marked "Amended
 2026-10-14 (MS)".* *Built in Go 2026-10-15 (G3, `httpfw/spa`; `conformance/http/spa.json` passes; Go's default policy is the strict one). Java's default flipped to strict 2026-10-15 (G1 of `ui/u3.md`; the vector pins the strict default).* **Language-neutral**: Java (`framework-http`) builds it first and Go
-(`httpfw/spa`, [`../go/capabilities.md`null section 5) implements the same
+(`httpfw/spa`, [`../go/capabilities.md`](../go/capabilities.md) section 5) implements the same
 rules. Java names appear only where the Java shape is described.
 
 The reference is the FlowCatalyst platform's SPA handler as fixed on 2026-10-13
@@ -27,7 +28,7 @@ else is meant to answer as the platform answers.
 An application serves one built single-page application (Vite output: `index.html`, content-hashed
 files under `assets/`, a few unhashed files such as `favicon.ico`) next to its JSON API, from the
 same origin and the same process. The browser's sign-in, session and CSRF rules are those of
-[`sessions-and-login.md`](/framework/specs/sessions-and-login/); this contract is only about serving files.
+[`sessions-and-login.md`](sessions-and-login.md); this contract is only about serving files.
 
 - **The SPA is the router's fallback.** It is consulted only for a request whose **path matches no
   route** (http contract section 2). A path that matches a route with another method keeps the
@@ -46,22 +47,22 @@ same origin and the same process. The browser's sign-in, session and CSRF rules 
 
 ## 2. Declaring it
 
-Behaviour is code (ruled 2026-10-13); there is no configuration key for the SPA.
+Behaviour is code (owner ruling 2026-10-13); there is no configuration key for the SPA.
 
 ```java
 // Java. In a module's boot.
 routes.spa(Spa.classpath("fw-spa")      // or Spa.directory(Path.of("web/dist")) for development
     .prefix("/")                         // default "/"
     .apiPrefix("runtime")                // extra API prefixes (section 5); usually none are needed
-    .build);                           // reads and indexes the files (section 3)
+    .build());                           // reads and indexes the files (section 3)
 ```
 
 *Amended 2026-10-14 (MS), the Java shape as built:* `Spa.classpath(root)` (the context class
 loader, else the framework's) and `Spa.classpath(root, loader)`; `Spa.directory(path)`; on the
 builder `prefix`, `apiPrefix` (one segment each), `assetsDirectory` (default `assets`), `maxFiles`,
-`maxBytes`, `contentSecurityPolicy(Csp.baseline | Csp.strict(hashes...))`; `Routes.spa(spa)`. The
+`maxBytes`, `contentSecurityPolicy(Csp.baseline() | Csp.strict(hashes...))`; `Routes.spa(spa)`. The
 not-built rule of section 3 needs `APP_ENV`: `Routes` is created with the environment
-(`new Routes(environment)`; the HTTP module passes `Config.environment`); `new Routes` knows no
+(`new Routes(environment)`; the HTTP module passes `Config.environment()`); `new Routes()` knows no
 environment and treats a missing `index.html` as a start-up problem. Builder misuse (a malformed
 prefix or segment, a limit below 1, a malformed script hash) is `IllegalArgumentException`; what the
 files and routes cause is a start-up problem.
@@ -104,7 +105,7 @@ on disk or on the classpath per request.
   have answered gets `404` with the plain-text body `Frontend not built into this application. Run
   the web build (pnpm --dir web build) and rebuild.\n`, `Cache-Control: no-store`. In any other
   environment it is a **start-up problem**: a deployment without its UI must not start and look
-  healthy (principle: never skip silently).
+  healthy (owner principle: never skip silently).
 
 ## 4. Answering a request
 
@@ -237,21 +238,21 @@ The table is fixed so Java and Go answer the same bytes (the JDK's and Go's MIME
 
 ## 7. Content-Security-Policy
 
-- **Strict (the default, amended 2026-10-14 after U0):** the policy of [`../go/ui.md`null section 9 (`default-src
+- **Strict (the default, amended 2026-10-14 after U0):** the policy of [`../go/ui.md`](../go/ui.md) section 9 (`default-src
   'self'`, `script-src 'self'` plus the hashes the application passes for its inline snippets,
   `style-src 'self'`, `img-src 'self' data:`, `font-src 'self'`, `connect-src 'self'`,
   `frame-ancestors 'none'`, `base-uri 'none'`, `form-action 'self'`, `object-src 'none'`), with
-  `Cross-Origin-Opener-Policy: same-origin` and `Permissions-Policy: camera=, microphone=,
-  geolocation=`. Java: `.contentSecurityPolicy(Csp.strict("sha256-..."))`, or, without that call,
+  `Cross-Origin-Opener-Policy: same-origin` and `Permissions-Policy: camera=(), microphone=(),
+  geolocation=()`. Java: `.contentSecurityPolicy(Csp.strict("sha256-..."))`, or, without that call,
   the hashes of **`csp-hashes.json`** (below).
-- **`csp-hashes.json` (2026-10-16, additive).** The `flowcatalystUi` Vite plugin writes
+- **`csp-hashes.json` (2026-10-16, additive).** The `flowcatalystUi()` Vite plugin writes
   `{"scriptHashes": ["sha256-..."]}` beside the built `index.html`, one hash per inline script of
   every html page of the bundle (the colour-mode snippet, and anything else inline). A server reads
   it when its SPA has no policy of its own: Java `Spa` uses `Csp.strict(<those hashes>)` as its
   default, never serves the file (a request for it is the usual `404`), and a file that is not that
   shape (not JSON, no `scriptHashes` array, a value that is not `sha256-`, `sha384-` or `sha512-` and
   base64) is a start-up problem. A policy passed in code (`contentSecurityPolicy(...)`) replaces the
-  file entirely, `Csp.baseline` included. Without the file the default is `Csp.strict` with no
+  file entirely, `Csp.baseline()` included. Without the file the default is `Csp.strict()` with no
   hashes, as before. `SpaTesting.assertServesBuild` fails when an inline script of `index.html` is
   not allowed by the `script-src` actually served (naming the hash to use), so a stale file or a
   hand-copied hash cannot pass the application's tests. Go (since 2026-10-18, G5c) reads it the same
@@ -260,13 +261,13 @@ The table is fixed so Java and Go answer the same bytes (the JDK's and Go's MIME
 - **Baseline (opt-in, in code):** the platform's policy, which restricts framing, plugins and
   `<base>` only: `frame-ancestors 'none'; object-src 'none'; base-uri 'self'`. It does not restrict
   scripts, styles or connections; an application whose pages cannot run under strict chooses it.
-- **Why strict is the default.** It was ruled (2026-10-14) that strict becomes the default if U0
-  shows Nuxt UI runs under it. U0 ([`../ui/u0.md`null, commit 48a545b) verified it in
+- **Why strict is the default.** The owner ruled (2026-10-14) that strict becomes the default if U0
+  shows Nuxt UI runs under it. U0 ([`../ui/u0.md`](../ui/u0.md), commit 48a545b) verified it in
   Chromium under Playwright: the gallery (dashboard shell, modals, slideovers, popovers, menus, forms,
   tables, date inputs, toasts, both colour modes) produced no `securitypolicyviolation`, no console
   message about the policy and no request to another origin, with exactly the policy above, one
   script hash and no style source besides `'self'`. Firefox and WebKit were not run.
-- **Conditions.** The result holds only for an SPA that (1) is built with the `flowcatalystUi` Vite
+- **Conditions.** The result holds only for an SPA that (1) is built with the `flowcatalystUi()` Vite
   plugin from `@flowcatalyst/ui`, which turns Nuxt UI's runtime colour styles and `vaul-vue`'s
   injected styles into a stylesheet at build time and writes the colour-mode snippet into
   `index.html`; and (2) sets Zod to `jitless` (`z.config({ jitless: true })`) before any schema is
@@ -276,7 +277,7 @@ The table is fixed so Java and Go answer the same bytes (the JDK's and Go's MIME
   from `@flowcatalyst/ui/csp`; Java reads it from `csp-hashes.json` (above), or the application passes it to the Spa builder (a hash left out is a blocked snippet; `SpaTesting` catches it). Components
   known to break the policy (`UBanner` with an `id`, `USplitter`) are forbidden by the package's lint.
 - **Flipped 2026-10-15 (Java; Go had it from G3):** the `Spa` builder's default is
-  `Csp.strict` with no script hashes, and the baseline is the explicit opt-in (`Csp.baseline`).
+  `Csp.strict()` with no script hashes, and the baseline is the explicit opt-in (`Csp.baseline()`).
   An SPA with the colour-mode snippet passes its hash. **BREAKING** for an application that relied
   on the baseline default: its inline scripts, styles or cross-origin requests are now refused by
   the browser until it passes hashes or opts back in. `conformance/http/spa.json` pins the default
@@ -362,8 +363,8 @@ left out of the headers, the body's length recorded instead).*
 
 ## 12. Rulings
 
-Rulings 2, 4 and 5 were confirmed on 2026-10-14; the others were taken here and the
-may be reversed them.
+Rulings 2, 4 and 5 were confirmed by the owner on 2026-10-14; the others were taken here and the
+owner may reverse them.
 
 1. **The SPA is the router's fallback**, not a wildcard route; the http contract keeps "no
    wildcards".
@@ -378,11 +379,11 @@ may be reversed them.
    conditions of section 7); the baseline is the opt-in. *Owner, 2026-10-14: the strict policy
    becomes the default if U0 shows Nuxt UI runs under it.* The Java `Spa` default was flipped
    2026-10-15 (section 7).
-6. **No compression** (no precompressed `.br`/`.gz` siblings, as [`../go/ui.md`null section 9
+6. **No compression** (no precompressed `.br`/`.gz` siblings, as [`../go/ui.md`](../go/ui.md) section 9
    sketched): compression is outside the http contract; a proxy or CDN compresses. Both
    implementations leave it out so they answer the same bytes.
-   *Amended 2026-11-02 (ruling R3):* the SPA handler still does not compress; the Go
-   server-rendered UI module has an opt-in compressor ([`server-rendered-ui.md`](/framework/specs/server-rendered-ui/)
+   *Amended 2026-11-02 (owner ruling R3):* the SPA handler still does not compress; the Go
+   server-rendered UI module has an opt-in compressor ([`server-rendered-ui.md`](server-rendered-ui.md)
    section 12), off by default, for deployments behind a proxy that does not compress (an AWS ALB).
 
 ## 13. Out of scope

@@ -3,6 +3,7 @@ title: "Checked SQL (generated typed queries)"
 description: "Normative contract: checked SQL (generated typed queries)."
 sources:
   - "fw:docs/contracts/checked-sql.md"
+generated: true
 ---
 
 :::note[Source]
@@ -46,7 +47,7 @@ UPDATE orders SET status = :status, version = :new_version
   parameter, and neither is a `:name` inside a string literal, a quoted identifier, a
   dollar-quoted string or a comment. Parameters become `?` in the executed text; the generated
   code holds that text as a constant. A literal `?` is an error (the jsonb `?` operator is
-  written `jsonb_exists`), as is a second statement; one trailing `;` is dropped.
+  written `jsonb_exists()`), as is a second statement; one trailing `;` is dropped.
 - Between the `-- name:` line and the SQL, comment lines are the method's documentation, except
   the two declaration forms: `-- param: <name> [?] [enum] [<type>]` (section 2) and
   `-- column: <name> [!|?] [enum] [<type>]` (the override of a result column, written beside the
@@ -90,8 +91,8 @@ run time: a null read there throws `IllegalStateException` naming the query and 
 **Typed values:** `AS "col: com.acme.X"` and `-- param: <name> com.acme.X` map a column or
 parameter to an application type. `X` is a record with exactly one component, named `value`, of
 the Java type the column maps to (a typed id such as `record OrderId(String value)`); generated
-code calls `new X(...)` and `x.value`. An enum is written `enum com.acme.X` and stored as its
-`name` in a text column; generated code calls `X.valueOf(...)` and `x.name`. The generator
+code calls `new X(...)` and `x.value()`. An enum is written `enum com.acme.X` and stored as its
+`name()` in a text column; generated code calls `X.valueOf(...)` and `x.name()`. The generator
 never loads application classes: `javac` checks the generated calls when the project compiles.
 Overrides combine: `AS "col?: com.acme.X"`.
 
@@ -124,7 +125,7 @@ For `OrderQueries.sql`, one `final class OrderQueries` in the matching package, 
 `:exec`); the spacing is always this, whatever the file's, so the text starts as a query sqlc
 generates for Go does. The comment lines between the name line and the SQL (the documentation,
 `-- param:`, `-- column:`) are not in the text. The statement tracer names a statement by this line
-(the tracing specification, sections 6.4 and 15; see [Tracing and logging](/framework/core/tracing-and-logging/)): the span is `db findOrder` and the `query` label
+([tracing](/framework/specs/tracing/) sections 6.4 and 15): the span is `db findOrder` and the `query` label
 `findOrder`, not the statement's first keyword. `generate` and `check` describe the text with its
 name line, so what is checked is what runs. The tracer takes a name of up to 100 characters and the
 generator sets no limit on a query name's length: a longer one is named `OTHER`.

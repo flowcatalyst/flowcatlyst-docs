@@ -247,7 +247,16 @@ export const sections = [
 			{ label: 'Tutorials', items: q('framework/tutorials', ['orders', 'support-tickets'], 'A worked service.', ['fw:go/orders-showcase.md'], 'mdx') },
 			{
 				label: 'Specifications',
-				items: q('framework/specs', ['core', 'config-and-code', 'database-and-redis', 'locks', 'object-stores', 'partitions', 'write-path', 'checked-sql', 'background-and-metrics', 'secrets', 'client-settings', 'flags', 'measure', 'http', 'http-client', 'rate-limiting', 'static-assets-and-spa', 'openapi', 'sessions-and-login', 'token-spelling', 'admin', 'platform-config', 'flowcatalyst', 'push', 'i18n', 'server-rendered-ui'], 'Normative, language-neutral framework contract.', ['fw:docs/contracts/*.md']),
+				items: q('framework/specs', [
+					'core', 'config-and-code', 'database-and-redis', 'migrations', 'locks', 'object-stores',
+					'partitions', 'write-path', 'checked-sql', 'long-running-operations',
+					'background-and-metrics', 'tracing', 'secrets', 'data-protection', 'tenant-lifecycle',
+					'client-settings', 'flags', 'measure',
+					'http', 'http-client', 'rate-limiting', 'resilience', 'static-assets-and-spa',
+					'openapi', 'mcp', 'sessions-and-login', 'token-spelling', 'admin', 'admin-ui',
+					'platform-config', 'flowcatalyst', 'push', 'mail', 'document-links', 'metering',
+					'i18n', 'server-rendered-ui', 'application-template', 'build', 'go-build', 'rust-build',
+				], 'Normative, language-neutral framework contract.', ['fw:docs/contracts/*.md']),
 			},
 			p('framework/conformance', 'Conformance vectors', 'How the vectors work (Java writes, others compare) and how to add one.', ['fw:conformance/README.md']),
 		],

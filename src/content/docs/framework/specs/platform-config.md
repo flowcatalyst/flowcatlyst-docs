@@ -3,6 +3,7 @@ title: "Platform config in the framework (secrets driver and admin pages)"
 description: "Normative contract: platform config in the framework (secrets driver and admin pages)."
 sources:
   - "fw:docs/contracts/platform-config.md"
+generated: true
 ---
 
 :::note[Source]
@@ -75,15 +76,15 @@ values of the clients it may act for. Nothing else is needed on the platform sid
 ## 3. The `platform` secrets driver
 
 Lives in **`framework-flowcatalyst`** (it needs `PlatformClient`; `framework-core` cannot depend on it).
-`SecretStores.platform` in core stays, and now fails at start-up with a message pointing at the new
+`SecretStores.platform()` in core stays, and now fails at start-up with a message pointing at the new
 class, because core cannot construct it.
 
 ```java
-SecretsModule.builder
-    .store("platform", PlatformSecrets.store)            // section "secrets", cache 5 min
-    .store("platform-ftp", PlatformSecrets.store.section("ftp").withCache(CachePolicy.of(Duration.ofMinutes(1), 1000)))
+SecretsModule.builder()
+    .store("platform", PlatformSecrets.store())            // section "secrets", cache 5 min
+    .store("platform-ftp", PlatformSecrets.store().section("ftp").withCache(CachePolicy.of(Duration.ofMinutes(1), 1000)))
     .defaultStore("platform")
-    .build
+    .build()
 ```
 
 **Mapping.** `SecretRef` name `n` for client `c` is the platform property `(application, section, n)` at
@@ -125,7 +126,7 @@ used for invalidation in this version (it would need a second call per lookup). 
   when the store throws `SecretStoreException` (platform down, `5xx`, network), the last found value is served for that
   long past its TTL, with a WARN naming store, client and secret (never the value). It never applies to `NotFound` or
   `Refused`: those drop the entry. While the store keeps failing every lookup after the TTL tries the store once before
-  falling back (there is no negative cache). `CachePolicy.none` has no cache and so no stale value.
+  falling back (there is no negative cache). `CachePolicy.none()` has no cache and so no stale value.
 - **Admin writes evict.** The admin page's set and delete drop the entry for that (client, name) from every secret store
   of the application's `SecretResolver` (`evictEverywhere`), when a secrets module is installed; otherwise there is nothing
   to do.
@@ -133,7 +134,18 @@ used for invalidation in this version (it would need a second call per lookup). 
 **Logging.** Store name, client and secret name at most, DEBUG on success; never a value, never a
 response body. `Secret` keeps its redacted `toString`.
 
-**When the platform is disabled** (`PlatformClient.isEnabled` false) start-up of a store that is
+**Writing (added 2026-12-03, Go; Java not yet).** The driver can also set a secret, for
+[data protection](/framework/specs/data-protection/) (a client's key ring, and the marker of a destroyed key): the
+set call of section 2 at the client's scope with `valueType` `SECRET` and no description, as the
+application's service account and with no `X-On-Behalf-Of` (the driver acts as the application). In
+Go it is `PlatformClient.SetConfigSecret` behind the optional `secrets.Writer` of the secrets
+contract (section 4, "Writing a secret"). Any failure (`403`, `404 Client_NOT_FOUND`, a `400`, a
+`5xx`, the network) is a `SecretStoreException` / `*secrets.StoreError` naming the store, client and
+secret, never the value or a response body; a client that is neither a platform client id nor an
+identifier is refused without a call. The stored client id in the answer is learned as for a reveal.
+The platform has no "create only if absent" on this call yet (data-protection contract section 15).
+
+**When the platform is disabled** (`PlatformClient.isEnabled()` false) start-up of a store that is
 configured fails with the same message as any other platform feature.
 
 ## 4. The admin section `platform-config`
@@ -260,7 +272,7 @@ module, are shown on the value field. **Names**: the form's property rule is `Se
 - **Against a real platform** (isolated `fcdev`, as in `go/g77-real-platform.md`): set a per-client
   secret in the admin page, resolve it with `SecretResolver`, rotate it, evict, resolve again.
 
-## 7. Rulings taken (defaults applied; to be confirmed)
+## 7. Rulings taken (defaults applied; owner to confirm)
 
 1. The secrets driver maps a name to a **per-client** property in section `secrets`, no global fallback.
 2. `reveal` is its own permission, not part of `manage`, and a `POST`.
@@ -281,7 +293,7 @@ real-platform run are not.
 Differences from the text above, and why:
 
 1. **`clientId` and the signed-in user's clients** (rewritten 2026-10-25). `Context` carries one client, not the user's
-   list (the auth module's `Principal.clients` is not reachable from a handler), so the rule of section 4 applies:
+   list (the auth module's `Principal.clients()` is not reachable from a handler), so the rule of section 4 applies:
    `all-clients` permission, else the context's own client. `CLIENT_FORBIDDEN` exists again, with no platform call. The
    platform's own refusal (`REJECTED`, for example `403 CLIENT_NOT_AVAILABLE`) still arrives as before, as the second check.
    The users section still passes `clientId` on without such a check; only this section confines it.
@@ -295,15 +307,15 @@ Differences from the text above, and why:
    not included). The platform returns the whole list, the filter is applied here.
 5. **The driver takes a client id or a client identifier** (amended 2026-10-23, after the platform started resolving
    both): a `ClientId` that matches neither `clt_[A-Za-z0-9]{1,60}` nor a slug is `Refused` without a call; an
-   application that names its clients by code (`acme`, `globex`) passes the code through unchanged. An empty `value` in a `200` is an undecodable answer.
+   application that names its clients by code (`acme`, `acme`) passes the code through unchanged. An empty `value` in a `200` is an undecodable answer.
 6. **Core changes**: `SecretStores.cached` became public so the driver outside core can use the cache; the placeholder
-   `SecretStores.platform` still exists and fails start-up naming `PlatformSecrets.store`.
+   `SecretStores.platform()` still exists and fails start-up naming `PlatformSecrets.store()`.
 7. The failure cause of a driver error is dropped (a decoder's message can quote what it read); the message is the
    `PlatformException`'s, which holds the status and the platform's code only.
 
 ### Amendments of 2026-10-25
 
-Approved fixes, with the platform side (section 2: `X-On-Behalf-Of`, strict not-found codes, linked-client
+Owner-approved fixes, with the platform side (section 2: `X-On-Behalf-Of`, strict not-found codes, linked-client
 confinement, stored `clientId` in answers, `***` refused as a secret value) implemented in parallel.
 
 - **F1 Client confinement and on-behalf-of** (sections 2 and 4). `CLIENT_FORBIDDEN`, the `all-clients` permission,

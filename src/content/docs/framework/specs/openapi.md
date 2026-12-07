@@ -3,6 +3,7 @@ title: "Typed operations and the OpenAPI document"
 description: "Normative contract: typed operations and the OpenAPI document."
 sources:
   - "fw:docs/contracts/openapi.md"
+generated: true
 ---
 
 :::note[Source]
@@ -10,9 +11,9 @@ This page mirrors the framework contract `docs/contracts/openapi.md` and is norm
 :::
 
 Status: written 2026-10-14, before any code, for the UI direction decided that day (Nuxt UI SPA as
-the primary UI for the Java and Go frameworks; [`../handover.md`null, "UI direction").
-*Built in Java with MO (2026-10-14); amendments found by the build are marked (MO). Built in Go with G3 (2026-10-15, `httpfw/openapi`, `httpfw/validate`): the three vectors of section 10 pass byte for byte; Go's differences are listed in [`../go/milestones.md`null under "G3 as built" (a pointer field needs `omitzero`; `int`, unsigned and `float32` are refused; the declaration is `Declared.Operations` and the command a `fw` declaration-phase command).* The **document rules** (sections 4 to 9) are language-neutral: the Java
-emitter (`framework-http`) and the Go emitter (`httpfw`, [`../go/capabilities.md`null
+the primary UI for the Java and Go frameworks; [`../handover.md`](../handover.md), "UI direction").
+*Built in Java with MO (2026-10-14); amendments found by the build are marked (MO). Built in Go with G3 (2026-10-15, `httpfw/openapi`, `httpfw/validate`): the three vectors of section 10 pass byte for byte; Go's differences are listed in [`../go/milestones.md`](../go/milestones.md) under "G3 as built" (a pointer field needs `omitzero`; `int`, unsigned and `float32` are refused; the declaration is `Declared.Operations` and the command a `fw` declaration-phase command).* The **document rules** (sections 4 to 9) are language-neutral: the Java
+emitter (`framework-http`) and the Go emitter (`httpfw`, [`../go/capabilities.md`](../go/capabilities.md)
 section 5, decision 18) produce the same document for the same API, checked by a shared conformance
 vector (section 10). The **declaration API** (sections 2 and 3) is described in its Java shape; Go's
 shape is in the Go capabilities page and follows the same rules.
@@ -33,7 +34,8 @@ operations declared in code (descriptors: method, pattern, id, parameters, body,
    -> the server decodes and validates again (http contract section 7) and stays the authority
 ```
 
-**Declared in code** (ruled 2026-10-13). Operations are values the application writes; the document is a by-product
+**Declared in code** (owner ruling 2026-10-13: behaviour in code, no YAML; house rule: no annotation
+scanning for wiring). Operations are values the application writes; the document is a by-product
 and is never edited by hand. There is no spec-first generation and no runtime validation of
 responses against the document.
 
@@ -46,20 +48,20 @@ streams, application routes that are not JSON).
 ```java
 // Values, written once (names are a sketch; final at build).
 static final PathParam<String> ID = PathParam.string("id");
-static final QueryParam<@Nullable String> CLIENT = QueryParam.string("clientId").optional;
+static final QueryParam<@Nullable String> CLIENT = QueryParam.string("clientId").optional();
 
 static final Operation<NoBody, IngestionList> LIST =
     Operation.get("/api/v1/ingestions", IngestionList.class)
         .id("listIngestions").summary("List ingestions").tag("ingestions")
-        .query(CLIENT).requiresContext.permission(MANAGE)
-        .build;
+        .query(CLIENT).requiresContext().permission(MANAGE)
+        .build();
 
 static final Operation<IngestionBody, IngestionView> CREATE =
     Operation.post("/api/v1/ingestions", IngestionBody.V, IngestionView.class)   // body type from the Validator
         .id("createIngestion").summary("Create an ingestion").tag("ingestions")
-        .status(201).requiresContext.permission(MANAGE)
+        .status(201).requiresContext().permission(MANAGE)
         .error(409, "CODE_TAKEN", "the client already has an ingestion with that code")
-        .build;
+        .build();
 ```
 
 | Part | Rule |
@@ -68,33 +70,33 @@ static final Operation<IngestionBody, IngestionView> CREATE =
 | `id` | required; `[a-z][A-Za-z0-9]*` (it becomes the TypeScript function name); unique in the application |
 | `summary`, `description`, `tag`s | optional text; tags `[a-z][a-z0-9-]*` |
 | path parameters | every `{name}` in the pattern is declared with a type (`PathParam.string`, `.integer`, `.longInt`, `.enumOf(Class)`); a declared name missing from the pattern, or a pattern name not declared, is a start-up problem |
-| query parameters | declared with a type; required unless `.optional` (then `@Nullable`) or `.defaultValue(v)`; `.list` for a repeated parameter (`?status=A&status=B`) |
+| query parameters | declared with a type; required unless `.optional()` (then `@Nullable`) or `.defaultValue(v)`; `.list()` for a repeated parameter (`?status=A&status=B`) |
 | request body | given by a `Validator<B>` (http contract section 7), so decoding, validation and the schema have one source; `GET` and `DELETE` operations have none (`NoBody`) |
-| response | a record class, `NoBody` (then the status is `204`), or a generic record through a type token (`new TypeRef<CursorPage<IngestionView>> {}`); never a `Map`, a bare list or a primitive at the top level |
+| response | a record class, `NoBody` (then the status is `204`), or a generic record through a type token (`new TypeRef<CursorPage<IngestionView>>() {}`); never a `Map`, a bare list or a primitive at the top level |
 | `status` | the success status, one per operation: `200` by default, `201`, `202` or `204` (`204` if and only if the response is `NoBody`) |
 | `error(status, code, message)` | an expected failure; documents the status (and the code in its description). Repeatable |
-| `requiresContext` | as `RouteOptions.requiresContext`; documents the security schemes (section 7) and the statuses section 6 implies |
-| `permission(p)` | the permission the `Context` must hold (core contract section 3 matching); enforced by `framework-http` with `Context.hasPermission` (`403 FORBIDDEN`, the same answer as `Auth.require`); implies `requiresContext`; emitted as `x-fw-permission` |
-| `operatorsOnly()` | the operation is for platform operators only, in addition to its permission (admin contract section 3a): after the 401 and the permission check a `Context` whose tier is not exactly `ANCHOR` gets `403 FORBIDDEN` "this is for platform operators only", before the request is read; implies `requiresContext`; emitted as `x-fw-operators-only: true` (absent otherwise). Go `Builder.OperatorsOnly()` |
+| `requiresContext()` | as `RouteOptions.requiresContext()`; documents the security schemes (section 7) and the statuses section 6 implies |
+| `permission(p)` | the permission the `Context` must hold (core contract section 3 matching); enforced by `framework-http` with `Context.hasPermission` (`403 FORBIDDEN`, the same answer as `Auth.require`); implies `requiresContext()`; emitted as `x-fw-permission` |
+| `operatorsOnly()` | the operation is for platform operators only, in addition to its permission (admin contract section 3a): after the 401 and the permission check a `Context` whose tier is not exactly `ANCHOR` gets `403 FORBIDDEN` "this is for platform operators only", before the request is read; implies `requiresContext()`; emitted as `x-fw-operators-only: true` (absent otherwise). Go `Builder.OperatorsOnly()` |
 
 *Amended by the build (MO):*
 
 - Factories, as built: `Operation.get(pattern, Class|TypeRef)`, `delete(...)` the same, `post`,
   `put`, `patch(pattern, Validator, Class|TypeRef)`, and a body-less `post(pattern, Class|TypeRef)`
   (logout): a body sent to a body-less operation is not read. `id`, `summary`, `description`,
-  `tag(...)`, `path(...)`, `query(...)`, `status`, `requiresContext`, `permission`, `error`, `build`.
-- `build` never throws for a descriptor mistake (a missing or malformed id, a bad tag, a malformed
+  `tag(...)`, `path(...)`, `query(...)`, `status`, `requiresContext()`, `permission`, `error`, `build()`.
+- `build()` never throws for a descriptor mistake (a missing or malformed id, a bad tag, a malformed
   pattern, a path parameter missing from the pattern or a pattern name not declared, a parameter
   declared twice, a success status other than 200, 201, 202 and 204, `204` without `NoBody` or
   `NoBody` with another status, an error status outside 400 to 599, an error code not
   `[A-Z][A-Z0-9_]*`, an error declared twice or without a message, a blank permission). They are
-  listed by `Operation.problems` and reported as start-up problems when the route table is
+  listed by `Operation.problems()` and reported as start-up problems when the route table is
   compiled and as dump problems by the `openapi` command, so a static field never fails class
   initialisation.
 - Parameters: `PathParam.string|integer|longInt(name)`, `PathParam.enumOf(name, Class)`;
   `QueryParam.string|integer|longInt|bool(name)`, `QueryParam.enumOf(name, Class)`, then at most one
-  of `.optional` (`QueryParam<@Nullable T>`), `.defaultValue(v)` (documented as the schema's
-  `default`) or `.list` (`QueryParam<List<T>>`, empty when absent). Query names match
+  of `.optional()` (`QueryParam<@Nullable T>`), `.defaultValue(v)` (documented as the schema's
+  `default`) or `.list()` (`QueryParam<List<T>>`, empty when absent). Query names match
   `[A-Za-z][A-Za-z0-9_.-]*`. A missing required value is `REQUIRED: is required`, a bad one `INVALID:
   ...`, all parameter errors in one `400 VALIDATION`.
 - The response may also be a sealed interface (a union), not only a record.
@@ -112,9 +114,9 @@ OpenApi.info(app, "ingest-control-plane", "1");      // once per application: ti
 // boot(App app)
 routes.bind(CREATE, request -> {
   String id = ids.generate("ing");
-  return switch (store.create(id, request.body)) {
+  return switch (store.create(id, request.body())) {
     case TAKEN -> Outcome.failed(409, "CODE_TAKEN", "the client already has an ingestion with that code");
-    case DONE -> Outcome.ok(store.find(id).orElseThrow);
+    case DONE -> Outcome.ok(store.find(id).orElseThrow());
   };
 });
 ```
@@ -123,19 +125,19 @@ routes.bind(CREATE, request -> {
 handler, RouteOptions)` for route middleware (options that require a context on an operation that
 does not are a start-up problem: the document would call it public). The HTTP module's `Routes` is
 given every declared operation (`Routes.declare`, from `OpenApi.operations(lookup)`); a table built by
-hand in a test (`new Routes`) that is never given declarations does not check that bound
+hand in a test (`new Routes()`) that is never given declarations does not check that bound
 operations were declared. Order of the checks on a request: the permission (`403`), then every
 parameter (one `400`), then the body (`415`, `400`), then the handler, so a caller without the
 permission learns nothing about the body rules.
 
 - `OperationHandler<B, R>` is `Outcome<R> handle(OperationRequest<B> request) throws Exception`.
-  `OperationRequest<B>` gives `body` (decoded and validated), `path(PathParam<T>)`,
-  `query(QueryParam<T>)`, `context`, and `raw` (the `Request`, for headers).
+  `OperationRequest<B>` gives `body()` (decoded and validated), `path(PathParam<T>)`,
+  `query(QueryParam<T>)`, `context()`, and `raw()` (the `Request`, for headers).
 - `Outcome<R>` is a **sealed result** (house rule): `Outcome.Ok<R>` (the value, optional extra
   headers such as `Location` or `Set-Cookie`) or `Outcome.Failed<R>` (a `ServiceError`, so a
   `UseCaseError` passes straight through; `Outcome.failed(status, code, message)` builds one). Throwing `HttpException` still works and maps as before.
   *As built (MO):* `Outcome.ok(value)` returns `Outcome.Ok`, whose `header(name, value)` appends (two
-  `Set-Cookie`s are fine); `Outcome.noContent` for a `NoBody` response; `Outcome.failed(error)` and
+  `Set-Cookie`s are fine); `Outcome.noContent()` for a `NoBody` response; `Outcome.failed(error)` and
   `failed(status, code, message[, details])` (status 400 to 599).
 - Start-up problems, collected as usual: a declared operation that is not bound; a bound operation
   that was not declared; an operation bound twice; two operations with one id; the route rules of
@@ -147,7 +149,7 @@ permission learns nothing about the body rules.
   `null` is left out of the JSON (Jackson `NON_NULL` on the typed-operation writer only; plain
   routes and `Response.json` keep writing `null`, unchanged). This matches the Go emitter
   (`omitzero`), the session JSON (sessions contract section 6.1) and the document (section 5).
-  *As built (MO):* the typed-operation mapper is `Json.operationMapper`: `Json.mapper`'s
+  *As built (MO):* the typed-operation mapper is `Json.operationMapper()`: `Json.mapper()`'s
   strictness, `NON_NULL` for record components, `BigDecimal` written as a string (read from a string
   or a number), `Duration` as ISO-8601, and the context id types (`ClientId`, `PrincipalId`,
   `ApplicationCode`, `CorrelationId`) as plain strings (Jackson would otherwise write `{"value":
@@ -231,7 +233,7 @@ for the same reason Jackson uses it; it is not wiring and never scans the classp
 | `LocalDate` | `{"type": "string", "format": "date"}` | `string` | `civil.Date`-like value type |
 | `Duration` | `{"type": "string", "format": "duration"}` (ISO-8601 `PT5M`: Jackson 3.2's default, `WRITE_DURATIONS_AS_TIMESTAMPS` off) | `string` | a duration value type |
 | `UUID` | `{"type": "string", "format": "uuid"}` | `string` | `uuid.UUID` |
-| an `enum` | `{"type": "string", "enum": [names in declaration order]}` | a literal union (`enums: "javascript"` gives an `as const` object) | a string type with `EnumValues` |
+| an `enum` | `{"type": "string", "enum": [names in declaration order]}` | a literal union (`enums: "javascript"` gives an `as const` object) | a string type with `EnumValues()` |
 | a record | `{"$ref": "#/components/schemas/<Name>"}` (5.2) | an object type | a struct |
 | a sealed interface | `{"$ref": ...}` to a `oneOf` component (5.3) | a union | an interface with registered variants |
 | `List<T>`, `Collection<T>` | `{"type": "array", "items": T}` | `Array<T>` | `[]T` |
@@ -239,7 +241,7 @@ for the same reason Jackson uses it; it is not wiring and never scans the classp
 | `Map<String, V>` | `{"type": "object", "additionalProperties": V}` | `Record<string, V>` (with `noPropertyAccessFromIndexSignature`) | `map[string]V` |
 | `JsonNode` | `{}` | `unknown` | `jsontext.Value` |
 | a framework value type (ids, `ClientId`) | its built-in schema (a `string`, with a `pattern` where the type has one) | `string` | its `SchemaProvider` |
-| an application value type | a schema registered in code: `OpenApi.schema(app, Money.class, Schema.string.pattern("^-?[0-9]+\\.[0-9]{2}$"))` | per the schema | `SchemaProvider` |
+| an application value type | a schema registered in code: `OpenApi.schema(app, Money.class, Schema.string().pattern("^-?[0-9]+\\.[0-9]{2}$"))` | per the schema | `SchemaProvider` |
 
 *Amended by the build (MO):* the framework value types are `ClientId` (`{"type": "string",
 "pattern": "^[A-Za-z0-9._-]{1,100}$"}`), `ApplicationCode` (`"pattern": "^[a-z][a-z0-9-]*$"`),
@@ -283,11 +285,11 @@ Jackson annotation the emitter does not understand (5.5).
   be wrong, and the SPA and its document ship together, so a closed response type costs nothing.
   (The platform's huma output had the same closed request schemas, and its SPA sent supersets that
   were refused; the generated, fully typed client of section 11 is what prevents that here.)
-- `@JsonIgnore`-free public methods named like getters (`getX`, `isX`) on a record are a dump
+- `@JsonIgnore`-free public methods named like getters (`getX()`, `isX()`) on a record are a dump
   problem: Jackson would serialise them as properties the walk does not see.
 - *Added (MO):* `OpenApi.property(app, Record.class, "component", schema)` replaces one property's
   schema (whether it is required still follows `@Nullable`), for a property with a fixed value
-  (`Schema.bool.constant(true)`), used by the session components (sessions contract 4.5). An
+  (`Schema.bool().constant(true)`), used by the session components (sessions contract 4.5). An
   override naming no component is a dump problem. `@JsonIgnore` on a record component is a dump
   problem (Jackson would drop the property).
 
@@ -308,7 +310,7 @@ a dump problem, because Jackson's wire form and the document would disagree.
 - `oneOf` in the order of `discriminator.mapping`'s sorted keys; each variant is a record component
   named `<Interface><Variant>` whose **first** property is the discriminator,
   `{"type": "string", "const": "<name>"}`, required.
-- The interface's own `@JsonIgnore` default methods (for example `Source.singleOwner`) are not
+- The interface's own `@JsonIgnore` default methods (for example `Source.singleOwner()`) are not
   properties and are ignored.
 - *Amended by the build (MO):* every `@JsonSubTypes.Type` needs an explicit `name` (Jackson's default
   for a nested class is not portable); `names` aliases, `defaultImpl` and `visible = true` are dump
@@ -384,7 +386,7 @@ from Jackson.
 ### 5.6 Proposed: constraints on the variants of a sealed interface (not built; 2026-10-16)
 
 **Status: proposed, from the first application's feedback (Camel feedback 2026-10-16, item b).**
-Nothing here is built; the a decision is pending.
+Nothing here is built; the owner decides.
 
 *What works today.* A sealed interface is a `oneOf` with a `discriminator` (5.3) and each variant is
 its own record component, so what a kind **requires** is already in the document: an `sftp` source
@@ -453,8 +455,8 @@ each pointing at it:
 | Status | Listed when |
 |---|---|
 | `400` | the operation has a body or any parameter (`VALIDATION`, `INVALID_JSON`) |
-| `401` | `requiresContext` (`UNAUTHENTICATED`) |
-| `403` | `requiresContext` (`FORBIDDEN`, `CLIENT_NOT_PERMITTED`, `CROSS_ORIGIN_REQUEST`) |
+| `401` | `requiresContext()` (`UNAUTHENTICATED`) |
+| `403` | `requiresContext()` (`FORBIDDEN`, `CLIENT_NOT_PERMITTED`, `CROSS_ORIGIN_REQUEST`) |
 | `413`, `415` | the operation has a body |
 | each `error(status, ...)` | declared; the codes are listed in the response's `description` (`"CODE_TAKEN: the client already has an ingestion with that code"`), one line per code, sorted |
 | `default` | always (everything else: `429`, `500`, `503`) |
@@ -475,9 +477,9 @@ callers authenticate:
   "__Host-fw_session"}` (the production name always, whatever the environment) and, when bearer
   tokens are accepted, `"bearer": {"type": "http", "scheme": "bearer", "bearerFormat": "JWT"}`;
 - an application's own resolver contributes its own (Java: `OpenApi.securityScheme(app, "basic",
-  SecurityScheme.httpBasic)`), for example the first application's fixed token and basic login.
+  SecurityScheme.httpBasic())`), for example the first application's fixed token and basic login.
 
-*As built (MO):* `SecurityScheme.cookie(name)`, `header(name)`, `bearer(format)` and `httpBasic`;
+*As built (MO):* `SecurityScheme.cookie(name)`, `header(name)`, `bearer(format)` and `httpBasic()`;
 scheme names match `[A-Za-z][A-Za-z0-9_-]*`, and one name contributed twice is a dump problem.
 `components.securitySchemes` is left out when nothing was contributed.
 
@@ -498,18 +500,18 @@ also contributes
 OpenAPI 3.1 refers to for `http` schemes. The member order is the one shown. Without field workers
 nothing changes, so the existing vectors in `conformance/openapi/` stay as they are. A context
 operation's `security` then lists `session`, `bearer`, `dpop`: the `dpop` entry sorts among "other
-schemes by name". Java adds `SecurityScheme.dpop` (record `Dpop`) to the public factories; Go
-adds `openapi.DPoP` (kind `DPoPToken`). Both are usable by an application that resolves field
+schemes by name". Java adds `SecurityScheme.dpop()` (record `Dpop`) to the public factories; Go
+adds `openapi.DPoP()` (kind `DPoPToken`). Both are usable by an application that resolves field
 tokens itself. Each language has a test that pins the exact JSON above in a field-enabled
 document.
 
 *As built (2026-11-03):* Java contributes `dpop` from `AuthModule.register` when
 `Builder.fieldWorkers` was set. Go writes the document in the declare phase, before `Build` sees
-`auth.FieldWorkers`, so the application also passes `auth.DeclareFieldWorkers` to `auth.Declare`;
+`auth.FieldWorkers`, so the application also passes `auth.DeclareFieldWorkers()` to `auth.Declare`;
 `Build` fails, naming both, when only one of the two is given. The `description` text is fixed in
 the emitter (the factories take no arguments).
 
-An operation that `requiresContext` gets `security` listing every contributed scheme (each as its
+An operation that `requiresContext()` gets `security` listing every contributed scheme (each as its
 own alternative); a public operation gets none. An operation that requires a context when no
 scheme was contributed is a dump problem ("say how callers authenticate").
 
@@ -536,9 +538,9 @@ scheme was contributed is a dump problem ("say how callers authenticate").
 - `framework-http` claims **`openapi`**: `java -jar app.jar openapi` writes the document to standard
   output; `openapi --out web/openapi.json` writes the file. Every dump problem is collected and
   printed, exit code 1. *Amended by the build (MO):* `framework-http` has no module, so it provides
-  the command (`OpenApi.command`) and the HTTP server module (`JettyHttpModule`, id `http`) claims
+  the command (`OpenApi.command()`) and the HTTP server module (`JettyHttpModule`, id `http`) claims
   it: every application that serves HTTP has it. Any other argument prints the usage, exit code 2.
-  Tools and tests get the declarations without a command through core's `AppBuilder.declarations`
+  Tools and tests get the declarations without a command through core's `AppBuilder.declarations()`
   (register only); `OpenApi.document(declarations)` returns `Written(json)` or `Refused(problems)`. Go: the same command name and output (`<app> openapi`), run in Go's declare
   phase.
 - **Drift in the Maven build (Java):** the framework's test helper
@@ -546,7 +548,7 @@ scheme was contributed is a dump problem ("say how callers authenticate").
   in a unit test and fails with a diff when the committed file differs, so `./mvnw verify` catches a
   stale document without Node. *As built (MO):* the same test run with `-Dopenapi.update=true`
   writes the file; a missing file fails with the command to write it. The TypeScript side has its own drift check (section 11).
-- **At start-up (amended 2026-11-07, early-adopter fixes item B2; approved):** the HTTP server
+- **At start-up (amended 2026-11-07, example-go fixes item B2; owner-approved):** the HTTP server
   builds the document from the declarations when it is built (Java: `JettyHttpModule`, before it
   opens the port; Go: `httpfw.NewServer`, problems under key `openapi`) and fails start-up with every
   problem of the operations and their types, so a type the document cannot describe fails the first
@@ -602,7 +604,7 @@ plugins: [
 ],
 ```
 
-Two settings the build found necessary (MU U2, [`../ui/u2.md`null; hey-api 0.99.0):
+Two settings the build found necessary (MU U2, [`../ui/u2.md`](../ui/u2.md); hey-api 0.99.0):
 
 - **`@hey-api/client-fetch` with `baseUrl: false`.** The document has no `servers` (section 4: the
   SPA calls its own origin). Without the setting, hey-api reads a bare input such as `openapi.json`
@@ -611,12 +613,12 @@ Two settings the build found necessary (MU U2, [`../ui/u2.md`null; hey-api 0.99.
   it does not trigger this). `@flowcatalyst/api-runtime` also sets `baseUrl: ""` when it configures
   the client at run time.
 - **`int64` through the Zod plugin's number resolver.** For `format: int64` (and `uint64`) hey-api
-  writes `z.coerce.bigint` while the TypeScript type it writes is `number` (section 5's type
+  writes `z.coerce.bigint()` while the TypeScript type it writes is `number` (section 5's type
   table). The schema's output, which `UForm` hands to the submit handler, is then a BigInt, and
   `JSON.stringify` refuses it ("Do not know how to serialize a BigInt"). The resolver
   (`~resolvers.number`, hey-api's documented hook; `int64AsNumber` in the same file) writes
-  `z.int` with the declared bounds as plain numbers: `z.int.gte(0).lte(100000000)` instead of
-  `z.coerce.bigint.gte(BigInt(0)).lte(BigInt(100000000))`. `z.int` accepts safe integers only,
+  `z.int()` with the declared bounds as plain numbers: `z.int().gte(0).lte(100000000)` instead of
+  `z.coerce.bigint().gte(BigInt(0)).lte(BigInt(100000000))`. `z.int()` accepts safe integers only,
   which is section 5's rule (exact only below 2^53; ids are strings). Every other number keeps
   hey-api's default.
 
@@ -637,7 +639,7 @@ Two settings the build found necessary (MU U2, [`../ui/u2.md`null; hey-api 0.99.
   and after the generator); then `vite build` and
   `vue-tsc --build`, so a renamed field, a removed operation or a changed enum is a type error in
   the pages that use it.
-- The toolchain, lint and tsconfig rules are those of [`../go/ui.md`null sections 2, 3
+- The toolchain, lint and tsconfig rules are those of [`../go/ui.md`](../go/ui.md) sections 2, 3
   and 6, which now apply to the shared UI package and to every application's `web/`.
 
 ## 12. Tests (Java)
@@ -661,9 +663,9 @@ Two settings the build found necessary (MU U2, [`../ui/u2.md`null; hey-api 0.99.
   `fixture.json`; `tsc` 5.8 under `strict` and `exactOptionalPropertyTypes` accepts the generated
   types, SDK and Zod files and a discriminated-union switch over `Shape`; hey-api's own runtime files
   (`client/`, `core/`) do not compile under `exactOptionalPropertyTypes` (the UI package must exclude
-  them from that flag), and its Zod plugin writes `int64` as `z.coerce.bigint` while the type is
+  them from that flag), and its Zod plugin writes `int64` as `z.coerce.bigint()` while the type is
   `number` (to configure in the UI package). U0 pinned 0.99.0 and checked a hand-written document
-  to these rules ([`../ui/u0.md`null) with the same findings for the runtime files; the
+  to these rules ([`../ui/u0.md`](../ui/u0.md)) with the same findings for the runtime files; the
   emitted documents have not been run through 0.99.0 yet (U3 does, from
   `examples/orders-demo/web/openapi.json`).
 - *As built (MO):* the documents are validated in the Maven build against the OpenAPI Initiative's
@@ -673,8 +675,8 @@ Two settings the build found necessary (MU U2, [`../ui/u2.md`null; hey-api 0.99.
 
 ## 13. Rulings
 
-Rulings 4, 5 and 6 were confirmed on 2026-10-14; the others were taken here and the
-may be reversed them.
+Rulings 4, 5 and 6 were confirmed by the owner on 2026-10-14; the others were taken here and the
+owner may reverse them.
 
 1. **The framework's own emitter**, deriving schemas from records, enums and sealed interfaces, not a
    library (swagger-core's model resolver or a JSON Schema generator): the house rules (values are

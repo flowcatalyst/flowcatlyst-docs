@@ -3,6 +3,7 @@ title: "Core (modules, instances, context, config)"
 description: "Normative contract: core (modules, instances, context, config)."
 sources:
   - "fw:docs/contracts/core.md"
+generated: true
 ---
 
 :::note[Source]
@@ -23,7 +24,7 @@ hooks:
 | `started(App)` | work that needs every module booted: compile a route table, start accepting traffic | provide new services |
 | `shutdown(App)` | stop background work it started | — |
 
-`App.builder.module(a).module(b)...start`:
+`App.builder().module(a).module(b)...start()`:
 
 1. Calls every module's `register`, in the order listed.
 2. Loads and validates config (section 4). Any problem fails here.
@@ -36,7 +37,7 @@ hooks:
    not matter for it. If any `boot` failed, no `started` runs.
 6. Returns the running `App`.
 
-Failures, all thrown from `start` as `StartupException`, collected where possible so one start
+Failures, all thrown from `start()` as `StartupException`, collected where possible so one start
 reports every problem, each naming its module and key:
 
 - two modules with one id; two providers for one type;
@@ -47,7 +48,7 @@ reports every problem, each naming its module and key:
 - a removed key or an unknown key under a claimed component ([config and code](/framework/specs/config-and-code/), section 5);
 - an exception from a provider, a `boot` hook or a `started` hook.
 
-If `start` fails after building some services, it closes those it built, in reverse order,
+If `start()` fails after building some services, it closes those it built, in reverse order,
 before throwing.
 
 **Test overrides (MA item 2, 2026-10-10).** `AppBuilder.override(Class<T> type, T instance)`
@@ -56,7 +57,7 @@ lookup of `type` (other providers', `App.get`, `App.find`) returns `instance`. R
 
 - **Test mode only.** Test mode is declared by `APP_ENV` being exactly `test` in the environment the
   builder reads (`environment(Map)`, else the process environment; blank or absent means `local`).
-  With any override outside test mode, `start` and `launch` throw `StartupException` (one
+  With any override outside test mode, `start()` and `launch()` throw `StartupException` (one
   problem per overridden type, key = the type name, message naming the actual environment) **before
   any module's `register` runs**, so nothing is built and an override cannot reach a deployed
   application. `APP_ENV=test` also enables `config/secrets.local.yaml` (section 4), as before.
@@ -79,7 +80,7 @@ lookup of `type` (other providers', `App.get`, `App.find`) returns `instance`. R
 (background-and-metrics contract). `Health` joined the seeded framework types (`Config`, `Drivers`,
 `InstantSource`, `Ids`, `MonotonicClock`), which no module may provide or override; so did
 `EnvironmentVariables` (MA item 5: reads one variable of the builder's environment by exact name,
-with no way to list them; the `env` secret driver uses it). `App.close`
+with no way to list them; the `env` secret driver uses it). `App.close()`
 stops background loops before any module's `shutdown` hook.
 
 **Lookup** is `get(Class<T>)`: a typed read from a map built in step 3, throwing when nobody
@@ -92,14 +93,14 @@ below were briefly moved to code (`HealthPolicy`, `MetricsOptions`, `AppBuilder.
 are configuration again, as written here; the core claims the `app` component, so a misspelt key
 under it fails start-up.*
 
-**Shutdown** (`App.close`, idempotent, also run from a JVM shutdown hook the builder may
+**Shutdown** (`App.close()`, idempotent, also run from a JVM shutdown hook the builder may
 install): module `shutdown` hooks in reverse module order (for every module whose `boot` ran, which
 includes any whose `started` ran or failed), then every built service that is
 `AutoCloseable` in reverse build order. Each step's failure is logged and does not stop the
 rest. Setting `app.shutdown.drain` (duration, default `10s`) is the time each hook may take
 before it is logged as overrun and the next one runs.
 
-**Health:** `App.health` holds named checks added at boot. `check` runs them all, each with
+**Health:** `App.health()` holds named checks added at boot. `check()` runs them all, each with
 a timeout (`app.health.timeout`, default `2s`), and returns a result per check: `Up`, `Down(reason)`
 or `TimedOut`.
 
@@ -107,7 +108,7 @@ or `TimedOut`.
 (`Criticality`). `add(name, check)` adds a critical check; `add(name, check, criticality)` chooses.
 A critical check that is not `Up` makes the application not ready; an informational one is run and
 reported the same way but never decides readiness. The report (`HealthReport`) carries the names of
-the informational checks: `isUp` is true when every check is up, `isReady` when every critical
+the informational checks: `isUp()` is true when every check is up, `isReady()` when every critical
 check is up, `criticality(name)` says which a check ran with.
 
 - Configuration wins over what a module asked for, by check name: `app.health.critical` and
@@ -119,12 +120,12 @@ check is up, `criticality(name)` says which a check ran with.
   (flowcatalyst contract section 1 and 3), which are informational because the platform is not on
   the request path. A platform outage therefore no longer takes every replica out of rotation;
   `app.health.critical: [flowcatalyst]` restores the old behaviour.
-- The HTTP side (http contract section 8) answers `/health/ready` from `isReady`.
+- The HTTP side (http contract section 8) answers `/health/ready` from `isReady()`.
 
 ## 2. Named instances and drivers
 
 *Amended 2026-10-14 ([config and code](/framework/specs/config-and-code/), section 2.1): driver names are gone from configuration. `Drivers`,
-`DriverFactory` and `AppBuilder.drivers` are removed; a capability whose instances come from
+`DriverFactory` and `AppBuilder.drivers()` are removed; a capability whose instances come from
 configuration (database, Redis) builds each with one `InstanceFactory` (`Instances.build(capability,
 section, lookup, factory)`), and capabilities with a driver choice (locks, secret stores) are wired
 in code. The text below holds for instance sections otherwise; read `driver` as removed.*
@@ -152,7 +153,7 @@ locks:
   `redis`). Capabilities with a real choice (locks, cache) have no default driver.
 - The factory also receives the instances of the same capability already built, so wrapper
   drivers can refer to them.
-- `default` names the instance returned by the capability's `defaultInstance`. If there is
+- `default` names the instance returned by the capability's `defaultInstance()`. If there is
   exactly one instance, `default` may be omitted. If there are several and it is omitted, or it
   names a missing instance, start-up fails.
 - The capability registry (`Locks`) is itself a provided service: `get(name)` returns the
@@ -188,7 +189,7 @@ platform's rule, `shared/auth/auth.go`). A blank required permission never match
 without permissions keep working (empty set). The real resolver that fills it is the
 [sessions-and-login contract](/framework/specs/sessions-and-login/).
 
-*Amended 2026-10-14 (the receiver principal, ruling 2026-10-12, re-confirmed 2026-10-14):*
+*Amended 2026-10-14 (the receiver principal, owner ruling 2026-10-12, re-confirmed 2026-10-14):*
 `Context` carries the **principal kind**, `PrincipalKind` with exactly two values, `USER` (a person)
 and `SERVICE` (a service account), the platform's `type` claim. Rules:
 
@@ -221,18 +222,18 @@ gains an optional **actor** (`id`, `type` `field_worker` or `principal`, `name`)
 the principal. Rules: the principal stays the **subject** (the worker) and the actor is the
 **operator**; an actor is present only on a request whose field token carries `act`, and only the
 request resolver sets it. `withPrincipal` clears it (an actor acts as one principal); `forClient` and
-the other copies keep it. It is added to the log attributes. Go `fw.Context.Actor` /
-`WithActor(fw.Actor)`, Java `Context.findActor` / `withActor(Actor)`.
+the other copies keep it. It is added to the log attributes. Go `fw.Context.Actor()` /
+`WithActor(fw.Actor)`, Java `Context.findActor()` / `withActor(Actor)`.
 
-*Amended 2026-11-07 (early-adopter fixes A3, A4):*
+*Amended 2026-11-07 (example-go fixes A3, A4):*
 
 - `Context` gains an optional **subject name**: the principal's display name. The request resolver
   sets it from the token's (or session's) `name` claim when there is one: always for a field worker,
   for a user or service when the token carries it. It describes the principal, never the actor (the
   actor keeps its own `name`). Like the kind, it needs a principal (refused without one) and
   `withPrincipal` clears it; `forClient`, `withActor` and the other copies keep it. It is not written
-  to the outbox, nor added to the log attributes (it is a person's name). Go `cx.SubjectName` /
-  `WithSubjectName(name)`, Java `subjectName` / `findSubjectName` / `withSubjectName(String)`.
+  to the outbox, nor added to the log attributes (it is a person's name). Go `cx.SubjectName()` /
+  `WithSubjectName(name)`, Java `subjectName()` / `findSubjectName()` / `withSubjectName(String)`.
 - `Context.ofService(client, principal)` (Go `fw.ServiceContextFor(client, principalID)`): a context
   for the client with that principal of kind `SERVICE` and a generated correlation id, for work with
   no platform principal of its own, such as an inbound provider webhook the application verified.
@@ -277,7 +278,8 @@ workaround:
 **Where the clients come from is the application's.** The usual source is one deliberate query that is
 not scoped to a client and returns client codes only (the tickets example: "clients that have an overdue
 ticket"), after which every read and write is scoped to the client in hand. The platform does not fire
-a job once per client (ruled 2026-10-18). Build `ClientId` from the client's code, never the platform's id
+a job once per client (owner ruling 2026-10-18: the application does the fan-out; a job definition with
+a per-client firing is not planned). Build `ClientId` from the client's code, never the platform's id
 (guide: "What goes in a ClientId").
 
 *Go (2026-10-18):* `Context.ForClient(ClientID)` and `fw.EachClient(ctx, log, base, clients, task)`.
@@ -333,8 +335,8 @@ it came from and the expected type. The raw text of a secret is never included i
 
 ### Secrets
 
-- `Secret` is its own type. `toString` returns `Secret[****]`; it is not serialisable; the
-  raw value is read with `reveal`.
+- `Secret` is its own type. `toString()` returns `Secret[****]`; it is not serialisable; the
+  raw value is read with `reveal()`.
 - A secret declaration never has a real default.
 - When `env` is `local` or `test`, `config/secrets.local.yaml` is read as a source between the
   files and the environment. In any other environment that file is ignored. The project
@@ -392,7 +394,7 @@ A module may claim a command name in `register` with `app.command(Command)`; `Co
 and `run(App, List<String> args, PrintStream out)` returning an exit code. `AppBuilder.launch(args)`
 looks at the first argument: a claimed name runs the command after start-up step 3 (services built,
 no `boot`) and closes the application, returning `Launch.Ran(exitCode)`; anything else starts
-normally and returns `Launch.Started(app)`. Two modules claiming one name fail start-up. `start`
+normally and returns `Launch.Started(app)`. Two modules claiming one name fail start-up. `start()`
 is unchanged for callers that do not use commands.
 
 *Amended 2026-10-14 ([OpenAPI contract](/framework/specs/openapi/) section 9; built with MO the same day):* a module may also
@@ -403,11 +405,11 @@ without a database or the environment. `Declarations` is a read-only view of the
 contributions and declared settings. Command names are one namespace across both kinds. The first
 user is `framework-http`'s `openapi` command.
 
-*As built (MO):* `DeclarationCommand` (`name`, `run(Declarations, List<String>, PrintStream)`),
+*As built (MO):* `DeclarationCommand` (`name()`, `run(Declarations, List<String>, PrintStream)`),
 claimed with the `AppBuilder.command(DeclarationCommand)` overload. `Declarations` has
-`moduleIds`, `settings` (the `Declaration`s) and `contributions(Class)`. A register-phase problem
+`moduleIds()`, `settings()` (the `Declaration`s) and `contributions(Class)`. A register-phase problem
 (two modules with one id, a register hook that threw) still fails with `StartupException` before the
-command runs; a command that throws exits 1. For tools and tests, `AppBuilder.declarations` runs
+command runs; a command that throws exits 1. For tools and tests, `AppBuilder.declarations()` runs
 the register phase only and returns the same view (the builder is used up).
 
 *Amended 2026-10-18 (first-application feedback):* a command, declaration-phase or not, that throws any

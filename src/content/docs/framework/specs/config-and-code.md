@@ -3,21 +3,22 @@ title: "Service settings are configuration; things with many instances are code"
 description: "Normative contract: service settings are configuration; things with many instances are code."
 sources:
   - "fw:docs/contracts/config-and-code.md"
+generated: true
 ---
 
 :::note[Source]
 This page mirrors the framework contract `docs/contracts/config-and-code.md` and is normative. Requirement wording (MUST, SHOULD, MAY) is as in the source. Java names are given where the shape matters; the rules are language-neutral.
 :::
 
-Status: ruling 2026-10-14, **clarified the same day**. The first reading ("move all behaviour
+Status: owner ruling 2026-10-14, **clarified the same day**. The first reading ("move all behaviour
 to code", written here and built in Java in commits `3444145` to `9326692`) over-reached; the
-the rule is narrower: *"The configs for services and things like that are all fine. It is just
+owner's rule is narrower: *"The configs for services and things like that are all fine. It is just
 don't use a config to define pollers or things that can have many instances."* This text states
 that rule and the final state of every module; section 11 records what was reversed and why.
 
 It generalises MA item 10 (rate limiters built in code, [rate-limiting contract](/framework/specs/rate-limiting/)
 section 1) to every capability whose instances are a code fact. It amends the [core
-contract](/framework/specs/core/) section 2 (drivers) and the configuration sections of the [locks](/framework/specs/locks/),
+contract](core.md) section 2 (drivers) and the configuration sections of the [locks](/framework/specs/locks/),
 [HTTP client](/framework/specs/http-client/) and [secrets](/framework/specs/secrets/) contracts; where they disagree with this
 text, this text wins. The [database and Redis](/framework/specs/database-and-redis/), [HTTP](/framework/specs/http/),
 [background and metrics](/framework/specs/background-and-metrics/) and [FlowCatalyst](/framework/specs/flowcatalyst/) contracts'
@@ -60,18 +61,18 @@ the same in every deployment.
 
 ## 2. How the code-defined things are given
 
-- **Builders that name instances.** `LocksModule.builder.store(name, LockStoreFactory)`,
-  `SecretsModule.builder.store(name, SecretStoreFactory)`,
-  `HttpClientModule.builder.client(name, HttpClientOptions)`; rate limiters are built with
+- **Builders that name instances.** `LocksModule.builder().store(name, LockStoreFactory)`,
+  `SecretsModule.builder().store(name, SecretStoreFactory)`,
+  `HttpClientModule.builder().client(name, HttpClientOptions)`; rate limiters are built with
   `MemoryRateLimiter.create` / `RedisRateLimiter.create`. Names match `[a-z][a-z0-9-]*`; a name
   given twice is `IllegalArgumentException`. With exactly one, it is the default; with several,
-  `defaultStore` must name one (otherwise `build` throws). The registries (`Locks`,
+  `defaultStore` must name one (otherwise `build()` throws). The registries (`Locks`,
   `SecretResolver`, `ServiceClients`) keep their API.
-- **Policy objects are records** with a `defaults` factory and `withX(...)` copies whose compact
+- **Policy objects are records** with a `defaults()` factory and `withX(...)` copies whose compact
   constructor validates every value (`IllegalArgumentException` naming the field and the range):
   `HttpClientOptions`, `RetryPolicy`, `ClientAuth`, `CachePolicy`, the store factories
   (`LockStores`, `DatabaseLockStores`, `RedisLockStores`, `SecretStores`).
-- **Driver choice is the factory.** `LockStores.memory`, `DatabaseLockStores.database`,
+- **Driver choice is the factory.** `LockStores.memory()`, `DatabaseLockStores.database()`,
   `RedisLockStores.redis(connection, prefix)`, `SecretStores.env(prefix)`, `SecretStores.file(dir)`.
 - **No container.** The module and lifecycle mechanism is unchanged (`AppBuilder`, modules,
   `Setting`, providers, `Lookup`). There is no declarative wiring, no scanning and no
@@ -83,7 +84,7 @@ the same in every deployment.
 
 ### 2.1 Named instances without drivers (core contract section 2, amended)
 
-- `Drivers`, `DriverFactory` and `AppBuilder.drivers` are removed. A capability whose instances
+- `Drivers`, `DriverFactory` and `AppBuilder.drivers()` are removed. A capability whose instances
   are connections in configuration (database, Redis) builds every instance under
   `<section>.instances` with **one** factory: `Instances.build(capability, section, lookup,
   InstanceFactory<T>)`, where the factory receives the instance name, its section, the lookup and
@@ -108,8 +109,17 @@ the same in every deployment.
 | `app.health.critical`, `app.health.informational` | empty | string lists; a name in both fails (problem on `app.health.informational`); a name matching no check after every `started` hook is a WARN |
 | `app.metrics.driver` | `memory` | `memory` or `noop` |
 | `app.metrics.max-series` | `1000` | 1 to 100 000 |
+| `app.log.level` (Go only so far) | `info` | `debug`, `info`, `warn`, `error` |
+| `app.log.format` (Go only so far) | `json` | `json` or `text`; `text` fails unless `APP_ENV` is `local` or `test` |
+| `object-stores.*` (Go only so far; module `object-stores`) | see the [object stores contract](/framework/specs/object-stores/) section 13.5 | `object-stores.signed-urls.key` (secret; `<kid>:<base64url of 32 to 64 bytes>`, the current key first, then the previous one; without it a random key per process), `object-stores.signed-urls.public-base-url` (default `auth.public-base-url`), `object-stores.signed-urls.path` (default `/object-stores`), `object-stores.uploads.max-age` (default `24h`), `object-stores.uploads.cleanup-interval` (default `1h`). Which stores exist, their drivers, buckets, prefixes and limits stay code |
+| `longrun.*` (Go only so far; module `longrun`) | see the [long-running operations contract](/framework/specs/long-running-operations/) section 13 | `longrun.delivery-budget` (default `10s`), `longrun.retry-backoff` (`5s`), `longrun.progress-interval` (`1s`), `longrun.max-checkpoint-bytes` (`65536`), `longrun.max-result-bytes` (`65536`), `longrun.dispatch-pool-id`, `longrun.repair-interval` (`1h`; `0s` turns the repair loop off), `longrun.repair-grace` (`10m`). The kinds with their types, limits (active runs per client, time limit, step attempts) and step functions, the routes' base path, the read-all and cancel-all permissions, the table's retention, the push rules, the locks the repair loop runs behind and whether the module delivers the runs' jobs itself (`longrun.WithLocalDelivery`, `APP_ENV` `local` or `test` only; code so that no configuration can turn it on) are code |
+| `mcp.*` (Go only so far; module `mcp`) | see the [MCP contract](/framework/specs/mcp/) section 7 | `mcp.enabled` (default `false`), `mcp.path`, `mcp.public-url`, `mcp.authorization-server`, `mcp.allowed-origins`, `mcp.max-result-bytes`. The tools, the instructions, the version and the limit are code |
+| `tracing.*` (Go and Java; the core claims `tracing` too) | see the [tracing contract](/framework/specs/tracing/) sections 6.4, 7 and 8 | `tracing.exporter` is `none`, `otlp` or `log`; `tracing.database` (default `true`) is a boolean, read by the database module in both languages (false: no statement spans; the `fw_db_*` metrics stay) |
 
-Code: nothing. The metrics driver is a singleton service setting, so it is configuration.
+Code: nothing is required. The metrics driver is a singleton service setting, so it is configuration.
+Optional, in Go: a logger (`fw.WithLogger`, which the two log settings then do not apply to), a trace
+exporter that is not the framework's own (`fw.WithTraceExporter`), the running version
+(`fw.WithVersion`).
 
 ### 3.2 database (`database.instances.<n>`, connection instances)
 
@@ -152,8 +162,10 @@ range-checked (as in 3.2).
 | `http.metrics.enabled` | `false` | a boolean |
 | `http.metrics.path` | `/metrics` | literal segments |
 | `http.metrics.bearer-token` | none (secret) | |
+| `http.profiling.enabled` (Go only) | `false` | a boolean; [tracing contract](/framework/specs/tracing/) section 10 |
+| `http.profiling.bearer-token` (Go only) | none (secret) | required when profiling is enabled |
 
-Code: nothing (`new JettyHttpModule`).
+Code: nothing (`new JettyHttpModule()`).
 
 ### 3.5 FlowCatalyst (`flowcatalyst.*`, claimed)
 
@@ -168,8 +180,8 @@ the defaults and checks it gives: `enabled` (`true`), `base-url`, `application`,
 `completion-retry-delay` (`1s`, 0 to 1 min), `once-retention` (`30d`, positive),
 `once-purge-interval` (`1h`, positive).
 
-Code: nothing (`new FlowCatalystModule`). Read the timeout as any setting,
-`config.get(FlowCatalystModule.TIMEOUT)` (the over-reach's `PlatformClient.timeout` is removed
+Code: nothing (`new FlowCatalystModule()`). Read the timeout as any setting,
+`config.get(FlowCatalystModule.TIMEOUT)` (the over-reach's `PlatformClient.timeout()` is removed
 with it).
 
 ### 3.6 Sessions and login (`auth.*`, claimed)
@@ -182,9 +194,9 @@ Already code-first (M4c); configuration holds `auth.issuer`, `auth.client-id`,
 
 | Code | Notes |
 |---|---|
-| `LocksModule.builder.store(n, LockStores.memory)` | one process only |
-| `.store(n, DatabaseLockStores.database)` / `database(instance)` | framework-locks-database; `LocksDatabaseModule` is still listed, for the `fw_lock` migration, and the store checks `fw_lock` exists on its instance at start-up |
-| `.store(n, RedisLockStores.redis)` / `redis(connection)` / `redis(connection, prefix)` | prefix default `fw:lock:`, not blank, at most 100 characters |
+| `LocksModule.builder().store(n, LockStores.memory())` | one process only |
+| `.store(n, DatabaseLockStores.database())` / `database(instance)` | framework-locks-database; `LocksDatabaseModule` is still listed, for the `fw_lock` migration, and the store checks `fw_lock` exists on its instance at start-up |
+| `.store(n, RedisLockStores.redis())` / `redis(connection)` / `redis(connection, prefix)` | prefix default `fw:lock:`, not blank, at most 100 characters |
 | `.defaultStore(n)` | required with several stores |
 
 `LocksRedisModule` is removed. A store factory is a `LockStoreFactory` (`create(name, lookup)`).
@@ -194,10 +206,10 @@ The database and Redis instances a store uses are configuration (3.2, 3.3).
 
 | Code | Notes |
 |---|---|
-| `SecretsModule.builder.store(n, SecretStores.env(prefix))` | |
+| `SecretsModule.builder().store(n, SecretStores.env(prefix))` | |
 | `.store(n, SecretStores.file(Path).withMaxBytes(int))` | absolute path (checked at once), a directory (checked at start-up); 1 B to 1 MiB, default 65 536 |
-| `SecretStores.platform` | still fails start-up: the platform has no endpoint |
-| `.withCache(CachePolicy.of(ttl, maxEntries))` | ttl 0 (no cache; also `CachePolicy.none`) to 24 h, entries 1 to 1 000 000; `CachePolicy.defaults` is 5 min, 10 000 |
+| `SecretStores.platform()` | still fails start-up: the platform has no endpoint |
+| `.withCache(CachePolicy.of(ttl, maxEntries))` | ttl 0 (no cache; also `CachePolicy.none()`) to 24 h, entries 1 to 1 000 000; `CachePolicy.defaults()` is 5 min, 10 000 |
 | `.defaultStore(n)` | required with several stores |
 
 A deployment-specific directory or prefix is an application setting read by the store factory
@@ -207,10 +219,10 @@ A deployment-specific directory or prefix is an application setting read by the 
 
 | Code | Notes |
 |---|---|
-| `HttpClientModule.builder.client(name, HttpClientOptions)` | the client exists because code names it; also `client(name, Function<Config, HttpClientOptions>)` |
-| `HttpClientOptions.defaults.withConnectTimeout`, `withRequestTimeout`, `withMaxResponseBytes` | 5 s, 30 s, 10 MiB; more than 0 and at most 1 h; 1 B to 1 GiB |
-| `HttpClientOptions.withRetry(RetryPolicy)` | `RetryPolicy.defaults.withMaxAttempts(...)`, ranges of the HTTP client contract |
-| `HttpClientOptions.withAuth(ClientAuth)` | `none`, `bearer`, `basic`, `header(name)`, `clientCredentials.withScope(..).withAudience(..).withMethod(..)` |
+| `HttpClientModule.builder().client(name, HttpClientOptions)` | the client exists because code names it; also `client(name, Function<Config, HttpClientOptions>)` |
+| `HttpClientOptions.defaults().withConnectTimeout`, `withRequestTimeout`, `withMaxResponseBytes` | 5 s, 30 s, 10 MiB; more than 0 and at most 1 h; 1 B to 1 GiB |
+| `HttpClientOptions.withRetry(RetryPolicy)` | `RetryPolicy.defaults().withMaxAttempts(...)`, ranges of the HTTP client contract |
+| `HttpClientOptions.withAuth(ClientAuth)` | `none()`, `bearer()`, `basic()`, `header(name)`, `clientCredentials().withScope(..).withAudience(..).withMethod(..)` |
 
 Config, per client `<n>` named in code, in `http-clients.instances.<n>`: `base-url` (required) and
 the credentials its `ClientAuth` reads: `auth.token` (secret, `bearer`), `auth.username` and
@@ -220,7 +232,7 @@ strategy does not read, a section for a client the code does not name and a stra
 `http-clients` fail start-up. A client's section must be in a file; the environment overrides
 single values (`HTTP_CLIENTS_INSTANCES_BILLING_BASE_URL`). The module claims `http-client`.
 
-The engine every named client shares is configuration (ruling, 2026-10-14, after the
+The engine every named client shares is configuration (owner ruling, 2026-10-14, after the
 decision test of section 1): `http-client.event-loops` (default 2, 1 to 64, environment variable
 `HTTP_CLIENT_EVENT_LOOPS`) and `http-client.max-connections-per-host` (default 50, 1 to 1000,
 `HTTP_CLIENT_MAX_CONNECTIONS_PER_HOST`), declared by `HttpClientModule` as `EVENT_LOOPS` and
@@ -240,9 +252,9 @@ declares **its own** setting in its own component and reads it where the thing i
 
 - store factories (`LockStoreFactory`, `SecretStoreFactory`) receive the `Lookup` and can read
   `Config`;
-- `HttpClientModule.builder.client(name, Function<Config, HttpClientOptions>)` resolves the
+- `HttpClientModule.builder().client(name, Function<Config, HttpClientOptions>)` resolves the
   client's options once configuration is loaded;
-- a rate limiter or a background loop is built in a module's `boot`, where `app.config` is
+- a rate limiter or a background loop is built in a module's `boot`, where `app.config()` is
   available.
 
 The application's key must not be in a component the framework claims (section 5); choose your
@@ -262,7 +274,7 @@ configuration loading (core contract step 2), before any service is built, when 
   the files. The environment is still never scanned.
 
 The problem names the key, its source and where the thing is defined now:
-`locks.default (config/application.yaml): moved to code: LocksModule.builder.defaultStore(name) (see the guide page migrating-config-to-code)`.
+`locks.default (config/application.yaml): moved to code: LocksModule.builder().defaultStore(name) (see the guide page migrating-config-to-code)`.
 One problem per offending key. A key that some module **declares** is never a removed key. The
 list is the framework's, applied whatever modules are listed, so a leftover key of a module the
 application no longer lists still fails.
@@ -294,7 +306,7 @@ without scanning).
 From a configuration written before 2026-10-14:
 
 1. Delete the `locks`, `secrets` and `rate-limits` sections; name the stores in code
-   (`LocksModule.builder`, `SecretsModule.builder`, section 3.7, 3.8) and drop
+   (`LocksModule.builder()`, `SecretsModule.builder()`, section 3.7, 3.8) and drop
    `LocksRedisModule`.
 2. For each HTTP client, keep `base-url` and its credentials in its section, delete the other keys
    (`driver`, timeouts, `max-response-bytes`, `retry.*`, `auth.type`, `auth.method`, `auth.scope`,
@@ -305,8 +317,8 @@ From a configuration written before 2026-10-14:
 4. Everything else stays as it was.
 
 From the over-reach state (an application already migrated to the first reading): replace
-`App.builder.shutdownDrain`, `.health(HealthPolicy)`, `.metrics(MetricsOptions)`,
-`new JettyHttpModule(HttpOptions)`, `DatabaseModule.builder`, `RedisModule.builder` and
+`App.builder().shutdownDrain`, `.health(HealthPolicy)`, `.metrics(MetricsOptions)`,
+`new JettyHttpModule(HttpOptions)`, `DatabaseModule.builder()`, `RedisModule.builder()` and
 `new FlowCatalystModule(FlowCatalystOptions)` by the keys of section 3, and use the no-argument
 constructors. Start-up names every removed key that is still given; the compiler names every
 removed type.
@@ -320,8 +332,8 @@ Patterns; `*` is one segment (an instance or client name).
 | Pattern | Defined in code by |
 |---|---|
 | `database.instances.*.driver`, `redis.instances.*.driver` | nothing: one driver each |
-| `locks` (and `locks.default`, `locks.instances.*.driver`, `.database`, `.connection`, `.prefix`) | `LocksModule.builder` with `LockStores`, `DatabaseLockStores`, `RedisLockStores` |
-| `secrets` (and `secrets.default`, `secrets.instances.*.driver`, `.directory`, `.prefix`, `.max-bytes`, `.cache-ttl`, `.cache-max`) | `SecretsModule.builder` with `SecretStores`, `CachePolicy` |
+| `locks` (and `locks.default`, `locks.instances.*.driver`, `.database`, `.connection`, `.prefix`) | `LocksModule.builder()` with `LockStores`, `DatabaseLockStores`, `RedisLockStores` |
+| `secrets` (and `secrets.default`, `secrets.instances.*.driver`, `.directory`, `.prefix`, `.max-bytes`, `.cache-ttl`, `.cache-max`) | `SecretsModule.builder()` with `SecretStores`, `CachePolicy` |
 | `http-clients.default`, `http-clients.instances.*.driver` | nothing: clients are named in code |
 | `http-clients.instances.*.connect-timeout`, `.request-timeout`, `.max-response-bytes` | `HttpClientOptions` |
 | `http-clients.instances.*.retry` (and `retry.max-attempts`, `retry.initial-backoff`, `retry.max-backoff`, `retry.max-retry-after`) | `HttpClientOptions.withRetry(RetryPolicy)` |
@@ -343,7 +355,7 @@ environment with its message.
 ## 10. As built (Java)
 
 - Key rules: `Config.load(directory, env, declarations, KeyRules)`; `KeyRules.framework(claims)` is
-  the framework's removed keys (`KeyRules.frameworkRemovedKeys`, one list in `framework-core`)
+  the framework's removed keys (`KeyRules.frameworkRemovedKeys()`, one list in `framework-core`)
   plus the modules' `ComponentClaim`s; `RemovedKey(pattern, module, movedTo)`. The three-argument
   loader applies no rules. An empty mapping (`app:` with nothing under it) above a declared key is
   not reported.
@@ -351,13 +363,13 @@ environment with its message.
   `SecretsModule` are builder-only.
 - `SecretStores.env`, `file`, `platform` return the records `SecretStores.EnvStore`, `FileStore`,
   `PlatformStore` (each a `SecretStoreFactory` with `withCache`, `FileStore.withMaxBytes`);
-  `CachePolicy.defaults`, `of`, `none`.
+  `CachePolicy.defaults()`, `of`, `none()`.
 - `HttpClientOptions`, `ClientAuth` (sealed: `None`, `Bearer`, `Basic`, `Header`,
-  `ClientCredentialsGrant`), `HttpClientModule.builder`. The credential keys are not declared as
+  `ClientCredentialsGrant`), `HttpClientModule.builder()`. The credential keys are not declared as
   settings, because with the `Function<Config, HttpClientOptions>` form the strategy is known only
   once configuration is loaded; the module reads the section like an instance section instead.
 - `Instances.build(capability, section, lookup, InstanceFactory)`; `Drivers`, `DriverFactory`,
-  `AppBuilder.drivers` removed.
+  `AppBuilder.drivers()` removed.
 - The reversal (section 11): `cab9acb` (core), `47e8411` (http), `e57a790` (database, Redis), then
   the FlowCatalyst module with this text's final pass. Each module declares its keys again with
   the old names and defaults; `app`, `http` and `flowcatalyst` stay claimed, now with keys declared,
@@ -372,12 +384,12 @@ environment with its message.
 The first reading of the ruling moved **every** behavioural key to code: the core's drain, health
 policy and metrics driver (`HealthPolicy`, `MetricsOptions`, `AppBuilder.shutdownDrain`,
 `.health`, `.metrics`), the HTTP server's limits (`HttpOptions`), database and Redis pools and
-`migrate` (`DatabasePool`, `RedisPool`, `DatabaseModule.builder`, `RedisModule.builder`) and
+`migrate` (`DatabasePool`, `RedisPool`, `DatabaseModule.builder()`, `RedisModule.builder()`) and
 the FlowCatalyst module's switches, timeouts and receiver settings (`FlowCatalystOptions`,
-`ReceiverOptions`, `PlatformClient.timeout`), each with a `Function<Config, T>` form so a deployment could still tune them
+`ReceiverOptions`, `PlatformClient.timeout()`), each with a `Function<Config, T>` form so a deployment could still tune them
 through an application setting. That was the tell: a service setting that every deployment may
 need to vary had become an application-declared setting passed through code, two ways to do one
-thing, while the concern was only things that can have many instances (pollers, limiters,
+thing, while the owner's concern was only things that can have many instances (pollers, limiters,
 stores, clients), whose number and policies are a fact of the code.
 
 Reversed: those records, builders and overloads are removed, and the keys are configuration
@@ -388,6 +400,6 @@ section 8) and claimed components (now with the restored keys declared, so a mis
 `app`, `http` or `flowcatalyst` fails).
 
 The HTTP client engine settings (`http-client.event-loops`, `http-client.max-connections-per-host`)
-were moved to the module's builder in the first reading and, by ruling the same day,
+were moved to the module's builder in the first reading and, by the owner's ruling the same day,
 are configuration again: one setting each of a single engine, not a thing with many instances.
 They are not removed keys (section 8). Pool range checks on database and Redis stay as they are.

@@ -4,9 +4,8 @@ description: "Strictly typed BOOL and closed ENUM feature flags: evaluation prec
 sources:
   - "fw:docs/contracts/flags.md"
   - "fw:conformance/flags/evaluation.json"
-  - "go:internal/platform/featureflag/entity.go"
-  - "go:internal/platform/featureflag/snapshot.go"
-  - "go:internal/platform/featureflag/api/api.go"
+  - "fw:go/flags/flags.go"
+  - "fw:go/flowcatalyst/platformflags.go"
 ---
 
 :::note[Not released yet on the platform]

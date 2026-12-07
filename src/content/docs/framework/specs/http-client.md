@@ -3,13 +3,14 @@ title: "The HTTP client"
 description: "Normative contract: the HTTP client."
 sources:
   - "fw:docs/contracts/http-client.md"
+generated: true
 ---
 
 :::note[Source]
 This page mirrors the framework contract `docs/contracts/http-client.md` and is normative. Requirement wording (MUST, SHOULD, MAY) is as in the source. Java names are given where the shape matters; the rules are language-neutral.
 :::
 
-Status: built 2026-10-10. Confirmed defaults (2026-10-09): a blocking API on virtual threads
+Status: built 2026-10-10. Owner-confirmed defaults (2026-10-09): a blocking API on virtual threads
 over Vert.x; a standalone library plus a thin framework adapter; retries for idempotent requests
 only by default; a client per consumed service; auth strategies with token caching and refresh;
 JSON with the framework's Jackson 3; timeouts; `Context` propagation; convenience methods. Wanted
@@ -22,7 +23,7 @@ before M4c (login uses it).
 | `framework-httpclient` | the library: `HttpClients`, `ServiceClient`, requests, responses, auth, retries | `io.vertx:vertx-core`, Jackson 3, SLF4J API, JSpecify. **Not** `framework-core`: usable without the framework |
 | `framework-httpclient-module` | `HttpClientModule` (id `http-client`): configured clients as named instances, `Context` propagation, metrics, lifecycle | `framework-core`, `framework-httpclient` |
 
-**New third-party dependency: Vert.x core (5.1.x)** and through it Netty. Why: the maintainers chose
+**New third-party dependency: Vert.x core (5.1.x)** and through it Netty. Why: the owner chose
 Vert.x for the client (connection pooling, HTTP/1.1 and HTTP/2, a non-blocking core that many
 virtual threads can share without a thread per connection); `java.net.http` was the alternative and
 was not chosen. Vert.x appears in no public signature of the library: callers see only framework
@@ -31,10 +32,10 @@ types and JDK types, so the engine can be replaced. The version is managed in `f
 ## 2. The library
 
 ```java
-try (HttpClients clients = HttpClients.create) {
+try (HttpClients clients = HttpClients.create()) {
   ServiceClient orders =
-      clients.service(ServiceOptions.builder("orders", URI.create("https://orders.example.com")).build);
-  Order order = orders.get("/orders/{id}").pathParam("id", "42").send.json(Order.class);
+      clients.service(ServiceOptions.builder("orders", URI.create("https://orders.example.com")).build());
+  Order order = orders.get("/orders/{id}").pathParam("id", "42").send().json(Order.class);
 }
 ```
 
@@ -48,7 +49,7 @@ try (HttpClients clients = HttpClients.create) {
 - **Requests:** `client.get(path)`, `post`, `put`, `patch`, `delete`, `head`, and
   `request(method, path)` return a `RequestBuilder`: `pathParam(name, value)`, `query(name, value)`
   (repeatable), `header(name, value)`, `json(Object)`, `body(bytes, contentType)`,
-  `form(Map)`, `idempotencyKey(key)`, `retryable(boolean)`, `timeout(Duration)`, then `send`.
+  `form(Map)`, `idempotencyKey(key)`, `retryable(boolean)`, `timeout(Duration)`, then `send()`.
   - The path must start with `/` and is appended to the base URL's path. It may not contain `//`,
     `?`, `#`, `..` or `.` segments, or `\`; **a request can never leave its service's host**
     (the SSRF rule: a request URL is never taken from input).
@@ -59,8 +60,8 @@ try (HttpClients clients = HttpClients.create) {
   - Header names are tokens; header values may not contain CR, LF or NUL (`IllegalArgumentException`:
     no header injection). `Host`, `Content-Length`, `Transfer-Encoding` and `Connection` are set by
     the client and refused.
-- **`ClientResponse`**: `status`, `header(name)`, `headers(name)`, `headers()` (every header by lower-case name, unmodifiable), `bodyBytes`, `bodyText`
-  (UTF-8), `json(Class<T>)` / `json(TypeReference)`, `isSuccess` (2xx). `send` never throws for
+- **`ClientResponse`**: `status()`, `header(name)`, `headers(name)`, `headers()` (every header by lower-case name, unmodifiable), `bodyBytes()`, `bodyText()`
+  (UTF-8), `json(Class<T>)` / `json(TypeReference)`, `isSuccess()` (2xx). `send()` never throws for
   an HTTP status; a non-2xx answer is a response.
 - **Convenience:** `sendJson(Class<T>)` returns the decoded body of a 2xx response and throws
   `UnexpectedStatusException` (status, service, method, path template, and the `error` code of the
@@ -87,7 +88,7 @@ try (HttpClients clients = HttpClients.create) {
 
 `RetryPolicy` (record): `maxAttempts` (default 3, 1 to 10; 1 = no retry), `initialBackoff`
 (`200ms`), `maxBackoff` (`5s`), `maxRetryAfter` (`30s`), `retryOnStatuses` (`429, 502, 503, 504`).
-`RetryPolicy.none` turns retries off.
+`RetryPolicy.none()` turns retries off.
 
 - **Which requests may be retried:** methods that are idempotent by definition (`GET`, `HEAD`,
   `OPTIONS`, `PUT`, `DELETE`); a request with an idempotency key (`idempotencyKey(key)` sets the
@@ -107,7 +108,7 @@ try (HttpClients clients = HttpClients.create) {
 
 | Strategy | Sends |
 |---|---|
-| `Auth.none` | nothing |
+| `Auth.none()` | nothing |
 | `Auth.bearer(Supplier<String> token)` | `Authorization: Bearer <token>`, the supplier asked per attempt (for example `platform::accessToken`) |
 | `Auth.bearer(token, Runnable onUnauthorized)` | as above; on a `401` the runnable runs (clear a cached token) and the request is sent once more |
 | `Auth.basic(user, Supplier<String> password)` | `Authorization: Basic ...` |
@@ -133,7 +134,7 @@ clientSecret)` with `scope`, `audience`, `method` (`POST`, the default: `client_
 ## 5. The framework adapter
 
 *Amended 2026-10-14 ([config and code](/framework/specs/config-and-code/), section 3.9): clients are named in code,
-`HttpClientModule.builder.client(name, HttpClientOptions)`, with timeouts, size limit, retry
+`HttpClientModule.builder().client(name, HttpClientOptions)`, with timeouts, size limit, retry
 and the auth strategy (`ClientAuth`) as code. Configuration keeps, per client,
 `http-clients.instances.<name>.base-url` and the credentials of its auth strategy; the engine
 settings `http-client.*` are builder calls.*
@@ -173,7 +174,7 @@ http-clients:
   `HttpClients.Settings` takes the same plus a monotonic and a wall clock (the adapter passes the
   application's).
 - `ServiceClients.register(ServiceOptions)` returns the client; the options' own observer is
-  replaced by the metrics observer. `ServiceClients.names` lists configured and registered clients.
+  replaced by the metrics observer. `ServiceClients.names()` lists configured and registered clients.
 - Registered clients can be removed (2026-10-20): `unregister(name)` (false when absent, throws for
   a configured client), `replace(options)` (register or swap) and `registerScoped(options)`
   (`Registration`, `AutoCloseable`). Removal drops the client's `service` series from both client
@@ -188,7 +189,7 @@ http-clients:
 - Capture (2026-10-30): `HttpCapture.CURRENT` (a `ScopedValue<Sink>`) bound around work makes
   `ServiceClient` hand every attempt to the sink as an `HttpCapture.Exchange` (URL with query, headers
   as sent, bodies, status or failure kind, attempt number). Sensitive header values are
-  `[redacted]`; a throwing sink is logged and ignored; unbound costs one `isBound` check.
+  `[redacted]`; a throwing sink is logged and ignored; unbound costs one `isBound()` check.
 
 ## 6. Tests
 
@@ -201,3 +202,8 @@ once, a failing token endpoint whose message holds no secret), `UnexpectedStatus
 the body, the adapter's configuration, `Context` propagation and metrics. TLS is not exercised by a
 test (no certificate fixture); `https` base URLs use Vert.x's TLS with host verification and the
 JDK's default trust store.
+
+## 7. Circuit breaker (approved 2026-12-02)
+
+A breaker per client, with a new failure kind `CIRCUIT_OPEN`, is specified in
+[circuit breakers and concurrency limits](/framework/specs/resilience/), section 1.

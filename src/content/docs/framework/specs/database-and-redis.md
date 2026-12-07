@@ -3,6 +3,7 @@ title: "Database connections, migrations and Redis connections"
 description: "Normative contract: database connections, migrations and Redis connections."
 sources:
   - "fw:docs/contracts/database-and-redis.md"
+generated: true
 ---
 
 :::note[Source]
@@ -38,8 +39,8 @@ database:
 
 - Each instance is a HikariCP pool over the PostgreSQL JDBC driver. `password` is read as a
   `Secret`.
-- `Databases` (the registry) gives `get(name)` and `defaultInstance`; each instance exposes its
-  `javax.sql.DataSource` and a `ping` used as its health check (`database:<name>`).
+- `Databases` (the registry) gives `get(name)` and `defaultInstance()`; each instance exposes its
+  `javax.sql.DataSource` and a `ping()` used as its health check (`database:<name>`).
 - Start-up opens one connection per instance and fails, naming the instance and the cause, if it
   cannot. Pools are closed at shutdown.
 
@@ -61,9 +62,14 @@ attempt (TCP connect, TLS, authentication), passed to the PostgreSQL JDBC driver
   driver cannot express less than 1 s, hence the different floor.
 - A start-up that fails on a timeout says so: `cannot connect to database instance '<name>': ...
   (limits: pool.connect-timeout ..., pool.login-timeout ...; the database is not answering, ...)`.
-- Java only. The Go and Rust database modules do not read the key, and need not (ruled 2026-10-17).
+- Java only. The Go and Rust database modules do not read the key, and need not (owner ruling 2026-10-17: no parity; recorded only).
 
 ## 2. Migrations
+
+*Amendments written 2026-11-17 and **not built**: [migration management](/framework/specs/migrations/) makes the runner a
+public engine with a status read and a `migrate` command, adds four nullable columns to the history table,
+lets a set target any instance (so `migrate` counts on each), adds adoption and guarded files, and makes
+problems of the files alone fail start-up whatever `migrate` says. Until it is built the rules below are the behaviour.*
 
 - Plain SQL files, forward only, named `V<version>__<description>.sql` with a positive integer
   version (`V0001__create_lock_table.sql`).
@@ -96,8 +102,8 @@ redis:
 - One standalone Redis or Valkey server per instance. Redis Cluster and Sentinel are out of scope
   in M1.
 - `url` may carry user and password; a separate `password` key is read as a `Secret` and wins.
-- `RedisConnections` gives `get(name)` and `defaultInstance`; each exposes a client the lock and
-  later the cache drivers use, and a `ping` health check (`redis:<name>`).
+- `RedisConnections` gives `get(name)` and `defaultInstance()`; each exposes a client the lock and
+  later the cache drivers use, and a `ping()` health check (`redis:<name>`).
 - Start-up pings each instance and fails, naming it, if it cannot.
 - The client library is blocking (Jedis), used from virtual threads. Its pool is closed at
   shutdown.

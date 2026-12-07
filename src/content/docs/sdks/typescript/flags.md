@@ -2,9 +2,9 @@
 title: "Flags"
 description: "Strictly typed BOOL and closed ENUM feature flags in @flowcatalyst/sdk: declarations, sync, ETag/304 snapshot caching, deterministic in-memory evaluation, and client-exposed bootstrap."
 sources:
-  - "go:clients/typescript-sdk/src/flags/index.ts"
+  - "fw:docs/contracts/flags.md"
+  - "fw:conformance/flags/evaluation.json"
   - "go:clients/typescript-sdk/src/index.ts"
-  - "go:clients/typescript-sdk/tests/flags.test.ts"
 ---
 
 :::note[Not released yet]

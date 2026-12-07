@@ -6,7 +6,7 @@ sources:
   - "go:docs/adr/0001-session-token-vs-oauth.md (Update 2026-05-28)"
   - "go:internal/platform/auth/oauthapi, authservice, grantstore"
   - "go:docs/oidc-security-audit.md"
-  - "go:git history: de75e4ac and the preceding oauthapi ports, 2026-05-28"
+  - "go: git history: de75e4ac and the preceding oauthapi ports, 2026-05-28"
 ---
 
 ## Status

@@ -2,12 +2,9 @@
 title: "Flags"
 description: "Feature flags in the Laravel SDK: FeatureFlagsClient with ETag/304 caching, deterministic BOOL/ENUM evaluation, delegated client overrides, and FlowCatalystPennantDriver for Laravel Pennant."
 sources:
-  - "go:clients/laravel-sdk/src/Flags/FlagDefinition.php"
-  - "go:clients/laravel-sdk/src/Flags/EvalContext.php"
-  - "go:clients/laravel-sdk/src/Flags/FlagEvaluator.php"
-  - "go:clients/laravel-sdk/src/Flags/FeatureFlagsClient.php"
-  - "go:clients/laravel-sdk/src/Flags/FlowCatalystPennantDriver.php"
-  - "go:clients/laravel-sdk/tests/Unit/FeatureFlagsTest.php"
+  - "fw:docs/contracts/flags.md"
+  - "fw:conformance/flags/evaluation.json"
+  - "go:clients/laravel-sdk/README.md"
 ---
 
 :::note[Not released yet]
