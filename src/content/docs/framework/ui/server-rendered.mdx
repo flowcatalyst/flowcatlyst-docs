@@ -15,6 +15,11 @@ sources:
   - "fw:go/ui/kit/markdown.templ"
   - "fw:go/ui/kit/picklist.templ"
   - "fw:go/ui/kit/navigate.templ"
+  - "fw:go/ui/kit/appshell.templ"
+  - "fw:go/ui/kit/navgroup.go"
+  - "fw:ui-kit/components/app-shell.md"
+  - "fw:ui-kit/components/table-toolbar.md"
+  - "fw:go/ui/fwui/examples/orders-demo-templ/internal/orders/ui.go"
   - "fw:go/ui/kit/added_test.go"
   - "fw:framework-ui/src/test/java/io/flowcatalyst/framework/ui/kit/DocumentedCallsTest.java"
   - "fw:ui-kit/components/context-menu.md"
@@ -338,6 +343,10 @@ their own in code.
   `value`: `Bodies`, a map of `templ.Component`, in Go, and the second argument of `Kit.timeline(props,
   bodies)` in Java. `at` is an instant (`time.Time` / `Instant`), shown in the viewer's locale like the
   local time component.
+- **Table toolbar buttons.** A list page that has no page header keeps its own buttons (New, Import, the
+  primary last) at the right end of the toolbar: pass them as `TableToolbarProps.Actions`, a `templ.Component`
+  in Go, and as the third argument of `Kit.tableToolbar` in Java. They are drawn beside the toolbar's form, not inside it, because a button may be a form of its own
+  (a POST) and forms do not nest. Without `Actions` the toolbar is the form alone.
 - **Charts.** See [Charts in server-rendered pages](/framework/ui/charts/).
 - **The icon sprite.** Icons reference the sprite by URL. Override the base for a render with
   `kit.WithSpriteURL(ctx, url)` in Go (the views do this for you from the assets' `SpriteURL()`) or
@@ -709,12 +718,80 @@ handler normally uses `Views` and `Patches` rather than writing events itself.
 </TabItem>
 </LangTabs>
 
+## The app shell's navigation
+
+The navigation in the sidebar has two levels: pages, and sections that hold pages. A page has no children.
+
+- A **group without a label** is pages at the top level. Use it when the application has a few pages.
+- A **group with a label** is a **section**: one button, with an icon, that opens and closes its pages. The
+  sections are an accordion: one is open at a time, and clicking the open one closes it. Give a section an
+  `Icon` (`folder` if you do not) because on the collapsed sidebar the section is only that icon, and it opens
+  a fly-out of the section's pages. Its `Key` names it in element ids and in the cookie; leave it empty and it is
+  a slug of the label (`Identity & Access` is `identity-access`), and set it when two labels would give the
+  same key or when you rename a label and want a person's stored choice to stay.
+
+<LangTabs>
+<TabItem label="Go">
+
+An application with two pages lists them at the top level. The admin area is one section, with the settings
+icon:
+
+```go
+// the orders demo
+Nav: []kit.NavGroup{{
+	Items: []kit.NavItem{{Label: "Orders", Href: "/orders", Icon: "list", Current: true}, {Label: "Admin", Href: "/admin", Icon: "settings"}},
+}},
+
+// the admin pages
+return []kit.NavGroup{
+	{Label: i18n.T(ctx, "admin.title"), Icon: "settings", Items: items},
+	{Items: []kit.NavItem{{Label: i18n.T(ctx, "admin.back"), Href: p.back, Icon: "arrow-left"}}},
+}
+```
+
+</TabItem>
+<TabItem label="Java">
+
+The same two shapes, as records. A group's arguments are its label, key, icon and pages; the two-argument
+form is the label and the pages:
+
+```java
+// the orders demo: pages at the top level
+new Props.NavGroup(
+    null,
+    List.of(
+        new Props.NavItem("Orders", "/orders", "list", true),
+        new Props.NavItem("Admin", "/admin", "settings", false)))
+
+// the admin pages: one section, and the link back at the top level
+return List.of(
+    new Props.NavGroup(m.t("admin.title"), null, "settings", items),
+    new Props.NavGroup(null, List.of(new Props.NavItem(m.t("admin.back"), back, "arrow-left", false))));
+```
+
+</TabItem>
+</LangTabs>
+
+**What is open when a page loads is decided by the server and is in the HTML**, so the sidebar is drawn as it
+will stay and nothing moves when the page's scripts start. The open section is the one that holds the current
+page. For a page in no section it is the one the person last left open, else the first. A section's button
+stores its choice in the cookie `fc_nav` (the section's key, or `-` for every section closed), and the
+navigation's scroll offset is kept in `fc_nav_scroll`, so a long navigation is drawn where it was left. The
+views read both cookies and fill the shell's `NavOpen` and `NavScroll` (Java: `navOpen`, `navScroll`) when the
+application leaves them empty. An application with its own shell component reads them itself (Go:
+`kit.NavOpenFromRequest`, `kit.NavScrollFromRequest`; Java: `Nav.openFromCookie`, `Nav.scrollFromCookie`) and
+renders the fly-outs after the sidebar (`kit.NavFlyouts`, `Kit.navFlyouts`).
+
 ## Theme, icons and the stylesheet
 
 Dark mode is a `dark` class on `<html>`, rendered by the server from cookies, so a dark page does not flash
 light: `fc_theme` (`light`, `dark` or `system`; anything else counts as `system`), `fc_scheme` (`dark` when the
 browser reported a dark preference) and `fc_sidebar` (`collapsed`) decide the class and the signals on
-`<html>` (Go: `kit.ThemeHTMLAttrs` and `kit.ShellHTMLAttrs`; Java: `Theme`). There is no `?theme=` query
+`<html>` (Go: `kit.ThemeHTMLAttrs` and `kit.ShellHTMLAttrs`; Java: `Theme`). A collapsed sidebar is the class
+`fc-collapsed` on `<html>`, as `dark` is. A document that sets both the theme's and the shell's attributes
+joins them with `kit.HTMLAttrs(theme, shell)`, which keeps both classes; spreading them one after the other
+drops one. The navigation's two cookies are described in
+[the app shell's navigation](#the-app-shells-navigation). There is no `?theme=` query
 parameter to override it. Icons reference `/icons/lucide-sprite.svg#i-<name>`.
 
 `kit.css` is a Tailwind 4 build (4.3.5) of the kit theme plus the classes the module's templates use. It is
@@ -1044,8 +1121,8 @@ is the Nuxt package: it has the same pages as Vue components.
 ### How the pages work
 
 - **The shell is yours.** An admin page is a document in your application's own app shell (the logo, the user
-  menu, sign out), with the navigation replaced, for admin pages only, by the admin sections the viewer may use,
-  in the order they were registered, and a link back to the application.
+  menu, sign out), with the navigation replaced, for admin pages only, by one "Admin" section holding the admin
+  sections the viewer may use, in the order they were registered, and a link back to the application.
 - **The data comes from the operations.** Each page calls its section's typed operations in process, with the
   request's `Context`, as an HTTP request would: the permission check, the operators-only gate, validation, the
   platform module's confinement to your application and its error mapping all hold. The pages read no platform
