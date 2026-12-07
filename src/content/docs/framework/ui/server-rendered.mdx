@@ -1028,10 +1028,6 @@ What the mapping decides, from `fwui/failure.go`:
 
 ## The admin area: the framework's admin pages
 
-:::note[Not released yet]
-This is on the framework's development line and is not in a released version yet.
-:::
-
 A service needs an admin area: who the users are, which roles exist, what the configuration resolved to, which
 events went out and which deliveries failed. The framework already has a typed operation for each of these
 ([admin](/framework/web/admin/)). A server-rendered service should not draw those pages itself: every team
@@ -1137,12 +1133,6 @@ Not built: a platform-config page in Go (Go has no such section), pages for the 
 `docs/contracts/admin-ui.md` in the framework repository.
 
 ## Live updates from push
-
-:::note[Not released yet]
-This is on the framework's development line and is not in a released version yet.
-:::
-
-{/* Status checked against the framework repository on 2026-12-02. */}
 
 An operator's board of open orders should change when an order changes, not when someone presses reload.
 The tempting answer, a page that refreshes itself every few seconds, runs a query per open page per interval

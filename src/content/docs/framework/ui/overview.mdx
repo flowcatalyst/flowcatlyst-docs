@@ -148,9 +148,8 @@ only the pages watching that topic refresh.
 - **Nuxt UI package:** `useLiveList` and `useLiveRecord` keep a list or a record current from a push
   stream. See [reading pushes in a Vue app](/framework/web/push/#reading-pushes-in-a-vue-app).
 - **Server-rendered pages:** a bridge watches push topics on the server and sends Datastar patches down
-  one open stream, re-rendering only the fragment you name (Go `fwui.Live`, Java `PushLive.stream`). It
-  is not in a released version yet. See [live updates from
-  push](/framework/ui/server-rendered/#live-updates-from-push).
+  one open stream, re-rendering only the fragment you name (Go `fwui.Live`, Java `PushLive.stream`). See
+  [live updates from push](/framework/ui/server-rendered/#live-updates-from-push).
 
 Write a fixed-interval refresh only where no push exists for the data. The server-rendered bridge falls
 back to a periodic refresh by itself (every 15 seconds by default) when push is not available, so you do

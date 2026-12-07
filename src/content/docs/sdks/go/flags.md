@@ -8,8 +8,8 @@ sources:
 ---
 
 :::note[Not released yet]
-Feature flags are on the development line of the platform, the SDKs and the framework, and are not in a
-released version yet (checked 2026-12-02).
+The flag client on this page is not in a released version of the SDK yet, and the platform API it calls
+is not in a released platform version (checked 2026-12-07).
 :::
 
 The Go SDK provides two surfaces for FlowCatalyst feature flags:

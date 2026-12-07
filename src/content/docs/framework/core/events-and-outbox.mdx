@@ -249,11 +249,6 @@ stay undelivered until fixed.
 
 ## Durable timers
 
-:::note[Preview]
-Durable timers are built in the Go and Java frameworks on their development lines and are not in a
-released version yet.
-:::
-
 Business flows often need to act *later*: remind a customer if an invoice is still unpaid in three
 days, release a reservation if unconfirmed after an hour, or escalate an unassigned ticket at its
 SLA deadline. In-process timers (`time.AfterFunc`, sleeping goroutines) are lost on restarts and run

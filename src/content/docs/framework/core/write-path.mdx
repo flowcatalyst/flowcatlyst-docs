@@ -524,11 +524,6 @@ valid and authorized, nothing written, no events or audit rows emitted, recorded
 events to publish. Every plan carries at least one event; the **first is the use case's result**.
 Events are written in step order.
 
-:::note[No-change outcomes are not released yet]
-Plans are released in both languages. **No-change outcomes** (`usecase.NoChange` / `Decision.noChange`)
-are on the framework's development line and not in a released version yet.
-:::
-
 <LangTabs>
 <TabItem label="Go">
 
@@ -701,9 +696,9 @@ UseCaseResult<OrderEvents.OrderPlaced> placed =
     useCases.run(orders.placeOrder(), context, new PlaceOrder("Ada Lovelace"));
 ```
 
-`UseCaseResult<E>` is sealed: `Committed(E event)` or `Failed(UseCaseError error)`, and on the
-development line also `Unchanged(String reason)` for a [no-change](#plans-and-no-change-outcomes)
-outcome (the reason may be `null`). It never throws for an expected outcome. A `switch` over it must
+`UseCaseResult<E>` is sealed: `Committed(E event)`, `Failed(UseCaseError error)` or
+`Unchanged(String reason)` for a [no-change](#plans-and-no-change-outcomes) outcome (the reason may be
+`null`). It never throws for an expected outcome. A `switch` over it must
 name every case:
 
 ```java
@@ -885,9 +880,6 @@ added context.
 
 </TabItem>
 <TabItem label="Java">
-
-**Not released yet:** the cause, origin and reported flag of `UseCaseError` are on the framework's
-development line and not in a released version yet.
 
 `UseCaseError` has three more components, `origin()` (an `ErrorOrigin`, or `null` for an `INTERNAL`
 the runner made from a step that threw), `cause()` (given with `withCause(throwable)`, or `null`) and

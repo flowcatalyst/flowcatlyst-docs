@@ -23,8 +23,12 @@ sources:
 import { TabItem } from '@astrojs/starlight/components';
 import LangTabs from '../../../../components/LangTabs.astro';
 
-:::note[Platform support]
-The framework's `platform` flags driver ships in Go `go/flowcatalyst/v0.5.0` and Java `v0.4.3`. Confirm your FlowCatalyst platform deployment includes the feature-flags API before enabling it in production.
+:::note[The platform's side is not released yet]
+The framework's `platform` flags driver is released: in Go in `go/flowcatalyst/v0.4.0` and later, in
+Java in `v0.4.0` and later. The platform API it calls (`/api/applications/{app}/flags/*`) is not in a
+released platform version yet (checked 2026-12-07), so the driver has nothing to connect to there.
+Until it is, use the `database` or `redis` driver of the
+[feature flags module](/framework/core/feature-flags/#choosing-a-driver).
 :::
 
 A feature flag is only useful if the people who need to flip it can reach it quickly: an operator who

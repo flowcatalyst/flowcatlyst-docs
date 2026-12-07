@@ -21,9 +21,11 @@ sources:
 import { TabItem } from '@astrojs/starlight/components';
 import LangTabs from '../../../../components/LangTabs.astro';
 
-:::note[Not released yet]
-Feature flags are on the development line of the platform, the SDKs and the framework, and are not in a
-released version yet.
+:::note[Released, except the platform's side]
+The flags module, its `memory`, `database` and `redis` drivers and the admin section are released: in Go
+in `go/v0.5.0` and later, in Java in `v0.4.0` and later. The `platform` driver is released with them
+(Go `go/flowcatalyst/v0.4.0`, Java `v0.4.0`), but the platform API it calls is not in a released
+platform version yet (checked 2026-12-07). Until it is, run flags on the `database` or `redis` driver.
 :::
 
 A new routing engine is ready, but you want to switch it on for one pilot client first, then for a

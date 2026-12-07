@@ -7,8 +7,11 @@ sources:
   - "fw:framework-flowcatalyst/src/main/java/io/flowcatalyst/framework/flowcatalyst/PlatformFlags.java"
 ---
 
-:::note[Platform support]
-The Java framework's feature-flags API and `PlatformFlags` driver ship in `v0.4.3`. Confirm your FlowCatalyst platform deployment includes the feature-flags API before enabling it in production.
+:::note[The platform's side is not released yet]
+The Java framework's flags module and its `PlatformFlags` driver are released (`v0.4.0` and later). The
+platform's feature-flags API is not in a released platform version yet, and the released Java SDK's
+OpenAPI document does not have the flag endpoints (checked 2026-12-07). Until they are released, use
+the framework's `database` or `redis` driver.
 :::
 
 The Java SDK generates the typed OpenAPI request and response models for all platform feature flag endpoints (`/api/applications/{app}/flags/*` and `/api/admin/flags/*`) at compile time from the platform OpenAPI specification.

@@ -6,9 +6,10 @@ sources:
   - "fw:conformance/flags/evaluation.json"
 ---
 
-:::note[Not released yet]
-Feature flags are on the development line of the platform, the SDKs and the framework, and are not in a
-released version yet (checked 2026-12-02).
+:::note[Released in the framework, not yet on the platform]
+The framework's side of this contract is released: in Go in `go/v0.5.0` and later, in Java in `v0.4.0`
+and later. The platform's side (the flag store, its API and the console pages) and the flag clients of
+the SDKs are not in a released version yet (checked 2026-12-07).
 :::
 
 :::note[Source]
