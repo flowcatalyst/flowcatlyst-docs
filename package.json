@@ -13,6 +13,8 @@
     "generate:check": "node scripts/generate.mjs --check",
     "scaffold": "node scripts/scaffold-stubs.mjs",
     "check:content": "node scripts/check-names.mjs && node scripts/check-tabs.mjs && node scripts/check-frontmatter.mjs",
+    "check:sources": "node scripts/check-sources.mjs",
+    "check:web-links": "node scripts/check-web-links.mjs",
     "check": "pnpm check:content && pnpm build"
   },
   "dependencies": {

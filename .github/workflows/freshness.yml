@@ -1,0 +1,136 @@
+name: Docs freshness
+
+# Checks documentation freshness across flowcatalyst-docs, flowcatalyst-framework,
+# flowcatalyst-go and flowcatalyst-web:
+#   - Content checks & full Starlight build (including link validation)
+#   - Drift check on generated versions, framework contract specs, and UI-kit assets
+#   - Source-path integrity and git-timestamp staleness report
+#   - Cross-site link check from flowcatalyst-web into built docs
+#
+# Runs weekly, on manual dispatch, or when a sibling repository sends a
+# `release-tagged` repository_dispatch event.
+
+on:
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+  repository_dispatch:
+    types: [release-tagged]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-freshness
+  cancel-in-progress: true
+
+jobs:
+  freshness:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: flowcatalyst-docs
+    steps:
+      - name: Checkout flowcatalyst-docs
+        uses: actions/checkout@v7
+        with:
+          path: flowcatalyst-docs
+          fetch-depth: 0
+
+      - name: Checkout flowcatalyst-framework
+        uses: actions/checkout@v7
+        with:
+          repository: flowcatalyst/framework
+          path: flowcatalyst-framework
+          fetch-depth: 0
+          token: ${{ secrets.DOCS_CROSS_REPO_TOKEN || github.token }}
+
+      - name: Checkout flowcatalyst-go
+        uses: actions/checkout@v7
+        with:
+          repository: flowcatalyst/flowcatalyst
+          path: flowcatalyst-go
+          fetch-depth: 0
+          token: ${{ secrets.DOCS_CROSS_REPO_TOKEN || github.token }}
+
+      - name: Checkout flowcatalyst-web
+        uses: actions/checkout@v7
+        with:
+          repository: flowcatalyst/flowcatalyst-web
+          path: flowcatalyst-web
+          token: ${{ secrets.DOCS_CROSS_REPO_TOKEN || github.token }}
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: flowcatalyst-docs/pnpm-lock.yaml
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Content checks and build
+        id: build
+        run: pnpm check
+        env:
+          FC_DOCS_NAMES: ${{ secrets.FC_DOCS_NAMES }}
+
+      - name: Check generated outputs (versions, specs, ui-kit)
+        id: generate_check
+        continue-on-error: true
+        env:
+          FC_DOCS_NAMES: ${{ secrets.FC_DOCS_NAMES }}
+        run: |
+          {
+            echo "## Generated outputs check (\`versions,specs,ui-kit\`)"
+            echo ""
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          set +e
+          pnpm generate:check --only versions,specs,ui-kit 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+          status=${PIPESTATUS[0]}
+          set -e
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
+      - name: Check source paths and generate freshness report
+        id: sources_check
+        continue-on-error: true
+        run: |
+          set +e
+          node scripts/check-sources.mjs --strict --report | tee -a "$GITHUB_STEP_SUMMARY"
+          status=${PIPESTATUS[0]}
+          set -e
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
+      - name: Check flowcatalyst-web links against dist/
+        id: web_links_check
+        continue-on-error: true
+        run: |
+          {
+            echo "## Cross-repo web links (\`flowcatalyst-web\`)"
+            echo ""
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          set +e
+          node scripts/check-web-links.mjs --strict 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+          status=${PIPESTATUS[0]}
+          set -e
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
+      - name: Fail if any freshness check reported drift or errors
+        if: >-
+          steps.generate_check.outcome == 'failure' ||
+          steps.sources_check.outcome == 'failure' ||
+          steps.web_links_check.outcome == 'failure'
+        run: |
+          echo "One or more freshness checks failed — see the step summary above."
+          exit 1

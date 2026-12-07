@@ -17,6 +17,17 @@ if (!names) {
 const cased = (m, to) =>
 	m === m.toUpperCase() ? to.toUpperCase() : m[0] === m[0].toUpperCase() ? to[0].toUpperCase() + to.slice(1) : to;
 
-const RULES = names.replace.map(({ term, with: to }) => [new RegExp(`\\b${term}\\b`, 'gi'), (m) => cased(m, to)]);
+const replaceTerms = new Set(names.replace.map(({ term }) => term.toLowerCase()));
+const RULES = [
+	...names.replace.map(({ term, with: to }) => [new RegExp(`\\b${term}\\b`, 'gi'), (m) => cased(m, to)]),
+	// Backstop: any deny-listed term without an explicit replacement is neutralised to "example"
+	// so generated pages never leak private names or fail check-names.
+	...names.deny
+		.filter(({ term }) => !replaceTerms.has(term.toLowerCase()))
+		.map(({ term, caseSensitive }) => [
+			new RegExp(`\\b${term}\\b`, caseSensitive ? 'g' : 'gi'),
+			(m) => cased(m, 'example'),
+		]),
+];
 
 export const generalise = (text) => RULES.reduce((t, [re, f]) => t.replace(re, f), text);

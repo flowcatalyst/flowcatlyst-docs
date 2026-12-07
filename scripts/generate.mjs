@@ -5,13 +5,14 @@
 //   FC_FRAMEWORK_DIR (default ../flowcatalyst-framework, relative to this repository)
 // A generator module exports:
 //   id        short name
-//   repo      'platform' (default) | 'framework'
-//   sources   paths in its source repository it reads (all must exist, else the generator is skipped)
+//   repo      'platform' (default) | 'framework'  (or `repos: ['platform', 'framework']` for multi-repo)
+//   sources   paths in its source repository it reads (all must exist, else the generator is skipped);
+//             for multi-repo generators, an object `{ platform: [...], framework: [...] }`
 //   needsGo   true if it runs `go run` against the platform (skipped when no Go toolchain is on PATH)
 //   prune     optional list of repo-relative directories it owns: generated pages in them
 //             (front matter `generated: true`) that it no longer produces are deleted (or reported
 //             by --check)
-//   generate({ platformDir, frameworkDir, commit }) -> string | [{ path, content, raw? }] | a promise of either
+//   generate({ platformDir, frameworkDir, commit, commits }) -> string | [{ path, content, raw? }] | a promise of either
 //   output    (single-file generators) the repo-relative path a returned string is written to
 // sources.lock.json records the repository commits the committed output was generated from.
 // With --check nothing is written; the command fails if regeneration would change a file
@@ -56,7 +57,7 @@ const hasGo = (() => {
 	}
 })();
 
-const generators = ['env', 'openapi', 'permissions', 'events', 'fcdev', 'metrics', 'mcp', 'ui-kit'];
+const generators = ['env', 'openapi', 'permissions', 'events', 'fcdev', 'metrics', 'mcp', 'ui-kit', 'versions', 'specs'];
 const lockPath = join(root, 'sources.lock.json');
 const lock = existsSync(lockPath) ? JSON.parse(readFileSync(lockPath, 'utf8')) : {};
 
@@ -80,17 +81,25 @@ for (const name of generators) {
 		skipped.push(`${mod.id} (not implemented)`);
 		continue;
 	}
-	const repoKey = mod.repo ?? 'platform';
-	const meta = repoMeta[repoKey];
-	if (!meta) {
-		console.log(`generate: ${mod.id} skipped: ${repoKey} repository not found`);
+	const repoKeys = mod.repos ?? [mod.repo ?? 'platform'];
+	const missingRepo = repoKeys.find((k) => !repoMeta[k]);
+	if (missingRepo) {
+		console.log(`generate: ${mod.id} skipped: ${missingRepo} repository not found`);
 		skipped.push(mod.id);
 		continue;
 	}
-	const sources = mod.sources ?? [];
-	const missing = sources.filter((s) => !existsSync(join(meta.dir, s)));
-	if (missing.length) {
-		console.log(`generate: ${mod.id} skipped: not in ${meta.name} at ${meta.dir}: ${missing.join(', ')}`);
+	let missingSources = false;
+	for (const repoKey of repoKeys) {
+		const meta = repoMeta[repoKey];
+		const repoSources = Array.isArray(mod.sources) ? mod.sources : (mod.sources?.[repoKey] ?? []);
+		const missing = repoSources.filter((s) => !existsSync(join(meta.dir, s)));
+		if (missing.length) {
+			console.log(`generate: ${mod.id} skipped: not in ${meta.name} at ${meta.dir}: ${missing.join(', ')}`);
+			missingSources = true;
+			break;
+		}
+	}
+	if (missingSources) {
 		skipped.push(mod.id);
 		continue;
 	}
@@ -99,11 +108,17 @@ for (const name of generators) {
 		skipped.push(mod.id);
 		continue;
 	}
-	if (sources.length && gitIn(meta.dir, 'status', '--porcelain', '--', ...sources) !== '') {
-		meta.dirty = true;
-		console.warn(`generate: warning: ${mod.id}: a source file has uncommitted changes; the recorded commit does not describe it exactly.`);
+	for (const repoKey of repoKeys) {
+		const meta = repoMeta[repoKey];
+		const repoSources = Array.isArray(mod.sources) ? mod.sources : (mod.sources?.[repoKey] ?? []);
+		if (repoSources.length && gitIn(meta.dir, 'status', '--porcelain', '--', ...repoSources) !== '') {
+			meta.dirty = true;
+			console.warn(`generate: warning: ${mod.id}: a source file has uncommitted changes; the recorded commit does not describe it exactly.`);
+		}
 	}
-	const result = await mod.generate({ platformDir, frameworkDir, commit: meta.commit });
+	const primaryMeta = repoMeta[repoKeys[0]];
+	const commits = Object.fromEntries(repoKeys.map((k) => [k, repoMeta[k].commit]));
+	const result = await mod.generate({ platformDir, frameworkDir, commit: primaryMeta.commit, commits });
 	const files = (typeof result === 'string' ? [{ path: mod.output, content: result }] : result).map((f) => ({
 		...f,
 		content: f.raw ? f.content : generalise(f.content),
@@ -136,7 +151,7 @@ for (const name of generators) {
 			}
 		}
 	}
-	meta.ran = true;
+	for (const repoKey of repoKeys) repoMeta[repoKey].ran = true;
 	ran.push(`${mod.id} (${files.length} file${files.length === 1 ? '' : 's'})`);
 }
 const commitSummary = Object.entries(repoMeta)
