@@ -118,7 +118,7 @@ and `go/ui`.
 Both modules need Go 1.27. Every package except `kit` is plain `net/http` and imports neither the framework's
 lifecycle nor its router. The import paths are `.../go/ui/kit`, `.../go/ui/views`, `.../go/ui/fwui` and so on.
 
-Both modules are released by tag: `go/ui/v0.9.0` (`go get github.com/flowcatalyst/framework/go/ui@v0.9.0`)
+Both modules are released by tag: `go/ui/v0.10.0` (`go get github.com/flowcatalyst/framework/go/ui@v0.10.0`)
 and `go/ui/fwui/v0.2.0` (`go get github.com/flowcatalyst/framework/go/ui/fwui@v0.2.0`). The templ files are compiled by `templ` (v0.3.1118, a `tool` of
 the module) and the generated `*_templ.go` files are committed. An application that takes this module takes its templ
 version too, and must regenerate its own `*_templ.go` files with it: see [What templ does to attribute
@@ -752,10 +752,7 @@ return []kit.NavGroup{
 </TabItem>
 <TabItem label="Java">
 
-:::caution[Not released]
-The Java kit has this navigation on `main`, after 0.6.0. Until the next Java release, 0.6.0 keeps the
-navigation it had.
-:::
+The Java kit has this navigation from 0.7.0.
 
 The same two shapes, as records. A group's arguments are its label, key, icon and pages; the two-argument
 form is the label and the pages:
