@@ -518,37 +518,63 @@ flag at the next sync:
 </TabItem>
 <TabItem label="Rust">
 
-`fw_flowcatalyst::definitions` provides the typed definition structs and validation helpers shared
-with the platform contract:
+Definitions are collected in a `Definitions` value, one `module(id)` at a time, and validated into a
+`Catalog` when the application is built:
 
 ```rust
-use fw_flowcatalyst::{JobTargetConfig, RoleDef, ScheduledJobDef, resolve_job_targets};
-
-let role = RoleDef {
-    name: "orders:operator".to_owned(),
-    display_name: "Operator".to_owned(),
-    description: Some("Runs the day's orders.".to_owned()),
-    client_managed: true,
-    permissions: vec!["orders:sales:order:read".to_owned()],
+use fw_flowcatalyst::{
+    CatalogConfig, Definitions, DispatchPoolDef, JobTargetConfig, RoleDef, ScheduledJobDef,
+    SubscriptionDef,
 };
 
-let job = ScheduledJobDef::new("nightly-export", "Nightly export", "0 0 2 * * *")
-    .with_target_url("/fc/scheduled-jobs");
+let mut defs = Definitions::new();
+defs.module("orders")
+    .event_type(OPENED, "Order opened", "An order was opened.")
+    .dispatch_pool(DispatchPoolDef::new("orders-pool", "Orders").with_concurrency(4))
+    .subscription(
+        SubscriptionDef::new(
+            "order-reviews",
+            "Order reviews",
+            "/fc/dispatch/reviews",
+            [OPENED],
+        )
+        .in_pool("orders-pool"),
+    )
+    .scheduled_job(
+        ScheduledJobDef::new("nightly-close", "Nightly close", "0 0 2 * * *")
+            .in_zone("Africa/Johannesburg"),
+    );
+defs.module("roles").role(
+    RoleDef::new("editor", [READ, MANAGE])
+        .with_display_name("Editor")
+        .with_description("Opens and closes orders.")
+        .with_client_managed(),
+);
+// After the application's own roles: the admin sections' permissions and the role `admin`.
+defs.admin_definitions(&admin_sections);
 
-let targets = resolve_job_targets(
-    &[job],
-    &JobTargetConfig {
-        subscription_target_base_url: Some("https://orders.example.com".to_owned()),
-        receivers_path: "/fc".to_owned(),
-        receivers_enabled: true,
-        has_scheduled_job_handler: true,
-    },
-)?;
+let catalog = defs
+    .catalog(
+        &application,
+        &CatalogConfig {
+            targets: JobTargetConfig {
+                subscription_target_base_url: Some("https://orders.example.com".to_owned()),
+                receivers_path: "/fc".to_owned(),
+                receivers_enabled: true,
+                has_scheduled_job_handler: true,
+            },
+            admin_sections: &admin_sections,
+        },
+    )
+    .map_err(StartupError::new)?;
 ```
 
-`ScheduledJobDef::new` defaults `tracks_completion` to `true` and `concurrent` to `false`.
-`resolve_job_targets` applies the same resolution and validation rules as Go and Java (tested
-against `conformance/flowcatalyst/job-targets.json`).
+`event_type` takes the code as text: pass the event's constant, `OrderOpened::TYPE.as_str()`.
+`catalog` returns every problem at once (a code declared twice, a wildcard in a role, a target that
+cannot be resolved), so start-up fails with the whole list. `ScheduledJobDef::new` defaults
+`tracks_completion` to `true` and `concurrent` to `false`; targets resolve by the same rules as Go
+and Java (tested against `conformance/flowcatalyst/job-targets.json`). An event type a framework
+module writes (the long-run end event) is not added for you in Rust: declare it with your own.
 
 </TabItem>
 </LangTabs>
@@ -614,16 +640,10 @@ are not sent").
 </TabItem>
 <TabItem label="Rust">
 
-```rust
-use fw_flowcatalyst::check_client_managed_role_conflicts;
-
-let problems = check_client_managed_role_conflicts(&roles, &sections);
-// non-empty when any client_managed RoleDef grants an operators-only AdminSection permission
-```
-
-`check_client_managed_role_conflicts` checks every `RoleDef` with `client_managed: true` against the
-declared `fw_admin::AdminSection` list (using `fw_admin::operators_only_conflicts`) and returns a
-problem string for each conflict.
+`Definitions::catalog` makes the refusal: a `client_managed` role that grants an operators-only
+permission of one of the `admin_sections` it is given is a problem in the list it returns, so the
+application does not start and nothing is sent. `check_client_managed_role_conflicts(&roles,
+&sections)` is the same check on its own.
 
 </TabItem>
 </LangTabs>
@@ -690,10 +710,19 @@ failed, after attempting all of them.
 </TabItem>
 <TabItem label="Rust">
 
-A built-in `sync` CLI command and `DefinitionSync` runner are not built in `fw-flowcatalyst` yet.
-Use `resolve_job_targets` and `check_client_managed_role_conflicts` to validate definitions at
-start-up, and call the platform's sync endpoints via `PlatformClient::exchange` (or run sync from a
-deploy step).
+Register the command where the application is built, with the platform client and the catalog:
+
+```rust
+use fw_flowcatalyst::SyncCommand;
+
+boot.command(SyncCommand::new(Arc::clone(&platform), catalog.clone()));
+```
+
+Programmatically: `sync(&platform, &catalog, SyncMode::Apply)` (or `SyncMode::DryRun`) returns a
+`SyncReport` of `CategoryResult`s, and `SyncError::Failed` carrying it when any category failed,
+after attempting all of them; `SyncError::Disabled` when `flowcatalyst.enabled` is false. Not built
+in Rust: `flowcatalyst.sync.on-boot`, and the other modules' categories (`FLAGS`, `PUSH`, mail
+types, meters, the MCP resource) are not part of this command's report.
 
 </TabItem>
 </LangTabs>
