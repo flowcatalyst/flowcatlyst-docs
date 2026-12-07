@@ -8,6 +8,9 @@ sources:
   - "fw:go/httpfw/spa/index.go"
   - "fw:go/httpfw/spa/mount.go"
   - "fw:framework-http/src/main/java/io/flowcatalyst/framework/http/SpaHandler.java"
+  - "fw:rust/crates/fw-http/src/spa.rs"
+  - "fw:rust/crates/fw-http/src/router.rs"
+  - "fw:rust/conformance/tests/spa.rs"
 ---
 
 import { TabItem } from '@astrojs/starlight/components';
@@ -116,6 +119,31 @@ A malformed prefix or segment is an `IllegalArgumentException` at once. A classp
 directory or a directory inside one jar (nested "fat" jars are a start-up problem).
 
 </TabItem>
+<TabItem label="Rust">
+
+In `fw-http`, index a built directory with `Spa::from_dir` (or an in-memory map with `Spa::from_files`) and mount it onto `Router`:
+
+```rust
+use std::path::Path;
+use fw_http::{Spa, SpaOptions};
+
+let site = Spa::from_dir(Path::new("web/dist"), SpaOptions::default())?;
+router.spa(site, "web");
+```
+
+`SpaOptions` fields:
+
+| Field | Default | What it does |
+|---|---|---|
+| `prefix` | `"/"` | Where the SPA lives. Outside it the router's normal 404 answers |
+| `api_prefixes` | `Vec::new()` | Extra single-segment API prefixes that always answer JSON 404 |
+| `assets_directory` | `"assets"` | Vite's `build.assetsDir`: files under it are `immutable` and missing ones 404 |
+| `max_files`, `max_bytes` | `DEFAULT_MAX_FILES` (10 000), `DEFAULT_MAX_BYTES` (64 MiB) | Exceeding either fails `Spa::from_dir` / `Spa::from_files` |
+| `csp` | `None` (reads `csp-hashes.json`, or `Csp::strict_default()`) | Pass `Some(Csp::strict(&[...])?)` or `Some(Csp::baseline())` to override |
+
+Route collisions, duplicate SPA mounts, and a missing `index.html` outside `local`/`test` are validated together when `router.build(config)` runs.
+
+</TabItem>
 </LangTabs>
 
 The build is read **once, at start-up**, and kept in memory with each file's content type and ETag. Nothing is read
@@ -197,7 +225,8 @@ With no `index.html` (the developer built only the server side):
   healthy.
 
 In Java, the route table learns the environment from the HTTP module (`Config.environment()`). A table you create in
-a test is `new Routes("test")`; `new Routes()` knows no environment and is as strict as a deployed one.
+a test is `new Routes("test")`; `new Routes()` knows no environment and is as strict as a deployed one. In Rust,
+`DispatcherConfig::environment` (`"local"` or `"test"`) controls the same check when `router.build(config)` mounts the SPA.
 
 ## Security headers
 
@@ -239,6 +268,19 @@ Spa.directory(dist).contentSecurityPolicy(Csp.strict("sha256-AbC+/09=")).build()
 ```
 
 </TabItem>
+<TabItem label="Rust">
+
+```rust
+use fw_http::{Csp, Spa, SpaOptions};
+
+Spa::from_dir(dist, SpaOptions::default())?; // strict, with csp-hashes.json
+Spa::from_dir(dist, SpaOptions {
+    csp: Some(Csp::strict(&["sha256-AbC+/09="])?), // replaces the file
+    ..SpaOptions::default()
+})?;
+```
+
+</TabItem>
 </LangTabs>
 
 A file that is not `{"scriptHashes": ["sha256-..."]}` (or holds a value that is not a `sha256-`, `sha384-` or
@@ -254,7 +296,7 @@ in code, to the **baseline** policy, which only restricts framing, plugins and `
 Spa.directory(dist).contentSecurityPolicy(Csp.baseline()).build()
 ```
 
-In Go that is `spa.Options{CSP: spa.Baseline()}`.
+In Go that is `spa.Options{CSP: spa.Baseline()}`; in Rust, `SpaOptions { csp: Some(Csp::baseline()), ..SpaOptions::default() }`.
 
 ### Choosing a policy
 
@@ -308,6 +350,11 @@ by Maven and gives a jar without the SPA: it starts in `local` and `test` with t
 start-up anywhere else. CI therefore runs the web build first, then `./mvnw verify`.
 
 </TabItem>
+<TabItem label="Rust">
+
+Ship `web/dist` alongside the compiled binary and load it at start-up with `Spa::from_dir(Path::new("web/dist"), SpaOptions::default())`, or bundle the built files into a `BTreeMap<String, Vec<u8>>` and pass them to `Spa::from_files(files, SpaOptions::default())`. Run the web build before packaging so `index.html` is present in deployed environments. The shared 86-request SPA conformance suite runs in `rust/conformance/tests/spa.rs`.
+
+</TabItem>
 </LangTabs>
 
 ## Development
@@ -319,7 +366,7 @@ Run Vite's dev server (`pnpm --dir web dev`, port 5173) and let it proxy the API
 own `http.port` (never 8080, where a local FlowCatalyst platform runs), plus the HTML navigations `/auth/login` and `/auth/callback`, so the sign-in round trip reaches the
 application. Set `auth.public-base-url` to the Vite origin so cookies and the OIDC redirect use the page's origin, as
 in production. To serve a local build without rebuilding, mount the directory (`Spa.directory(Path.of("web/dist"))`
-in Java, `os.DirFS("web/dist")` in Go).
+in Java, `os.DirFS("web/dist")` in Go, `Spa::from_dir(Path::new("web/dist"), SpaOptions::default())` in Rust).
 
 ## Testing
 
@@ -347,6 +394,29 @@ SpaTesting.assertServesBuild(TestClient.of(routes));
 
 With a prefix, `SpaTesting.assertServesBuild(client, "/app")`. In an application, run it against the real jar's SPA
 (`Spa.classpath("fw-spa")`) in a test that runs after the web build.
+
+</TabItem>
+<TabItem label="Rust">
+
+Build a `Router` with `Spa::from_dir` (or `Spa::from_files`), compile it with `DispatcherConfig { environment: "test".to_owned(), ..DispatcherConfig::default() }`, and drive it in-process with `fw_http::TestClient`:
+
+```rust
+use std::path::Path;
+use fw_http::{DispatcherConfig, Request, Router, Spa, SpaOptions, TestClient};
+use http::Method;
+
+let mut router = Router::new();
+router.spa(Spa::from_dir(Path::new("web/dist"), SpaOptions::default())?, "web");
+let disp = router.build(DispatcherConfig {
+    environment: "test".to_owned(),
+    ..DispatcherConfig::default()
+}).unwrap();
+let client = TestClient::new(disp);
+let resp = client.send(Request::new(Method::GET, "/")).await;
+assert_eq!(resp.status, 200);
+```
+
+`rust/conformance/tests/spa.rs` verifies all 86 shared SPA conformance requests (status, headers, ETags, CSP, and bodies) against `fw-http`.
 
 </TabItem>
 </LangTabs>

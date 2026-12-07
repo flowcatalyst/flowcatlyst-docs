@@ -158,7 +158,7 @@ are equal, interchangeable peer implementations held to them.
 |---|---|---|
 | **Go** | Full implementation of the framework contracts; currently has the most internal use. Standard library first, linear Declare -> Build wiring, `fwvet` guardrails. | Go 1.27, modules under `github.com/flowcatalyst/framework/go` (`go/v0.8.0`) |
 | **Java** | Full peer implementation of the same contracts. Linear `App.create` -> `Boot` wiring, Vert.x 5 on virtual threads, `framework-errorprone` guardrails, zero-Docker embedded PG 18. | Java 25, 12 consolidated Maven modules + `framework-bom` / `framework-app-parent` (`v0.6.0`) |
-| **Rust** | Active peer implementation. Foundation (`fw-core`), PostgreSQL & migrations (`fw-db`), Redis (`fw-redis`), locks (`fw-locks`), object stores (`fw-objectstore`), write path & outbox (`fw-usecase`), and test kit (`fw-test`) are built and conformance-tested; HTTP, UI, and FlowCatalyst integration crates are still ahead. | Rust 1.98 (edition 2024), workspace crates `rust/crates/fw-*` (not yet published to crates.io) |
+| **Rust** | Full peer implementation of the same contracts across 30 workspace crates (foundation, data, HTTP/OpenAPI, auth & field workers, platform integration, partitioned push, server-rendered UI & themes, tracing, data protection, MCP, long-running operations, client lifecycle). | Rust 1.98 (edition 2024), workspace crates `rust/crates/fw-*` (not yet published to crates.io) |
 | TypeScript | **Parked.** Design only; nothing built. | — |
 
 All three implementations are kept honest by the [conformance vectors](/framework/conformance/):
@@ -179,9 +179,9 @@ best fits your team and service:
 - **Java** is a full peer when your team and tooling are on the JVM, offering Java 25 virtual threads
   on Vert.x 5, `framework-app-parent` with Error Prone / NullAway / `framework-errorprone`, and
   zero-Docker embedded PostgreSQL 18 for tests and checked SQL.
-- **Rust** is an active peer for teams building on Tokio and `sqlx` where core lifecycle, PostgreSQL,
-  Redis, locks, object stores and the write path/outbox are needed today, while HTTP, UI and
-  FlowCatalyst integration crates are still being built.
+- **Rust** is a full peer for teams building on Tokio, Axum, and `sqlx`, with compile-time typestate
+  guardrails (`Valid`, `Authorized`, `Committed`), `#![deny(unsafe_code)]`, strict Clippy lints, and
+  all 30 workspace crates passing the shared conformance vectors.
 
 See [Framework status](/framework/status/) for the capability-by-capability matrix.
 
@@ -249,7 +249,7 @@ This has three practical effects:
 | Write path | One business operation is one use case: validate, authorise, execute, then state, events and audit rows are applied in one transaction, with the events going to the transactional outbox. Checked SQL keeps queries in `.sql` files and verified at build time | [Write path](/framework/core/write-path/), [Checked SQL](/framework/core/checked-sql/) |
 | Web | An HTTP server, typed operations that produce an OpenAPI document, sessions and login against the platform, an admin shell, rate limiting, an HTTP client, push to browsers and devices | [Web](/framework/web/http/) |
 | Platform integration | The application's own service account, sync of its definitions (event types, roles, subscriptions, scheduled jobs) and receivers for dispatch jobs and firings | [FlowCatalyst module](/framework/flowcatalyst/module/) |
-| UI | Server-rendered pages (templ on Go, JTE on Java, with Datastar) as the default, and a shared Nuxt UI package as the second option | [UI](/framework/ui/overview/) |
+| UI | Server-rendered pages (templ on Go, JTE on Java, `fw-ui` on Rust, all with Datastar) as the default, and a shared Nuxt UI package as the second option | [UI](/framework/ui/overview/) |
 
 The platform's own `/ui` console is built on the framework's `go/ui` module (the platform requires `github.com/flowcatalyst/framework/go/ui` v0.6.0).
 
@@ -279,7 +279,7 @@ workflow engine.
 | Feature flags | The flag store and the operator's switches | Flags declared in code, evaluated from an explicit `Context` |
 | Push to screens and devices | The gateway that holds the streams (optional) | Topics, rules and tickets; the push written with the change |
 | Phone app updates | The Expo Updates server, signing, rollout and rollback | The app's update configuration and restart policy |
-| Files | Nothing for applications | Object stores (memory, folder, S3); in Go also signed URLs, streaming, listing and multipart uploads |
+| Files | Nothing for applications | Object stores (memory, folder, S3) with signed URLs, streaming, listing and multipart uploads |
 | Outbound mail (**planned**) | Providers and their credentials, sender identities, limits, repeat and loop protection, the suppression list, provider callbacks, the record of what was sent | Which mails exist, their wording and rendering, who receives one and when; a mail is an outbox row |
 | Metering (**planned**) | The usage ledger, shared counters, quotas, usage statements | Meters declared in code; usage recorded with the change that caused it |
 
@@ -291,16 +291,16 @@ a private substitute for it in an application.
 
 | Capability | In short | State |
 |---|---|---|
-| Durable timers | `scheduledFor` and `expiresAt` on a dispatch job | Built in Go and Java |
-| Tracing and logging | W3C trace context through HTTP, the database, the outbox, the platform and receivers; the framework's own OTLP exporter; failed and slow work and a share of the rest kept, and everything for a client an operator switches capturing on for; a log level setting, and the trace id and the context's fields on every log line. The platform is to pass the trace context through; it does not yet | Specification approved 2026-12-03. Built in Go and in Java: the tracing core (ids, wire format, the keep rule, the OTLP exporter), the spans of the framework's own modules (requests, use cases, outgoing calls, database statements with their timing metrics, dispatch handlers, scheduled jobs, loop runs, client turns, lock waits), the trace context on outbox rows, the capture switch as a feature flag, and the trace id and context fields on log lines. Go only: guarded profiling endpoints, the log level and format settings. Not built: the platform's pass-through (so a delivery starts a new trace today). See [Tracing and logging](/framework/core/tracing-and-logging/) |
-| [MCP tools for agents](/framework/web/mcp-tools/) | A typed operation named as a tool is served to an agent through the same validation, permission check, use case and audit record as an HTTP call; the agent signs in through the platform with a bearer token, as a service account of its own or for a person | Built in Go and Java. Tokens for one application's endpoint and self-registration of agent applications need platform work |
-| [Long-running operations](/framework/core/long-running-operations/) | One standard, low-resource way to run multi-minute work (exports, imports, bulk updates) outside an HTTP request as short, checkpointed steps driven by dispatch jobs — with `202` + read/list/cancel routes, live SSE progress UI, durable deadlines, and a terminal `ended` event | Built in Go (`go/v0.7.0`, `go/ui/v0.9.0`) and Java (`v0.5.0`), including server-rendered and Vue progress UI components |
-| [Object stores](/framework/core/object-stores/): signed URLs and multipart uploads | Signed read and write URLs, multipart upload, streaming, listing | Built in Go and Java |
-| Metering and billing | See the table above. The platform stops at the usage statement: no prices, no invoices | Built in Go (`go/v0.7.0`) and Java (`v0.4.3`); platform half built, pending next platform release |
-| Outbound mail | See the table above. The local driver only writes a log line, for development and tests | Built in Go (`go/v0.7.0`) and Java (`v0.4.3`); platform half built, pending next platform release |
-| [Client lifecycle](/framework/core/client-lifecycle/) | The clients an application serves as a registry; a gate for a client that is not served; hooks for onboarding, suspension and offboarding; the export, the purge and its proof | Built in Go (`go/v0.7.0`) and Java (`v0.4.3`) |
-| [Data protection](/framework/core/data-protection/) | A protected field is stored as ciphertext only its client's key opens; the plaintext lives in a type that cannot be printed, logged or serialised; a keyed hash finds a row by a protected value; destroying a client's key erases its values everywhere, backups included | Built in Go (`go/v0.7.0`) and Java (`v0.4.3`) |
-| Application template (`fw new`) | A new Go or Java service wired the direct way, with instructions and skills for coding agents | Built for Go and Java (`go/fwcli/v0.4.0`, see [`fw new`](/framework/new-service/)); React Native app type not started |
+| Durable timers | `scheduledFor` and `expiresAt` on a dispatch job | Built in Go, Java and Rust |
+| Tracing and logging | W3C trace context through HTTP, the database, the outbox, the platform and receivers; the framework's own OTLP exporter; failed and slow work and a share of the rest kept, and everything for a client an operator switches capturing on for; a log level setting, and the trace id and the context's fields on every log line. The platform is to pass the trace context through; it does not yet | Built in Go, Java and Rust: the tracing core (ids, wire format, the keep rule, the OTLP exporter), spans across framework modules, the trace context on outbox rows, the capture switch as a feature flag, and the trace id and context fields on log lines. Go only: guarded profiling endpoints, the log level and format settings. Not built: the platform's pass-through (so a delivery starts a new trace today). See [Tracing and logging](/framework/core/tracing-and-logging/) |
+| [MCP tools for agents](/framework/web/mcp-tools/) | A typed operation named as a tool is served to an agent through the same validation, permission check, use case and audit record as an HTTP call; the agent signs in through the platform with a bearer token, as a service account of its own or for a person | Built in Go, Java and Rust. Tokens for one application's endpoint and self-registration of agent applications need platform work |
+| [Long-running operations](/framework/core/long-running-operations/) | One standard, low-resource way to run multi-minute work (exports, imports, bulk updates) outside an HTTP request as short, checkpointed steps driven by dispatch jobs — with `202` + read/list/cancel routes, live SSE progress UI, durable deadlines, and a terminal `ended` event | Built in Go (`go/v0.8.0`, `go/ui/v0.10.0`), Java (`v0.6.0`), and Rust (`fw-longrun`, `fw-ui`), including server-rendered and Vue progress UI components |
+| [Object stores](/framework/core/object-stores/): signed URLs and multipart uploads | Signed read and write URLs, multipart upload, streaming, listing | Built in Go, Java and Rust |
+| Metering and billing | See the table above. The platform stops at the usage statement: no prices, no invoices | Built in Go (`go/v0.8.0`), Java (`v0.6.0`), and Rust (`fw-metering`); platform half built, pending next platform release |
+| Outbound mail | See the table above. The local driver only writes a log line, for development and tests | Built in Go (`go/v0.8.0`), Java (`v0.6.0`), and Rust (`fw-mail`); platform half built, pending next platform release |
+| [Client lifecycle](/framework/core/client-lifecycle/) | The clients an application serves as a registry; a gate for a client that is not served; hooks for onboarding, suspension and offboarding; the export, the purge and its proof | Built in Go (`go/v0.8.0`), Java (`v0.6.0`), and Rust (`fw-client-lifecycle`) |
+| [Data protection](/framework/core/data-protection/) | A protected field is stored as ciphertext only its client's key opens; the plaintext lives in a type that cannot be printed, logged or serialised; a keyed hash finds a row by a protected value; destroying a client's key erases its values everywhere, backups included | Built in Go (`go/v0.8.0`), Java (`v0.6.0`), and Rust (`fw-protect`) |
+| Application template (`fw new`) | A new Go, Java or Rust service wired the direct way, with instructions and skills for coding agents | Built for Go, Java and Rust (see [`fw new`](/framework/new-service/)); React Native app type not started |
 
 Deliberately not planned: a query builder or an ORM (static queries are checked SQL; dynamic ones use
 the small `Filter` helper or go-jet), a container, discovery or code generation by macro. Each would

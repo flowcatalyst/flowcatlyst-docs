@@ -12,6 +12,11 @@ sources:
   - "fw:framework-http/src/main/java/io/flowcatalyst/framework/auth/FieldPermissions.java"
   - "fw:framework-http/src/main/java/io/flowcatalyst/framework/auth/FieldPrincipal.java"
   - "fw:framework-flowcatalyst/src/main/java/io/flowcatalyst/framework/flowcatalyst/PlatformClient.java"
+  - "fw:rust/crates/fw-auth/src/field.rs"
+  - "fw:rust/crates/fw-auth/src/routes.rs"
+  - "fw:rust/crates/fw-auth/src/testing.rs"
+  - "fw:rust/crates/fw-flowcatalyst/src/receivers.rs"
+  - "fw:rust/conformance/tests/auth.rs"
 ---
 
 import { TabItem } from '@astrojs/starlight/components';
@@ -116,6 +121,39 @@ Auth.builder(boot)
 `FieldOptions` also takes `proofWindow` (default 24 hours).
 
 </TabItem>
+<TabItem label="Rust">
+
+```rust
+use std::sync::Arc;
+use fw_auth::{
+    AuthService, CookieKeys, FieldNonces, FieldPermissions, FieldTokens, RedisFieldReplayCache,
+};
+
+let cookie_keys = CookieKeys::parse(&cookie_keys_raw)?;
+let nonces = FieldNonces::from_cookie_keys(&cookie_keys);
+let replay = Arc::new(RedisFieldReplayCache::new(redis_conn)); // or MemoryFieldReplayCache::new(clock)
+
+let field_tokens = Arc::new(FieldTokens::new(
+    Arc::clone(&platform_jwks),
+    Arc::clone(&clock),
+    "orders",         // token `aud` must equal this
+    public_base_url,
+    nonces,
+    replay,
+));
+let field_perms = Arc::new(FieldPermissions::ByDeviceMode {
+    personal: vec!["orders:gate:open".to_owned(), "orders:gate:view".to_owned()],
+    shared: vec!["orders:gate:view".to_owned()],
+});
+
+let auth = Arc::new(
+    AuthService::new(cfg, platform_jwks, session_store, clock)
+        .with_field_workers(field_tokens, field_perms),
+);
+auth.mount(&mut router); // automatically adds the `dpop` OpenAPI security scheme
+```
+
+</TabItem>
 </LangTabs>
 
 When field workers are on, the OpenAPI document lists the `dpop` security scheme (HTTP scheme `DPoP`, `bearerFormat`
@@ -187,6 +225,13 @@ auth.FieldReplay(cache)
 `RedisFieldReplayCache`, in `framework-data`.
 
 </TabItem>
+<TabItem label="Rust">
+
+`MemoryFieldReplayCache::new(clock)` (in-memory) and `RedisFieldReplayCache::new(redis_conn)` (in `fw-auth` with the
+`redis` feature, `SET ... PX ... NX` under prefix `fw:dpop:jti`). Both implement the `FieldReplayCache` trait
+(`FIELD_REPLAY_WINDOW` is 15 minutes).
+
+</TabItem>
 </LangTabs>
 
 A cache that cannot be reached answers `503`: a proof is never accepted unchecked. Replay also needs the access token
@@ -245,9 +290,26 @@ Optional<FieldPrincipal> worker = Auth.current(request).orElseThrow().field();
 token has none).
 
 </TabItem>
+<TabItem label="Rust">
+
+Inspect the resolved source and field principal through `AuthService::authenticate(&req)`:
+
+```rust
+let resolved = auth.authenticate(&req).await?;
+if resolved.source != fw_auth::AuthSource::Field {
+    return Err(HttpError::forbidden("FORBIDDEN", "field workers only"));
+}
+let worker: &fw_auth::FieldPrincipal = resolved.field.as_ref().expect("field principal");
+```
+
+`FieldPrincipal` carries `worker_id`, `worker_code`, `name`, `client_id`, `client_identifier`, `app_code`, `device_id`,
+`device_mode`, `amr`, `auth_time`, `session_id`, `expires_at`, `actor: Option<FieldActor>`, `test`,
+`linked_principal_id`, and `key_thumbprint`.
+
+</TabItem>
 </LangTabs>
 
-In either language, `FieldPrincipal` holds the worker id and code, name, client id and identifier, application code, device id (empty when
+Across Go, Java and Rust, `FieldPrincipal` holds the worker id and code, name, client id and identifier, application code, device id (empty when
 unenrolled), device mode (`PERSONAL`, `SHARED` or `UNENROLLED`), the actor (who is signed in as the worker), the
 authentication methods and time, the session id, the expiry and the thumbprint of the device key the token is bound to
 (`cnf.jkt`; a [push](/framework/web/push/) ticket bound to a key is checked against it). The linked platform user, if
@@ -265,11 +327,12 @@ kiosks less) cover most cases.
 
 Choosing a mapping:
 
-- **The same for every worker**: `FieldPermissions.all(...)` / `auth.FieldPermissionsAll(...)`.
-- **Less on shared devices**: `byDeviceMode(personal, shared)` / `auth.FieldPermissionsByDeviceMode(personal, shared)`.
+- **The same for every worker**: `FieldPermissions.all(...)` / `auth.FieldPermissionsAll(...)` / `FieldPermissions::All(...)`.
+- **Less on shared devices**: `byDeviceMode(personal, shared)` / `auth.FieldPermissionsByDeviceMode(personal, shared)` / `FieldPermissions::ByDeviceMode { personal, shared }`.
   A worker on a device that is not enrolled (`UNENROLLED`) gets the shared set, because the device is not known.
 - **Each mode on its own, unenrolled included**: the map form, Java `FieldPermissions.byDeviceMode(Map)` keyed by
-  `FieldPrincipal.DeviceMode`, Go `auth.FieldPermissionsByDeviceModes(map[string][]string{...})` keyed by
+  `FieldPrincipal.DeviceMode`, Go `auth.FieldPermissionsByDeviceModes(map[string][]string{...})` or Rust
+  `FieldPermissions::ByDeviceModes(HashMap<String, Vec<String>>)` keyed by
   `PERSONAL`, `SHARED` and `UNENROLLED`. A mode with no entry gets no permissions, so a new mode fails closed.
 - **Per worker, from your own data**: a resolver (below).
 
@@ -305,10 +368,37 @@ The resolver is a `FieldPermissionResolver`. It gets the `Request` (headers, att
 `FieldPrincipal`.
 
 </TabItem>
+<TabItem label="Rust">
+
+Implement `fw_auth::FieldPermissionResolver` and pass `Arc::new(resolver)` to `AuthService::with_field_workers`:
+
+```rust
+use fw_auth::{FieldError, FieldPermissionResolver, FieldPrincipal};
+use fw_core::BoxFuture;
+
+struct DbFieldPermissions { /* ... */ }
+
+impl FieldPermissionResolver for DbFieldPermissions {
+    fn resolve<'a>(
+        &'a self,
+        principal: &'a FieldPrincipal,
+    ) -> BoxFuture<'a, Result<Vec<String>, FieldError>> {
+        Box::pin(async move {
+            self.load_permissions(&principal.worker_id, &principal.client_identifier)
+                .await
+                .map_err(|e| FieldError::Unavailable(e.to_string()))
+        })
+    }
+}
+```
+
+Returning `Ok(vec![])` grants nothing; returning `Err(FieldError::Unavailable(_))` answers `503 UNAVAILABLE` with a fresh `DPoP-Nonce`.
+
+</TabItem>
 </LangTabs>
 
 `FieldTokens` (Java; provided when field workers are on) verifies a token on its own, without a proof, for a check outside
-the request path. It answers `FieldTokenResult.Valid`, `Invalid` or `Unavailable`.
+the request path, answering `FieldTokenResult.Valid`, `Invalid` or `Unavailable`. In Rust, `FieldTokens::verify(token, proof, method, escaped_path)` (or `verify_with_htu`) verifies token + proof and returns `FieldResult::{Valid, Invalid, NonceRequired, Unavailable}`.
 
 ## Before a high-value action: live check
 
@@ -336,6 +426,13 @@ routes.post("/api/v1/gates/open", gates::open,
 
 `RequireLiveField` is in `framework-flowcatalyst`. The call is `PlatformClient.introspectFieldToken`, one plain HTTP
 call, because the platform SDK has no method for it yet.
+
+</TabItem>
+<TabItem label="Rust">
+
+`fw-flowcatalyst` does not yet ship a dedicated `RequireLiveField` middleware helper in Rust. For routes that require
+immediate revocation checks, call the platform's `POST /api/field-tokens/introspect` endpoint as the application's
+service account using `fw_flowcatalyst::PlatformClient::exchange` and fail closed (`503 UNAVAILABLE`) on platform errors.
 
 </TabItem>
 </LangTabs>
@@ -399,6 +496,29 @@ receivers.onFieldRevocation((ctx, event) -> {
 Subscribe with `FieldRevocation.subscription(code, "/fc/dispatch")`. To end a revoked worker's push streams from the same
 handler: `pushes.endStreams(PushHolders.of(event))` (`PushHolders` is in `framework-flowcatalyst`).
 `SessionRevoked` also carries `clientId` and `reason`.
+
+</TabItem>
+<TabItem label="Rust">
+
+Register dispatch handlers on `fw_flowcatalyst::Receivers` for the revocation event types (and end the holder's push streams via `fw_push::PostgresPushLog::end_streams`):
+
+```rust
+use std::sync::Arc;
+use fw_flowcatalyst::DispatchResult;
+
+receivers.on_dispatch(
+    "platform:iam:field-worker:suspended",
+    Arc::new(|_ctx, delivery| {
+        Box::pin(async move {
+            // drop cached state / call push_log.end_streams(&holder).await
+            let _ = delivery.data;
+            DispatchResult::Ack
+        })
+    }),
+)?;
+receivers.on_dispatch("platform:iam:field-device:revoked", device_revoked_handler)?;
+receivers.on_dispatch("platform:iam:field-session:revoked", session_revoked_handler)?;
+```
 
 </TabItem>
 </LangTabs>
@@ -471,12 +591,37 @@ a device does, send without one and read `DPoP-Nonce` from the `401` (`TestField
 `APP_ENV` is `test`.
 
 </TabItem>
+<TabItem label="Rust">
+
+`fw_auth::TestFieldDevice` generates an ephemeral P-256 keypair, computes its RFC 7638 thumbprint, and signs ES256 DPoP proofs:
+
+```rust
+use fw_auth::{FieldResult, FieldTokens, TestFieldDevice};
+
+let device = TestFieldDevice::generate()?;
+let jkt = device.thumbprint(); // bind into the minted test token's `cnf.jkt`
+let nonce = field_tokens.nonce();
+let proof = device.sign_proof(
+    &token,
+    "POST",
+    "https://app.example/api/me",
+    Some(&nonce),
+    clock.now(),
+)?;
+let result: FieldResult = field_tokens.verify(&token, &proof, "POST", "/api/me").await;
+```
+
+`FieldTokens::for_conformance(...)` constructs a verifier with the nonce check disabled and a custom proof window for
+running the shared conformance vectors.
+
+</TabItem>
 </LangTabs>
 
-The platform generates a set of field tokens and proofs with the answer each must get (`conformance/field/`); both
-implementations run every case (Java `FieldConformanceTest`, Go `TestFieldConformance`, with the nonce check off and
-the proof window at the cases' five minutes), so Go and Java accept and refuse field credentials the way the platform
-expects. The application nonces have their own tests (Java `FieldWorkersTest`).
+The platform generates a set of field tokens and proofs with the answer each must get (`conformance/field/`); all three
+implementations run every case (Go `TestFieldConformance`, Java `FieldConformanceTest`, and Rust
+`field_worker_dpop_conformance_vectors` in `rust/conformance/tests/auth.rs`, with the nonce check off and
+the proof window at the cases' five minutes), so Go, Java and Rust accept and refuse field credentials the way the platform
+expects. The application nonces have their own tests as well.
 
 ## Limits
 

@@ -7,8 +7,14 @@ sources:
   - "fw:go/event"
   - "fw:framework-data/src/main/java/io/flowcatalyst/framework/usecase"
   - "fw:rust/crates/fw-usecase/src/lib.rs"
+  - "fw:rust/crates/fw-usecase/src/event.rs"
+  - "fw:rust/crates/fw-usecase/src/outbox.rs"
+  - "fw:rust/crates/fw-usecase/src/dispatch.rs"
+  - "fw:rust/crates/fw-usecase/src/plan.rs"
   - "fw:examples/orders-demo"
   - "fw:go/examples/orders-demo"
+  - "fw:rust/examples/orders-demo/src/events.rs"
+  - "fw:rust/examples/orders-demo/src/usecases.rs"
 ---
 
 import { TabItem } from '@astrojs/starlight/components';
@@ -76,6 +82,39 @@ public record OrderPlaced(EventMetadata metadata, String orderId, String custome
 records, and lists.
 
 </TabItem>
+<TabItem label="Rust">
+
+A domain event is a `serde::Serialize` struct implementing `fw_usecase::DomainEvent`, with
+`#[serde(skip)]` on its `EventMetadata` field and a `const TYPE: EventType` checked at compile time
+(from `rust/examples/orders-demo/src/events.rs`):
+
+```rust
+use fw_usecase::{DomainEvent, EventMetadata, EventType};
+use serde::Serialize;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrderPlaced {
+    #[serde(skip)]
+    pub(crate) meta: EventMetadata,
+    pub order_id: OrderId,
+    pub customer: CustomerName,
+}
+
+impl DomainEvent for OrderPlaced {
+    const TYPE: EventType = EventType::of("orders:sales:order:placed");
+    fn metadata(&self) -> &EventMetadata {
+        &self.meta
+    }
+}
+```
+
+`Events::new(boot.clock(), boot.ids().clone())` builds the factory; call
+`events.metadata::<OrderPlaced>(ctx, id.as_str())` to fill `EventMetadata` (use
+`.with_message_group(group)` to override the default message group). When written to the outbox,
+null object fields are stripped recursively to match the JSON wire format across languages.
+
+</TabItem>
 </LangTabs>
 
 The factory fills in:
@@ -90,7 +129,7 @@ The factory fills in:
 | time | from the injected clock |
 | correlation id, principal id | from the `Context` |
 | causation id, execution id | from the `Context` when present |
-| message group | `sales:order:<id>` (`domain:aggregate:id`), keeping one aggregate's events in order (`withMessageGroup(group)` changes it) |
+| message group | `sales:order:<id>` (`domain:aggregate:id`), keeping one aggregate's events in order (`withMessageGroup` / `with_message_group` changes it) |
 
 The event type must also exist on the platform for it to be delivered. Declare it in code and push
 it with [definition sync](/framework/flowcatalyst/module/).
@@ -125,8 +164,8 @@ func (c PlaceOrder) AuditData() []usecase.AuditField {
 }
 ```
 
-Go and Java write identical `outbox_messages` rows and payload shapes, so the platform outbox
-processor treats both languages the same way.
+Go, Java and Rust write identical `outbox_messages` rows and payload shapes, so the platform outbox
+processor treats all three languages the same way.
 
 </TabItem>
 <TabItem label="Java">
@@ -141,6 +180,22 @@ public record PlaceOrder(String customer) implements AuditData {
   }
 }
 ```
+
+</TabItem>
+<TabItem label="Rust">
+
+Override `UseCase::audit_data` and return `Some(AuditData::new().with(...))`:
+
+```rust
+fn audit_data(&self, cmd: &PlaceOrder) -> Option<AuditData> {
+    Some(AuditData::new().with("customer", cmd.customer.as_str()))
+}
+```
+
+Register `fw_usecase::OutboxModule` on `AppBuilder` (`app.module(OutboxModule)`) to contribute the
+`outbox` migration set (`V0001` creating `outbox_messages` and `V0002` widening `client_id`).
+Framework modules that participate in a use case's transaction add their own outbox rows, SQL
+statements, or after-commit callbacks to a `Plan` via `Plan::and_step(ModuleStep)`.
 
 </TabItem>
 </LangTabs>
@@ -219,6 +274,33 @@ the kind; `id(...)` sets the job id. Invalid values throw `IllegalArgumentExcept
 built.
 
 </TabItem>
+<TabItem label="Rust">
+
+```rust
+use fw_usecase::{DispatchJob, DispatchMode, DispatchQueue, Plan};
+
+let job = DispatchJob::builder("orders:billing:export", &export_url)
+    .json_payload(&export_payload)
+    .message_group(&format!("invoice:{invoice_id}"))
+    .mode(DispatchMode::BlockOnError)
+    .max_retries(5)
+    .metadata("invoice", &invoice_id)
+    .queue(DispatchQueue::HighPriority)
+    .idempotency_key(&format!("export:{invoice_id}"))
+    .build()?;
+
+Ok(Plan::save(order, &self.repo, event).and_dispatch(job))
+```
+
+`DispatchJob::builder(code, target_url)` returns a `DispatchJobBuilder`; `.build()` validates every
+field up front and returns `Result<DispatchJob, DispatchJobError>`. Methods include `.id`, `.kind`
+(`DispatchKind::Event` / `DispatchKind::Task`), `.source`, `.subject`, `.payload(text, content_type)`,
+`.json_payload(&value)`, `.data_only(bool)`, `.external_id`, `.event_id`, `.platform_client_id`,
+`.subscription_id`, `.service_account_id`, `.dispatch_pool_id`, `.message_group`, `.mode`,
+`.sequence`, `.timeout_seconds`, `.max_retries`, `.metadata(k, v)`, `.queue`, `.descriptor`,
+`.connection_id`, `.idempotency_key`, `.scheduled_for(ts)`, and `.expires_at(ts)`.
+
+</TabItem>
 </LangTabs>
 
 ### Rules and defaults
@@ -256,10 +338,10 @@ once per replica; polling a due-date table adds constant load and requires locki
 
 A **durable timer** is a dispatch job the platform holds until it is due:
 
-- `usecase.ScheduledFor(t)` (Java `scheduledFor(instant)` on the `DispatchJob` builder) holds the
-  job until `t`.
-- `usecase.ExpiresAt(t)` (Java `expiresAt(instant)`) expires the job if it has not been delivered by
-  `t` (status `EXPIRED`).
+- `usecase.ScheduledFor(t)` (Go), `scheduledFor(instant)` (Java), or `.scheduled_for(timestamp)`
+  (Rust) on the `DispatchJob` builder holds the job until `t`.
+- `usecase.ExpiresAt(t)` (Go), `expiresAt(instant)` (Java), or `.expires_at(timestamp)` (Rust)
+  expires the job if it has not been delivered by `t` (status `EXPIRED`).
 
 Because the timer is written in the same transaction as the aggregate change, it exists if and only
 if the change committed, and it survives restarts because the platform holds it.
@@ -281,10 +363,10 @@ sequenceDiagram
 In the diagram, the timer commits alongside the order; when it becomes due, your receiver runs a use
 case that inspects current state and decides whether to act or return no-change.
 
-Use the framework's injected clock (never `time.Now()` or `Instant.now()`), so tests can control
-time. The target is your own named dispatch endpoint: ask for its address once where the
-application is wired (`Platform.DispatchTarget(endpoint)` in Go, `Receivers.dispatchTarget(endpoint)`
-in Java) and give the use case the value.
+Use the framework's injected clock (never `time.Now()`, `Instant.now()`, or `Timestamp::now()`), so
+tests can control time. The target is your own named dispatch endpoint: ask for its address once where
+the application is wired (`Platform.DispatchTarget(endpoint)` in Go, `Receivers.dispatchTarget(endpoint)`
+in Java, `receivers.dispatch_target(endpoint)` in Rust) and give the use case the value.
 
 <LangTabs>
 <TabItem label="Go">
@@ -330,15 +412,40 @@ UseCase<Place, ThingEvent> place(InstantSource clock, URI reminders) {
 `receivers.dispatchTarget("reminders")`.
 
 </TabItem>
+<TabItem label="Rust">
+
+```rust
+use fw_usecase::{DispatchJob, Plan};
+use jiff::SignedDuration;
+
+let due = self.clock.now() + SignedDuration::from_hours(72);
+let expiry = due + SignedDuration::from_hours(24);
+let reminder = DispatchJob::builder("orders:sales:payment-reminder", &self.reminder_url)
+    .json_payload(&serde_json::json!({ "orderId": id.as_str() }))
+    .scheduled_for(due)
+    .expires_at(expiry)
+    .idempotency_key(&format!("remind:{id}"))
+    .build()
+    .map_err(UseCaseError::failure)?;
+
+Ok(Plan::save(order, &self.repo, placed).and_dispatch(reminder))
+```
+
+`self.clock` is the injected `Arc<dyn fw_core::Clock>` (`boot.clock()`), and `self.reminder_url` is
+`receivers.dispatch_target("reminders")?`.
+
+</TabItem>
 </LangTabs>
 
 Rules:
-- Neither `ScheduledFor` nor `ExpiresAt` may be the zero time, and `ExpiresAt` must be after
-  `ScheduledFor` when both are set (`NewDispatchJob` rejects violations up front). Java has no zero
-  time: `scheduledFor(null)` and `expiresAt(null)` throw `IllegalArgumentException` at once, and
-  `build()` throws when the expiry is not after the due instant.
-- The instants are written in UTC, as Java's `Instant.toString()` writes them, after the idempotency
-  key in the platform's batch item. Go and Java write the same bytes.
+- In Go, neither `ScheduledFor` nor `ExpiresAt` may be the zero time (`NewDispatchJob` rejects
+  violations up front). In Java, `scheduledFor(null)` and `expiresAt(null)` throw
+  `IllegalArgumentException` at once. In all three languages, `expiresAt` must be strictly after
+  `scheduledFor` when both are set (`build()` returns `Err(DispatchJobError)` in Rust or throws
+  `IllegalArgumentException` in Java).
+- The instants are written in UTC, as Java's `Instant.toString()` writes them (`fw_core::instant_text`
+  in Rust), after the idempotency key in the platform's batch item. Go, Java and Rust write the same
+  bytes.
 - `ScheduledFor` in the past is deliverable immediately. The builder has no clock, so it never
   compares an instant with now.
 - Use `ExpiresAt` whenever a late delivery is worse than none (for example, a meeting reminder after
@@ -348,8 +455,9 @@ Rules:
 The platform has no cancel API for a scheduled dispatch job. If the invoice is paid before the
 reminder is due, the timer still fires. Your receiver must load the current aggregate and return
 [no change](/framework/core/write-path/#plans-and-no-change-outcomes) + `Ack` when the deadline no
-longer applies. Always set an `IdempotencyKey` (Java `idempotencyKey`, such as `"remind:" + orderID`)
-so conflict retries create one timer, not two.
+longer applies. Always set an idempotency key (`IdempotencyKey` in Go, `idempotencyKey` in Java,
+`idempotency_key` in Rust, such as `"remind:" + orderID`) so conflict retries create one timer, not
+two.
 :::
 
 Specification: [Write path](/framework/specs/write-path/).

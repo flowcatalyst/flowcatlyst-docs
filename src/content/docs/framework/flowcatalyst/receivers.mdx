@@ -25,6 +25,11 @@ sources:
   - "fw:go/flowcatalyst/jobs.go"
   - "fw:go/flowcatalyst/definitions.go"
   - "fw:go/flowcatalyst/fakeplatform/deliveries.go"
+  - "fw:rust/crates/fw-flowcatalyst/src/receivers.rs"
+  - "fw:rust/crates/fw-flowcatalyst/src/gate.rs"
+  - "fw:rust/crates/fw-flowcatalyst/src/once.rs"
+  - "fw:rust/crates/fw-flowcatalyst/src/definitions.rs"
+  - "fw:rust/crates/fw-usecase/src/dispatch.rs"
   - "fw:examples/tickets-trial"
   - "fw:go/flowcatalyst/examples/tickets-trial"
 ---
@@ -79,7 +84,8 @@ Use a receiver whenever the platform has to start work in your application:
 - **Doing deferred or retried work you queued yourself.** A use case can add a dispatch job to its plan
   ([creating a dispatch job](/framework/flowcatalyst/module/#creating-a-dispatch-job)); the platform
   delivers it back to your receiver with retries, pacing and ordering, after the transaction that
-  created it has committed. A job held until a time (Go: `usecase.ScheduledFor`) is the framework's
+  created it has committed. A job held until a time (Go: `usecase.ScheduledFor`; Rust:
+  `DispatchJobBuilder::scheduled_for`) is the framework's
   [durable timer](/framework/core/events-and-outbox/#durable-timers): a deadline, a reminder
   or a process manager's timeout, received here when it is due. Its handler loads the record and decides from
   what it finds, because a timer cannot be taken back.
@@ -192,6 +198,48 @@ receivers.onScheduledJob("nightly-export", (ctx, firing) -> JobResult.success())
 `send(tx, ...)` is your own method taking the open `java.sql.Connection`. Registration closes when `FlowCatalyst`'s `started` hook runs. Pass your `Routes` to `FlowCatalyst.builder(boot).routes(routes)` so the receiver routes are mounted on the Vert.x HTTP server (`Http.serve(boot, routes)`).
 
 </TabItem>
+<TabItem label="Rust">
+
+Construct `Arc<Receivers>` from `ReceiverConfig`, register handlers before calling `receivers.mount(&mut router)`, and pass the router to `fw-http`:
+
+```rust
+use std::sync::Arc;
+use fw_flowcatalyst::{DispatchResult, JobOptions, JobResult, Receivers, claim_once};
+
+let db_for_handler = db.clone();
+receivers.on_dispatch(
+    "billing:invoices:invoice:paid",
+    Arc::new(move |_ctx, d| {
+        let db = db_for_handler.clone();
+        Box::pin(async move {
+            let mut tx = db.begin().await.map_err(|e| e.to_string())?;
+            if claim_once(&mut tx, "mark-paid", &d.meta.job_id)
+                .await
+                .map_err(|e| e.to_string())?
+            {
+                mark_paid(&mut tx, &d.data).await.map_err(|e| e.to_string())?;
+                tx.commit().await.map_err(|e| e.to_string())?;
+            }
+            Ok(DispatchResult::Ack)
+        })
+    }),
+)?;
+
+receivers.on_scheduled_job(
+    "nightly-export",
+    JobOptions::default(),
+    Arc::new(|_ctx, _firing, _cancel| Box::pin(async { Ok(JobResult::Success(None)) })),
+)?;
+
+receivers.mount(&mut router);
+```
+
+`on_dispatch`, `on_dispatch_named`, and `on_scheduled_job` validate patterns and codes immediately and
+return `Err(String)` on malformed or duplicate registrations. `Delivery` carries `meta: DeliveryMeta`
+and `data: Option<serde_json::Value>`; `on_field_revocation(handler)` is a convenience wrapper for
+`"platform:field:session:revoked"`.
+
+</TabItem>
 </LangTabs>
 
 ### Independent subscribers on named endpoints
@@ -267,6 +315,26 @@ Each named endpoint mounts its own `POST /fc/dispatch/{endpoint}` route (unregis
 answer `404` before signature verification). Endpoint names match `[a-z0-9][a-z0-9._-]{0,63}`.
 
 </TabItem>
+<TabItem label="Rust">
+
+```rust
+receivers.on_dispatch_named(
+    "billing",
+    "orders:sales:order:placed",
+    Arc::new(|_ctx, _d| Box::pin(async { Ok(DispatchResult::Ack) })),
+)?;
+receivers.on_dispatch_named(
+    "audit-notice",
+    "orders:sales:order:placed",
+    Arc::new(|_ctx, _d| Box::pin(async { Ok(DispatchResult::Ack) })),
+)?;
+```
+
+`receivers.mount(&mut router)` mounts `POST {prefix}/dispatch/{endpoint}` only for registered named
+endpoints (unregistered endpoints answer `404` before signature verification). Endpoint names match
+`[a-z0-9][a-z0-9._-]{0,63}`; empty or malformed names return `Err`.
+
+</TabItem>
 </LangTabs>
 
 Then give each consumer its own subscription whose target is its endpoint. A path target resolves
@@ -295,6 +363,14 @@ Definitions.in(app.module("billing"))
                 "billing-on-placed", "Bill placed orders", "/fc/dispatch/billing", "orders:sales:order:placed")
             .inPool("billing"));
 ```
+
+</TabItem>
+<TabItem label="Rust">
+
+Declare each independent consumer's subscription pointing at its named endpoint path
+(`/fc/dispatch/billing`, `/fc/dispatch/audit-notice`) in its own dispatch pool when syncing
+definitions to the platform. In Rust, use `receivers.dispatch_target("billing")` (below) when
+creating self-targeted dispatch jobs from a use case.
 
 </TabItem>
 </LangTabs>
@@ -362,6 +438,23 @@ URI target = receivers.dispatchTarget("reminders");
 there the address is for a dispatch job that is delivered at once.
 
 </TabItem>
+<TabItem label="Rust">
+
+`Receivers::dispatch_target(endpoint)` (or the standalone helper
+`resolve_dispatch_target(base_url, prefix, endpoint)`) returns `Result<String, String>`. Ask for it
+once during application wiring beside the handler registration:
+
+```rust
+receivers.on_dispatch_named("reminders", "orders:reminders:*", handler)?;
+// asked once during wiring and handed as a String to the use case
+let target = receivers.dispatch_target("reminders")?;
+// target == "https://orders.example.com/fc/dispatch/reminders"
+```
+
+The use case passes `target` to `fw_usecase::DispatchJob::builder("orders:reminders:send", &target)`,
+adding `.scheduled_for(due)` (and optional `.expires_at(expiry)`) for a durable timer.
+
+</TabItem>
 </LangTabs>
 
 What the function does, and what it leaves to you:
@@ -372,12 +465,12 @@ What the function does, and what it leaves to you:
   `https://orders.example.com/` and a `receivers.path` of `/hooks/platform` give
   `https://orders.example.com/hooks/platform/dispatch/reminders`.
 - **A malformed name is refused** with the message a registration gives: `dispatch endpoint 'BadName' is
-  malformed: use [a-z0-9][a-z0-9._-]{0,63}`. In Go that is the returned error, in Java an
+  malformed: use [a-z0-9][a-z0-9._-]{0,63}`. In Go and Rust that is the returned error, in Java an
   `IllegalArgumentException`.
 - **No base URL is refused.** A job's target must be an absolute URL, so without
-  `flowcatalyst.subscription-target-base-url` there is nothing to return: Go returns an error and Java
-  throws an `IllegalStateException`, each naming the setting. Set it in every environment that writes
-  such jobs, tests included.
+  `flowcatalyst.subscription-target-base-url` there is nothing to return: Go and Rust return an error
+  and Java throws an `IllegalStateException`, each naming the setting. Set it in every environment that
+  writes such jobs, tests included.
 - **It works with the module disabled.** With `flowcatalyst.enabled` false the address is still
   composed, so a service that runs without the platform locally can still be wired. Nothing delivers the
   job there.
@@ -407,7 +500,7 @@ Every handler receives a request context:
 - the **execution id** is the dispatch job id or the scheduled-job instance id;
 - the principal and cause are described next.
 
-Both languages build this context the same way; a shared test file (`conformance/receivers/context.json`)
+Go, Java, and Rust build this context the same way; a shared test file (`conformance/receivers/context.json`)
 fixes it, so a service moved between languages sees the same client, ids and principal.
 
 A dispatch job your own use case wrote in a client's context comes back **as that client**: the outbox
@@ -446,9 +539,9 @@ application's; a use case that receivers run admits them by principal kind inste
 
 **Where the id comes from.** The `sub` of the client-credentials token the module already fetches with
 `flowcatalyst.client-id` and `client-secret`: the platform puts the service account's principal id there
-and `type: SERVICE` beside it. The platform client returns it (`ServicePrincipal(ctx)` /
-`servicePrincipal()`); it is read once per token, with no extra request, and picked up again when the token is
-renewed (Go: a token that names no service principal is `ErrNoServicePrincipal`).
+and `type: SERVICE` beside it. The platform client returns it (`ServicePrincipal(ctx)` in Go, `servicePrincipal()` in Java,
+`service_principal().await` in Rust); it is read once per token, with no extra request, and picked up
+again when the token is renewed (Go: a token that names no service principal is `ErrNoServicePrincipal`).
 The token came straight from the platform's token endpoint, so its signature is not checked.
 
 **No principal, no handler.** When the token cannot be fetched, or does not name a service principal (its
@@ -483,6 +576,12 @@ UseCase.named("send-invoice", SendInvoice.class, InvoiceSent.class)
                 ? Optional.empty()
                 : Optional.of(UseCaseError.authorization("NOT_A_SERVICE", "only the service sends invoices")))
 ```
+
+</TabItem>
+<TabItem label="Rust">
+
+In a use case's `authorize` method, `fw_usecase::Grant::require_service(ctx)` admits only a
+`PrincipalKind::Service` principal and otherwise returns `AUTHORIZATION / SERVICE_REQUIRED`.
 
 </TabItem>
 </LangTabs>
@@ -559,18 +658,18 @@ A handler receives the request context and a delivery with: the job id, event ty
 (empty for data-only), source, subject, message group, correlation id, client, whether the body is
 data-only, the parsed data and the raw body that was verified. It returns one of three results:
 
-| Result | Java | Go | Response | Meaning to the platform |
-|---|---|---|---|---|
-| Acknowledge | `DispatchResult.ack()` | `Ack{}` | `200 {"ack":true}` | Done. |
-| Defer | `defer()` or `defer(Duration)` | `Defer{Delay}` | `200 {"ack":false,"delaySeconds":n}` | Not now; reschedule without spending retry budget. Default delay 30 s (Go: `DefaultDefer`); rounded up to whole seconds, 0 to 2^32-1. |
-| Reject | `reject(reason)` | `Reject{Reason}` | `422` with `FlowCatalyst-Outcome: reject` | Terminal; never retried. The reason is returned after cleaning (non-blank, cut to 500 characters in Go), so never put internals in it. |
+| Result | Go | Java | Rust | Response | Meaning to the platform |
+|---|---|---|---|---|---|
+| Acknowledge | `Ack{}` | `DispatchResult.ack()` | `DispatchResult::Ack` | `200 {"ack":true}` | Done. |
+| Defer | `Defer{Delay}` | `defer()` or `defer(Duration)` | `DispatchResult::Defer(duration)` | `200 {"ack":false,"delaySeconds":n}` | Not now; reschedule without spending retry budget. Default delay 30 s (Go: `DefaultDefer`); rounded up to whole seconds, 0 to 2^32-1. |
+| Reject | `Reject{Reason}` | `reject(reason)` | `DispatchResult::Reject(reason)` | `422` with `FlowCatalyst-Outcome: reject` | Terminal; never retried. The reason is returned after cleaning (non-blank, cut to 500 characters in Go and Rust), so never put internals in it. |
 
 ### What the platform sees
 
 | Situation | Response | Platform behaviour |
 |---|---|---|
 | Handler returned ack, defer or reject | `200` / `200` / `422` | As above. |
-| Handler **threw** (Go: returned an error or panicked), exceeded `dispatch-timeout`, or returned nothing | `503 UNAVAILABLE`, fixed message | **Transient**: retried with the platform's backoff up to the job's max retries. The cause is logged at ERROR with the job and correlation ids and never returned. |
+| Handler **threw** (Go / Rust: returned an error or panicked), exceeded `dispatch-timeout`, or returned nothing | `503 UNAVAILABLE`, fixed message | **Transient**: retried with the platform's backoff up to the job's max retries. The cause is logged at ERROR with the job and correlation ids and never returned. |
 | No handler for the type | `422` reject `no handler for <type>` | Terminal: a job that can never succeed must not retry. |
 | Bad or missing signature, or bearer | `401 UNAUTHENTICATED` with `details.reason` | The platform treats 401 and 403 as terminal, so a wrong secret shows at once. |
 | Malformed headers or envelope | `400 VALIDATION` | An ordinary failed attempt: retried with backoff and refused the same way each time, until the attempts run out and the job is `FAILED`. |
@@ -647,6 +746,26 @@ OnceResult<Integer> second = d.once(db, "send-invoice", tx -> send(tx, "dj_1"));
 The handler name is `[A-Za-z0-9._:-]{1,200}`.
 
 </TabItem>
+<TabItem label="Rust">
+
+Enable the `postgres` feature on `fw-flowcatalyst`, include `fw_flowcatalyst::migration_set()` in your
+migrations, and call `claim_once(&mut tx, handler, &d.meta.job_id)` inside a `fw_db::Tx`:
+
+```rust
+use fw_flowcatalyst::claim_once;
+
+let mut tx = db.begin().await?;
+if claim_once(&mut tx, "send-invoice", &d.meta.job_id).await? {
+    use_cases.run_joined(&send_invoice, &ctx, cmd, &mut tx).await?;
+    tx.commit().await?;
+}
+```
+
+`claim_once` runs `INSERT INTO fw_dispatch_once (handler, job_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`
+and returns `Ok(true)` the first time the pair is claimed or `Ok(false)` on a duplicate delivery.
+`purge_once_before(&db, before)` deletes rows whose `processed_at < before`.
+
+</TabItem>
 </LangTabs>
 
 A record of `(handler name, job id)` is inserted in the same transaction as the work, so either both
@@ -658,8 +777,9 @@ created by the module's migration set `flowcatalyst` on the default database.
 The handler name says which piece of work the record is for. Give each separate step its own name: two
 steps in one handler that share a name share one record, so the second is skipped as if it had run.
 
-**With a use case.** The work can run a use case in the same transaction (Java:
-`useCases.run(useCase, context, command, Tx.of(connection))`; Go: `Defined.RunJoined(ctx, cx, cmd, tx)`),
+**With a use case.** The work can run a use case in the same transaction (Go:
+`Defined.RunJoined(ctx, cx, cmd, tx)`; Java: `useCases.run(useCase, context, command, Tx.of(connection))`;
+Rust: `runner.run_joined(&uc, &ctx, cmd, &mut tx)` or `run_loaded_joined`),
 so the record, the use case's writes and its outbox rows commit or roll back together. What does not
 compose: an HTTP call, an email or a message send inside the work is in no transaction (a rollback does
 not unsend it), and a read through the pool does not see the work's uncommitted writes. Send the job id as
@@ -722,6 +842,17 @@ receivers.onScheduledJob(CODE, (ctx, firing) -> JobResult.success(), JobOptions.
 ```
 
 </TabItem>
+<TabItem label="Rust">
+
+```rust
+receivers.on_scheduled_job(
+    code,
+    JobOptions { always_concurrent: true },
+    Arc::new(|_ctx, _firing, _cancel| Box::pin(async { Ok(JobResult::Success(None)) })),
+)?;
+```
+
+</TabItem>
 </LangTabs>
 
 Such handlers do not count when start-up checks for a lock store. The job must be **defined on the
@@ -772,8 +903,8 @@ check (an ingestor, say) registers no handlers and does not expose receivers:
   apply while receivers are disabled.
 
 One difference between the languages: with `enabled` true and no handler, Java registers the path, so a
-`GET` gets `405` with `Allow: POST`; Go routes only a receiver that has handlers, so every method is
-`404`.
+`GET` gets `405` with `Allow: POST`; Go and Rust mount routes only for receivers that have handlers,
+so every method is `404`.
 
 ## Security properties of the signature check
 
@@ -930,6 +1061,39 @@ to its own path.
 request some other way, such as a real socket. The framework's own `DispatchReceiverTest`,
 `ScheduledJobReceiverTest`, `ReceiverSecretsTest`, `DispatchOnceTest` and `OncePurgeTest` are worked examples
 (the last two run against embedded PostgreSQL 18 via `PostgresFixture`, with no Docker required).
+
+</TabItem>
+<TabItem label="Rust">
+
+`fw_flowcatalyst` ships `TestDelivery`, `deliver`, `deliver_to`, and `deliver_to_path` to build
+signed requests and send them through `fw_http::TestClient` without a socket:
+
+- `TestDelivery::of_job(batch_item_json)` builds a delivery from a `DISPATCH_JOB` outbox row payload,
+  mapping `clientCode` to `clt_{code}:{code}` (or no client header for platform-scoped jobs).
+- `TestDelivery::of_event(event_row_json, job_id)` builds a delivery from an `EVENT` outbox row payload.
+- `deliver(&client, secret, now, &delivery)` signs and posts to `POST /fc/dispatch`.
+- `deliver_to(&client, secret, now, endpoint, &delivery)` signs and posts to
+  `POST /fc/dispatch/{endpoint}` (or `/fc/dispatch` when `endpoint` is empty; malformed names return
+  `Err` before sending).
+- `deliver_to_path(&client, prefix, endpoint, secret, now, &delivery)` targets a custom
+  `receivers.path` prefix, and `TestDelivery::signed_request(path, secret, now)` returns the signed
+  `fw_http::Request` directly.
+
+```rust
+use fw_flowcatalyst::{TestDelivery, deliver, deliver_to};
+
+let delivery = TestDelivery::of_job(&batch_item_json)?;
+let resp = deliver(&client, SECRET, now, &delivery).await?;
+assert_eq!(resp.status, 200);
+
+// Target a named endpoint:
+let named = deliver_to(&client, SECRET, now, "reminders", &delivery).await?;
+assert_eq!(named.status, 200);
+```
+
+For `ReceiverConfig`, tests inject a `FixedClock` into `SignatureGate`, provide a stub
+`ServicePrincipalProvider` and `CompletionReporter`, and use `hmac_hex(secret, timestamp, body)`
+when signing scheduled-job firings directly.
 
 </TabItem>
 </LangTabs>

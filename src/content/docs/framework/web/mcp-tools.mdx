@@ -1,6 +1,6 @@
 ---
 title: "MCP tools for agents"
-description: "Serve some of an application's typed operations to an AI agent as Model Context Protocol tools: when to do it, how a tool call runs the operation's own route, naming and marking tools, declaring the endpoint to the platform, signing an agent in with a token issued for the endpoint, permissions as scopes, the required rate limit, settings, the committed tool list, common mistakes and testing, in Go and Java."
+description: "Serve some of an application's typed operations to an AI agent as Model Context Protocol tools: when to do it, how a tool call runs the operation's own route, naming and marking tools, declaring the endpoint to the platform, signing an agent in with a token issued for the endpoint, permissions as scopes, the required rate limit, settings, the committed tool list, common mistakes and testing, in Go, Java and Rust."
 sources:
   - "fw:docs/contracts/mcp.md"
   - "fw:go/mcp"
@@ -29,6 +29,13 @@ sources:
   - "fw:examples/orders-demo/src/main/java/io/flowcatalyst/framework/examples/ordersdemo/OrdersWeb.java"
   - "fw:examples/orders-demo/src/test/java/io/flowcatalyst/framework/examples/ordersdemo/OrdersMcpTest.java"
   - "fw:examples/orders-demo/web/mcp-tools.json"
+  - "fw:rust/crates/fw-mcp/src/lib.rs"
+  - "fw:rust/crates/fw-mcp/src/tool.rs"
+  - "fw:rust/crates/fw-mcp/src/config.rs"
+  - "fw:rust/crates/fw-mcp/src/server.rs"
+  - "fw:rust/crates/fw-mcp/src/resource.rs"
+  - "fw:rust/crates/fw-mcp/src/schema.rs"
+  - "fw:rust/conformance/tests/mcp.rs"
 ---
 
 import { TabItem } from '@astrojs/starlight/components';
@@ -50,7 +57,7 @@ This page explains when to offer tools, how a call runs, how to name and mark a 
 endpoint is declared to the platform, how an agent signs in, and what goes wrong.
 
 :::note[Released]
-MCP tools are built in Go (`go/mcp`, `go/v0.7.0`) and Java (`Mcp` in `framework-http`, `v0.4.3`).
+MCP tools are built in Go (`go/mcp`, `go/v0.7.0`), Java (`Mcp` in `framework-http`, `v0.4.3`), and Rust (`fw-mcp`).
 Tokens issued for the endpoint use the platform's resource indicators (built on the platform,
 shipping with the next platform release).
 :::
@@ -229,6 +236,53 @@ operations, so that the tool list can be printed without configuration or a data
     `instructions` is the text an agent is given about the server as a whole. `version` sets the version
     the server reports (default `0`). The markers are `.writes()`, `.destructive()` and `.idempotent()`.
   </TabItem>
+  <TabItem label="Rust">
+    `fw-mcp` declares the `mcp.*` settings and the `mcp-tools` declaration command via `McpModule::new(tools)`.
+    Each tool wraps an `fw_http::openapi::OperationSpec` with `McpTool::for_operation(spec, name, description)`:
+
+    ```rust
+    use fw_mcp::{McpModule, McpTool};
+
+    fn orders_tools() -> Vec<McpTool> {
+        vec![
+            McpTool::for_operation(
+                list_orders_spec(),
+                "list_orders",
+                "List the client's orders as summaries, in the order they were placed, optionally only those with one status. \
+                 When the answer has a nextCursor, pass it as after to read the next page.",
+            ),
+            McpTool::for_operation(
+                get_order_spec(),
+                "get_order",
+                "Read one order with its lines and its total, by the order's id.",
+            ),
+            McpTool::for_operation(
+                place_order_spec(),
+                "place_order",
+                "Place a new, empty order for a customer. Returns the order; add its lines with add_order_line.",
+            )
+            .writes(),
+            McpTool::for_operation(
+                add_order_line_spec(),
+                "add_order_line",
+                "Add a line to an open order: a SKU, a quantity and a unit price in cents. Returns the order with its new total.",
+            )
+            .writes(),
+            McpTool::for_operation(
+                cancel_order_spec(),
+                "cancel_order",
+                "Cancel an open order, with a reason. A cancelled order cannot be opened again.",
+            )
+            .destructive(),
+        ]
+    }
+
+    let mcp_declared = app.declare(McpModule::new(orders_tools()));
+    ```
+
+    Set server-wide instructions and version on `McpConfig` (`.with_instructions(...)`, `.with_version(...)`, default `"0"`).
+    The markers are `.writes()`, `.destructive()`, and `.idempotent()`.
+  </TabItem>
 </LangTabs>
 
 The rules, each checked at start-up and reported together with every other start-up problem:
@@ -284,6 +338,43 @@ your other route tables.
     With `mcp.enabled` true, start-up refuses an endpoint without a limit. The tools are checked whether
     or not the endpoint is enabled, so a bad tool fails start-up in every environment.
   </TabItem>
+  <TabItem label="Rust">
+    Read `McpConfig::from_config(app_name, boot.config(), &mcp_declared, auth_base_url, auth_issuer)`, build
+    `McpServer` with a rate limiter (or custom `Middleware`), and mount it onto `fw_http::Router`:
+
+    ```rust
+    use std::sync::Arc;
+    use std::time::Duration;
+    use fw_mcp::{McpConfig, McpServer};
+    use fw_ratelimit::{DEFAULT_MAX_KEYS, MemoryRateLimiter, RateLimitPolicy};
+
+    let cfg = McpConfig::from_config(
+        "orders-demo",
+        boot.config(),
+        &mcp_declared,
+        Some(&auth_public_base_url),
+        Some(&auth_issuer),
+    )
+    .with_instructions("orders-demo holds a client's orders. Amounts are in cents.");
+
+    let limiter = Arc::new(MemoryRateLimiter::new(
+        "mcp",
+        RateLimitPolicy::new(120, Duration::from_secs(60), 30)?,
+        DEFAULT_MAX_KEYS,
+    )?);
+
+    let mcp = McpServer::builder(cfg)
+        .tools(orders_tools())
+        .metrics(boot.metrics().clone())
+        .rate_limiter(limiter) // or .rate_limit(custom_middleware)
+        .build()?;
+
+    mcp.mount(&mut router)?;
+    ```
+
+    `build()` always validates every tool and setting (even when `mcp.enabled` is `false`), returning a `StartupError`
+    listing all problems at once; when `mcp.enabled` is `true`, a missing rate limit fails `build()`.
+  </TabItem>
 </LangTabs>
 
 **The limit is required** because an agent in a loop calls far faster than a person. Every MCP request
@@ -331,6 +422,15 @@ resource**.
   <TabItem label="Java">
     Declare `PlatformResources.declare(app.module("mcp-resources"), application)` (from
     `framework-flowcatalyst`) so `sync` publishes the MCP protected-resource metadata to the platform.
+  </TabItem>
+  <TabItem label="Rust">
+    `McpServer::resource_definition()` (and `resource_definitions()`, or `McpConfig::protected_resource()?`) returns
+    the `ProtectedResource { uri, name }` to send in the platform `RESOURCES` sync (`None` / empty when `mcp.enabled`
+    is `false`):
+
+    ```rust
+    let resources = mcp.resource_definitions(); // empty when mcp.enabled == false
+    ```
   </TabItem>
 </LangTabs>
 
@@ -405,15 +505,16 @@ service cannot be replayed at another. The framework applies it on the route:
 - **The comparison is exact, on the canonical form**, which is the platform's: the scheme and host in
   lower case, no default port (`:443`, `:80`), no path that is only `/`, and the rest of the path as
   written. `HTTPS://Orders.Example.com:443/mcp` becomes `https://orders.example.com/mcp`, but
-  `https://orders.example.com/mcp/` is a different resource. The function is `mcp.CanonicalResource`
-  (Java `ResourceUris.canonical`), and both languages and the platform are checked against the same
-  vectors.
+  `https://orders.example.com/mcp/` is a different resource. The function is `mcp.CanonicalResource` in Go,
+  `ResourceUris.canonical` in Java, and `fw_mcp::canonical_resource` in Rust, and all three languages and the platform
+  are checked against the same vectors (`conformance/mcp/resource-uris.json`).
 
-The auth module's resolver enforces the rule (Go `httpfw.ResourceResolver`, Java `ResourceResolver`).
+The auth module's resolver enforces the rule (Go `httpfw.ResourceResolver`, Java `ResourceResolver`, Rust
+`fw_http::ResourceResolver` installed via `auth.install_resolvers(&mut router)`).
 If the application provides a resolver of its own that is not one, the server does not start while the
 endpoint is enabled, so a custom resolver can never let a platform token through by accident. A
 resolver of your own that adds its own credentials and passes everything else to the auth module's
-passes `ResolveResource` (Java `resolveResource`) to it too.
+passes `ResolveResource` (Java `resolveResource`, Rust `ResourceResolver::resolve_resource`) to it too.
 
 ### The transition
 
@@ -499,6 +600,21 @@ document.
     }
     ```
   </TabItem>
+  <TabItem label="Rust">
+    `McpModule` registers the declaration-phase `mcp-tools` command:
+
+    ```sh
+    cargo run -- mcp-tools --out web/mcp-tools.json
+    ```
+
+    In a test, compare the deterministic manifest from `fw_mcp::manifest_json(&tools)?` (or `mcp.manifest_json()`)
+    against the committed file with `fw_mcp::assert_committed` (or `fw_mcp::check_committed`):
+
+    ```rust
+    let generated = fw_mcp::manifest_json(&orders_tools()).expect("valid MCP tools");
+    fw_mcp::assert_committed(&generated, "web/mcp-tools.json");
+    ```
+  </TabItem>
 </LangTabs>
 
 A pull request that adds a tool, or changes a field an agent sends, then shows up as a change to that
@@ -512,7 +628,7 @@ protocol on the one path: **2026-07-28**, which has no handshake and no sessions
 configured for either: the module tells the two apart on each request. The Go module is checked
 against the official MCP Go SDK's client in all four. The Java module is checked against the official
 MCP Java SDK's client in the three revisions that client speaks (2025-11-25, 2025-06-18 and
-2025-03-26); its answers in 2026-07-28 are pinned by its tests to the Go module's.
+2025-03-26); its answers in 2026-07-28 are pinned by its tests to the Go module's. Rust's `fw-mcp` serves all four revisions on the same path.
 
 It serves tools only. Resources, prompts, sampling, elicitation, tasks, subscriptions and server-sent
 streams are not served, and the stdio transport is not offered: the endpoint is a network service for
@@ -549,7 +665,7 @@ Each tool call writes one `INFO` line, `tool call`, with `tool`, `operation`, `s
   request, as it would for any client that retries, and its use case returns no change the second time
   (see [the write path](/framework/core/write-path/)).
 - **Calling an operation from a handler through the same mechanism.** The in-process call
-  (`httpfw.CallOperation`, Java `OperationCalls.call`) exists for adapters like this one. A handler that needs another operation's
+  (`httpfw.CallOperation`, Java `OperationCalls.call`, Rust `req.call_operation_spec` / `Dispatcher::call_operation_by_id`) exists for adapters like this one. A handler that needs another operation's
   behaviour calls the use case.
 - **Returning very large lists.** A result over `mcp.max-result-bytes` is refused after the operation
   ran. Give list operations a page size and a filter, and say in the description how to read on.
@@ -600,6 +716,22 @@ permissions, lists the tools and calls one:
                     "scope", "orders:order:read orders-demo:admin:mcp:call"));
     TestResponse list = rpc(client, agent, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}");
     ```
+  </TabItem>
+  <TabItem label="Rust">
+    Mount both `auth` (`auth.install_resolvers(&mut router)`) and `mcp` (`mcp.mount(&mut router)?`) on `fw_http::Router`
+    and call `POST /mcp` through `fw_http::TestClient` with a bearer token whose `aud` equals `mcp.canonical_public_url()`:
+
+    ```rust
+    let mut req = fw_http::Request::new(http::Method::POST, "/mcp");
+    req.headers.insert("authorization", format!("Bearer {agent_token}").parse()?);
+    req.headers.insert("content-type", "application/json".parse()?);
+    req.body = bytes::Bytes::from_static(br#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#);
+    let resp = client.send(req).await;
+    assert_eq!(resp.status, 200);
+    ```
+
+    `rust/conformance/tests/mcp.rs` runs both `conformance/mcp/resource-uris.json` against `fw_mcp::canonical_resource`
+    and end-to-end `fw-mcp` + `fw-auth` RFC 8707 resource-audience enforcement tests.
   </TabItem>
 </LangTabs>
 

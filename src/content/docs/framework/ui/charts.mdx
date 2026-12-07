@@ -1,6 +1,6 @@
 ---
 title: "Charts in server-rendered pages"
-description: "Bar charts, line charts and sparklines that the server draws as SVG: no chart library, no script, the numbers always also in a table. When to use them, how to call them from Go and Java, their limits, and what to do when you need more."
+description: "Bar charts, line charts and sparklines that the server draws as SVG: no chart library, no script, the numbers always also in a table. When to use them, how to call them from Go, Java, and Rust, their limits, and what to do when you need more."
 sources:
   - "fw:ui-kit/components/chart.md"
   - "fw:ui-kit/fixtures/bar-chart"
@@ -12,6 +12,8 @@ sources:
   - "fw:framework-ui/src/test/java/io/flowcatalyst/framework/ui/kit/DocumentedCallsTest.java"
   - "fw:framework-ui/src/main/java/io/flowcatalyst/framework/ui/kit/Kit.java"
   - "fw:framework-ui/src/main/java/io/flowcatalyst/framework/ui/kit/Props.java"
+  - "fw:rust/crates/fw-ui/src/kit/chart.rs"
+  - "fw:rust/crates/fw-ui/src/kit/chartgeom.rs"
   - "fw:docs/contracts/server-rendered-ui.md"
 ---
 
@@ -68,7 +70,7 @@ in the light and in the dark theme. The eight colours are tokens of the
 [kit's theme](/framework/ui/ui-kit/) (`--fc-chart-1` to `--fc-chart-8`) and were chosen so that
 neighbouring colours stay apart for people with the common forms of colour blindness.
 
-The geometry is part of the kit's spec and is whole-number arithmetic, so Go and Java draw the same
+The geometry is part of the kit's spec and is whole-number arithmetic, so Go, Java, and Rust draw the same
 picture to the last digit, and the kit's fixtures test it.
 
 ## Drawing a chart
@@ -114,9 +116,34 @@ mean the default. `Props.LineChart` has the same components with `area` in place
 drawn by `Kit.lineChart`. In a JTE template the call goes in `${...}`.
 
 </TabItem>
+<TabItem label="Rust">
+
+```rust
+use fw_ui::kit::chart::{BarChartProps, ChartSeries, bar_chart};
+
+let html = bar_chart(
+    &ctx,
+    &BarChartProps {
+        title: "Orders by channel".to_owned(),
+        id: "channel-chart".to_owned(),
+        categories: vec!["Q1".into(), "Q2".into(), "Q3".into(), "Q4".into()],
+        category_label: "Quarter".to_owned(),
+        series: vec![
+            ChartSeries { label: "Web".to_owned(), values: vec![1250.0, 1410.0, 1380.0, 1720.0] },
+            ChartSeries { label: "Phone".to_owned(), values: vec![640.0, 590.0, 505.5, 480.0] },
+        ],
+        ..Default::default()
+    },
+);
+```
+
+`fw_ui::kit::chart::line_chart(&ctx, &LineChartProps { .. })` takes the same fields, with `area` in
+place of `stacked`.
+
+</TabItem>
 </LangTabs>
 
-The options, the same in both languages:
+The options, the same across Go, Java, and Rust:
 
 | Prop | Default | What it does |
 |---|---|---|
@@ -163,6 +190,22 @@ Kit.sparkline(
 ```
 
 The components are `values`, `label`, `width`, `height` and `cls`.
+
+</TabItem>
+<TabItem label="Rust">
+
+```rust
+use fw_ui::kit::chart::{SparklineProps, sparkline};
+
+let html = sparkline(
+    &ctx,
+    &SparklineProps {
+        label: "Orders, last 14 days".to_owned(),
+        values: vec![12.0, 18.0, 9.0, 24.0, 31.0, 7.0, 14.0, 22.0, 19.0, 27.0, 31.0, 18.0, 15.0, 29.0],
+        ..Default::default()
+    },
+);
+```
 
 </TabItem>
 </LangTabs>

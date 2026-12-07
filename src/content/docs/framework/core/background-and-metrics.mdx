@@ -14,6 +14,11 @@ sources:
   - "fw:go/metrics"
   - "fw:go/httpfw/declare.go"
   - "fw:framework-http/src/main/java/io/flowcatalyst/framework/http/Http.java"
+  - "fw:rust/crates/fw-core/src/background.rs"
+  - "fw:rust/crates/fw-core/src/metrics/mod.rs"
+  - "fw:rust/crates/fw-core/src/metrics/prometheus.rs"
+  - "fw:rust/crates/fw-locks/src/gate.rs"
+  - "fw:rust/crates/fw-http/src/router.rs"
 ---
 
 import { TabItem } from '@astrojs/starlight/components';
@@ -47,9 +52,9 @@ Some work looks like a loop but has a better home:
 | You want to | Use instead | Why |
 |---|---|---|
 | Run something at a calendar time ("every night at 02:00", "on the first of the month") | A platform [scheduled job](/framework/flowcatalyst/receivers/#scheduled-jobs) | A loop has a fixed delay between runs, not a clock time, and restarts move it; the platform fires each slot of a cron once, to one replica |
-| Do something a fixed time after a change ("remind in three days") | A [durable timer](/framework/core/events-and-outbox/#durable-timers): a dispatch job with `ScheduledFor` (Go) | It is written with the change, survives restarts and fires once; a loop polling a due-date table adds load and needs a lock |
+| Do something a fixed time after a change ("remind in three days") | A [durable timer](/framework/core/events-and-outbox/#durable-timers): a dispatch job with `ScheduledFor` (Go) or `.scheduled_for(...)` (Rust) | It is written with the change, survives restarts and fires once; a loop polling a due-date table adds load and needs a lock |
 | React to a change in another service or another part of your own | A [dispatch job](/framework/core/events-and-outbox/#dispatch-jobs) or an event subscription handled by a [receiver](/framework/flowcatalyst/receivers/) | The work runs when there is something to do, with retries per job, instead of polling for it |
-| Write out what requests buffered, once, when the service stops | A shutdown action (Go `b.OnShutdown`, Java a module's `shutdown` hook) | Loops stop first, before the server has drained, so a last loop run would miss the final requests; shutdown actions run after the drain |
+| Write out what requests buffered, once, when the service stops | A shutdown action (Go `b.OnShutdown`, Java a module's `shutdown` hook, Rust `boot.on_shutdown`) | Loops stop first, before the server has drained, so a last loop run would miss the final requests; shutdown actions run after the drain |
 | Keep browsers up to date | [Push](/framework/web/push/) | Pushes are sent when the data changes, not on a timer |
 | Delete old rows from a large, append-only table | The [partition manager](/framework/core/partitions/) | Dropping a partition is cheap; a `DELETE` sweep over a large table is not |
 
@@ -112,6 +117,43 @@ and return.
 exists and means no jitter.
 
 </TabItem>
+<TabItem label="Rust">
+
+Register a loop during build (or later) through `boot.background().spawn_loop(name, options, task)`.
+It returns `Result<(), StartupError>`, failing on an invalid or duplicate name, an interval outside
+10 ms to 24 h, `down_after_failures` outside 1 to 1000, or registering after shutdown began:
+
+```rust
+use std::sync::Arc;
+use std::time::Duration;
+use fw_core::background::{LoopOptions, LoopTick};
+
+let cleaner = Arc::clone(&cleaner);
+boot.background().spawn_loop(
+    "stale-cleanup",
+    LoopOptions::every(Duration::from_secs(300))
+        .gated_by(Arc::new(gate))
+        .down_after_failures(3),
+    move |tick: LoopTick| {
+        let cleaner = Arc::clone(&cleaner);
+        Box::pin(async move {
+            cleaner.sweep_expired(tick.fencing_token()).await
+        })
+    },
+)?;
+```
+
+The task returns `BoxFuture<'static, Result<(), LoopError>>` (where `LoopError` is
+`Box<dyn Error + Send + Sync>`) and receives a `LoopTick`: `loop_name()`, `run()` (1, 2, ...),
+`fencing_token()` (`Option<i64>`, present when a lock gate admitted the run), `stopping()` (turns
+`true` once shutdown begins), and `stopped()` (a future that completes on shutdown, usable in
+`tokio::select!`).
+
+`LoopOptions` is built from `LoopOptions::every(interval)` with builder methods:
+`.initial_delay(d)`, `.gated_by(Arc<dyn LoopGate>)`, `.critical()`, `.down_after_failures(n)`
+(default 3), and `.stuck_after(d)`.
+
+</TabItem>
 </LangTabs>
 
 ### How a loop runs, fails and stops
@@ -122,22 +164,23 @@ stop at shutdown.
 
 - **Names** match `[a-z][a-z0-9-]*` (at most 100 characters) and are unique.
 - **When it runs.** Loops registered during start-up begin only after **every** module has started, so
-  a loop never sees a half-started application; one registered later begins at once. In Java, a command
-  run through `launch` never starts loops.
+  a loop never sees a half-started application; one registered later begins at once. Commands run
+  through `launch` (Java and Rust) never start loops.
 - **Schedule.** The interval is a fixed delay: the next run starts `interval` after the previous one
-  *ended*, so runs never overlap. Intervals are 10 ms to 24 h. In Java that is
-  `LoopOptions.every(interval)` with `.initialDelay(d)`.
+  *ended*, so runs never overlap. Intervals are 10 ms to 24 h. In Java and Rust that is
+  `LoopOptions.every(interval)` / `LoopOptions::every(interval)` with an optional initial delay.
 - **A failed run** is logged at ERROR and counted; the loop carries on. In Java an exception is a
-  failed run and an `Error` (out of memory, stack overflow) ends the loop. In Go a returned error is a
-  failed run and a **panic** is recovered, logged, and ends the loop with its health check down.
+  failed run and an `Error` (out of memory, stack overflow) ends the loop. In Go and Rust a returned
+  error is a failed run and a **panic** is caught, logged, and ends the loop with its health check down.
 - **Shutdown.** Loops stop **first**, before any module's shutdown hook. A waiting loop ends at once; a
-  running task gets `app.shutdown.drain`, then it is interrupted (Java) or left behind with a warning.
+  running task gets `app.shutdown.drain`, then it is interrupted (Java), aborted (Rust), or left behind
+  with a warning (Go).
   Stopping first means a loop never runs against a database pool or a client that has already been
   closed.
 - **No last run at shutdown.** A loop does not run once more when the service stops: loops stop before
   the server drains, so a last run would miss what the requests still in flight do. Work that must
   happen once at the end (writing out what requests buffered) is a shutdown action (Go `b.OnShutdown`,
-  which runs after the server drained; Java a module's `shutdown` hook).
+  which runs after the server drained; Java a module's `shutdown` hook; Rust `boot.on_shutdown`).
 - **Spreading replicas.** Replicas started together run their loops in step, which can put a burst
   of load on a shared database every interval. Jitter (Go `Jitter`, Java `.jitter(d)`) lengthens or
   shortens each wait by a random amount up to its value, so the runs drift apart. See [Spreading runs
@@ -178,6 +221,21 @@ app.get(Background.class)
             .jitter(Duration.ofMillis(40))
             .initialDelay(Duration.ofMillis(150)),
         tick -> starts.add(System.nanoTime()));
+```
+
+</TabItem>
+<TabItem label="Rust">
+
+`LoopOptions` in Rust does not yet have a jitter option; loops currently run on a fixed delay
+(`LoopOptions::every(interval)`) with an optional `.initial_delay(d)`:
+
+```rust
+boot.background().spawn_loop(
+    "spread",
+    LoopOptions::every(Duration::from_secs(60))
+        .initial_delay(Duration::from_secs(1)),
+    task,
+)?;
 ```
 
 </TabItem>
@@ -226,6 +284,14 @@ and a turn of `PerClient.each` that throws the same logs `work for client <clien
 same two fields.
 
 </TabItem>
+<TabItem label="Rust">
+
+A failed run emits a `tracing::error!` event with fields `loop_name`, `run`, and `error` and the
+message `background loop run failed`. A skipped run logs at `DEBUG` (`background loop run skipped`
+with `reason`), a lost lock logs at `WARN` (`background loop run lost its lock while running`), and
+a panic logs at `ERROR` (`background loop run panicked; the loop ends`).
+
+</TabItem>
 </LangTabs>
 
 #### Choosing the interval
@@ -234,17 +300,18 @@ The interval is the pause *after* a run, so a run that takes 20 seconds on a 30-
 again every 50 seconds or so. Pick it from how stale the result may become, not from how long the work
 takes. A run should be small enough to finish well inside the drain at shutdown; work through a large
 backlog in batches over several runs rather than in one long run, and check the stop signal (Go: the
-context; Java: `tick.stopping()`) between batches.
+context; Java: `tick.stopping()`; Rust: `tick.stopping()` or `tick.stopped()`) between batches.
 
 ### Health
 
 Each loop adds the check `background:<name>`. It is `Down` when the last N runs (default 3) all failed,
 when the loop ended abnormally, or, with a stuck threshold (`.stuckAfter(d)` in Java, `StuckAfter` in
-Go), while one run lasts longer than that. In Java the reason names the exception **class** only,
-never its message, because health is served without authentication.
+Go, `.stuck_after(d)` in Rust), while one run lasts longer than that. In Java the reason names the
+exception **class** only, never its message, because health is served without authentication; in Rust
+the reason reports the failure count, stuck run duration, or panic notice without error details.
 
 The check is **informational** by default (reported, never makes the application not ready); mark the
-loop critical (`.critical()` in Java, `Critical: true` in Go) to make it decide readiness.
+loop critical (`.critical()` in Java and Rust, `Critical: true` in Go) to make it decide readiness.
 `app.health.critical` and `app.health.informational` override either way (see [health
 checks](/framework/core/modules-and-lifecycle/#health-checks)).
 
@@ -292,14 +359,45 @@ bg.loop(
 returns `Ran`, `Skipped(reason)` or `Lost`.
 
 </TabItem>
+<TabItem label="Rust">
+
+```rust
+use std::sync::Arc;
+use std::time::Duration;
+use fw_core::background::LoopOptions;
+use fw_locks::{LeaseLength, LockGate, LockName};
+
+const SWEEPER: LockName = LockName::of("sweeper");
+let lease = LeaseLength::new(Duration::from_secs(5))?;
+let gate = LockGate::service(&locks, &SWEEPER, lease)?;
+
+boot.background().spawn_loop(
+    "sweeper",
+    LoopOptions::every(Duration::from_secs(30)).gated_by(Arc::new(gate)),
+    move |tick| {
+        Box::pin(async move {
+            let _token = tick.fencing_token();
+            // ... the work
+            Ok(())
+        })
+    },
+)?;
+```
+
+`LockGate::new(lock, key, lease)` takes any `Lock` and `LockKey`; `LockGate::service(&locks, name, lease)`
+gates on the default lock instance with a service-scoped key and returns a `StartupError` when no lock
+instance is configured. A gate implements `fw_core::background::LoopGate`: `admit` returns
+`GateOutcome::Ran(Result<(), LoopError>)`, `GateOutcome::Skipped(String)`, or `GateOutcome::Lost`.
+
+</TabItem>
 </LangTabs>
 
 Each run takes the lock with a wait of **zero**: if another replica holds it, this run is skipped (not
 delayed) and counted as `skipped`. While the run lasts the lease is refreshed (every third of it). If
-the lock is lost mid-run, the task is interrupted (Java) or its context cancelled (Go) and the run
-counts as `lost` (a failure for health): it ran without exclusion. Pass the fencing token to whatever
-the run writes so a write from a run that lost its lock can be refused. A lock store that is down is a
-failed run.
+the lock is lost mid-run, the task is interrupted (Java), its context cancelled (Go), or the lock
+future completes with `WithLock::Lost` (Rust) and the run counts as `lost` (a failure for health): it
+ran without exclusion. Pass the fencing token to whatever the run writes so a write from a run that lost
+its lock can be refused. A lock store that is down is a failed run.
 
 Be precise about what the gate promises: **no two replicas run the loop at the same time**. It does not
 share one schedule between them. A replica that asks while another holds the lock skips; one that asks
@@ -379,12 +477,45 @@ and frees their share of `app.metrics.max-series`. A series handle kept from bef
 `labels(...)` again to start a new series.
 
 </TabItem>
+<TabItem label="Rust">
+
+`boot.metrics()` returns the application's `&Metrics` (`fw_core::metrics::Metrics`, cloneable and
+never global):
+
+```rust
+use std::time::Duration;
+
+let metrics = boot.metrics();
+let orders = metrics.counter("app_orders_total", "Orders placed.", &["kind"])?;
+orders.labels(&["web"])?.inc();
+
+let jobs = metrics.timer_with_buckets(
+    "app_job_seconds",
+    "Job time.",
+    &[0.1, 1.0],
+    &["job"],
+)?;
+jobs.labels(&["export"])?.record(Duration::from_millis(50));
+
+metrics.gauge_fn("app_pool_size", "Pool size.", move || depth.load(Ordering::Relaxed) as f64)?;
+```
+
+The instruments are `Counter` (`labels(&[...])?.inc()` / `.inc_by(amount)`, or `.inc()` directly on a
+label-less counter), `Gauge` (`labels(&[...])?.set(v)` / `.inc(d)` / `.dec(d)`), callback gauges via
+`metrics.gauge_fn(name, help, f)` (read when exported), and `Timer` (`timer` with `DEFAULT_BUCKETS` or
+`timer_with_buckets`, recording via `labels(&[...])?.record(duration)`).
+
+`counter.remove_series("label", "value")` (also on `Gauge` and `Timer`) removes matching series, returns
+the count removed, and frees their share of `app.metrics.max-series`. `fw_core::metrics::prometheus_text(&metrics.snapshot())`
+renders the Prometheus text exposition format with content type `fw_core::metrics::CONTENT_TYPE`.
+
+</TabItem>
 </LangTabs>
 
 ### Rules
 
-Checked when the instrument is created (an error from the constructor, in Java an
-`IllegalArgumentException`, is a bug in your code):
+Checked when the instrument is created (an error from the constructor — in Java an
+`IllegalArgumentException`, in Rust a `MetricsError` — is a bug in your code):
 
 - names `[a-z][a-z0-9_]*`, at most 200 characters; counters end in **`_total`**, timers in
   **`_seconds`** (they record seconds), gauges in neither. Prefix with your component (`orders_`);
@@ -408,7 +539,8 @@ an order id creates a new series for every order, so memory and storage grow wit
 something falls over. The bound turns that slow failure into a visible one: the dropped-series counter
 goes up and the new combinations are simply not recorded. Good labels have a small, fixed set of
 values: a channel, an outcome, a route pattern, a loop name. Per-client labels are acceptable only when
-the number of clients is small and known; a client that leaves can be removed (Java `removeSeries`).
+the number of clients is small and known; a client that leaves can be removed (Java `removeSeries`,
+Rust `remove_series`).
 
 ### Drivers
 
@@ -466,17 +598,19 @@ http:
 
 With a token set, scrapes need `Authorization: Bearer <token>` (compared in constant time; Go compares
 SHA-256 digests of the two); otherwise `401`. Start-up warns when the endpoint is enabled without a token, or with the `noop` driver. The body
-is the Prometheus text format 0.0.4; timers appear as histograms (`_bucket`, `_sum`, `_count`). Java
-and Go write exactly the same text (numbers in Java's `Double.toString` form), and a shared conformance
-test checks it, so dashboards and alerts keep working when a service moves from one language to the
-other.
+is the Prometheus text format 0.0.4; timers appear as histograms (`_bucket`, `_sum`, `_count`). Go, Java
+and Rust write the exact same text (numbers in Java's `Double.toString` form), and a shared conformance
+test checks it, so dashboards and alerts keep working when a service moves from one language to another.
 
 ```
 fw_http_server_requests_total{method="GET",route="/ping",status="200"} 1
 ```
 
-Without the HTTP module, serve it yourself: `MetricsEndpoint.handler(metrics, token)` in Java,
-`metrics.Handler(registry, bearerToken)` in Go. See also [HTTP](/framework/web/http/).
+In Rust, passing `metrics: Some(boot.metrics().clone())` in `fw_http::DispatcherConfig` enables the
+built-in `/metrics` endpoint (bypassing global application middleware) and records the HTTP request
+metrics. Without the HTTP module, serve the exposition text yourself: `MetricsEndpoint.handler(metrics, token)`
+in Java, `metrics.Handler(registry, bearerToken)` in Go, or `fw_core::metrics::prometheus_text(&metrics.snapshot())`
+with `fw_core::metrics::CONTENT_TYPE` in Rust. See also [HTTP](/framework/web/http/).
 
 ## Testing
 
@@ -497,27 +631,39 @@ application test, read `running.services()` or register metrics directly from `b
 condition (the loop runs on real time).
 
 </TabItem>
+<TabItem label="Rust">
+
+`Metrics::memory(max_series)` (or `Metrics::noop()`) creates a standalone registry for unit tests;
+inspect it with `metrics.snapshot()` or `prometheus_text(&metrics.snapshot())`. Pass
+`metrics: Some(metrics.clone())` in `fw_http::DispatcherConfig` to record HTTP metrics through
+`fw_http::TestClient`. For loops, build `Background::new(health, &metrics)?` in a
+`#[tokio::test(start_paused = true)]` test and advance virtual time with `tokio::time::sleep`, or start
+a real `Running` application.
+
+</TabItem>
 </LangTabs>
 
 ## Common mistakes
 
-- **A plain goroutine or thread with a sleep instead of a loop.** It has no health check, no metrics,
-  starts before the application is ready and does not stop in order at shutdown. Register a loop.
+- **A plain goroutine, thread or `tokio::spawn` with a sleep instead of a loop.** It has no health
+  check, no metrics, starts before the application is ready and does not stop in order at shutdown.
+  Register a loop.
 - **Ignoring the stop signal in a long run.** At shutdown a running task gets `app.shutdown.drain` to
-  return; after that Java interrupts it and Go leaves it behind with a warning. Check the context (Go)
-  or `tick.stopping()` (Java) between batches.
+  return; after that Java interrupts it, Rust aborts it, and Go leaves it behind with a warning. Check
+  the stop signal (Go: context; Java: `tick.stopping()`; Rust: `tick.stopping()` or `tick.stopped()`)
+  between batches.
 - **Expecting a final run at shutdown.** There is none. Put "write out what is left" in a shutdown
   action, which runs after the server has drained.
-- **Panicking in a Go loop.** A returned error is a failed run and the loop carries on, but a panic is
-  recovered, logged and **ends the loop**, with its health check down for good. Return errors; do not
-  panic. (In Java an `Error`, such as running out of memory, ends the loop the same way.)
+- **Panicking in a Go or Rust loop.** A returned error is a failed run and the loop carries on, but a
+  panic is caught, logged and **ends the loop**, with its health check down for good. Return errors; do
+  not panic. (In Java an `Error`, such as running out of memory, ends the loop the same way.)
 - **Shared work without the lock gate.** Every replica runs every loop. A sweep over a shared table or a
   call to a partner needs the [lock gate](#one-replica-at-a-time-the-lock-gate), and the run should pass
   the fencing token to what it writes.
 - **Reading the lock gate as "once per interval across replicas".** It stops runs overlapping; it does
   not divide the schedule. For work at a calendar time, use a platform scheduled job.
 - **Polling a due-date table for deadlines.** Use a [durable
-  timer](/framework/core/events-and-outbox/#durable-timers) (Go) instead.
+  timer](/framework/core/events-and-outbox/#durable-timers) instead.
 - **Marking every loop critical.** A transient database problem then makes every replica not ready at
   once. Keep loops informational unless the service cannot work without them.
 - **Ids, paths or user input as label values.** The family fills up at `app.metrics.max-series` and new

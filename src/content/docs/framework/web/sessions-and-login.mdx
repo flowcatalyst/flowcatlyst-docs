@@ -17,6 +17,14 @@ sources:
   - "fw:go/auth/middleware.go"
   - "fw:go/auth/cookiestore.go"
   - "fw:go/auth/handles.go"
+  - "fw:rust/crates/fw-auth/src/lib.rs"
+  - "fw:rust/crates/fw-auth/src/routes.rs"
+  - "fw:rust/crates/fw-auth/src/store.rs"
+  - "fw:rust/crates/fw-auth/src/cookie_keys.rs"
+  - "fw:rust/crates/fw-auth/src/tokens.rs"
+  - "fw:rust/crates/fw-auth/src/failure.rs"
+  - "fw:rust/crates/fw-auth/src/principal.rs"
+  - "fw:rust/conformance/tests/auth.rs"
   - "fw:docs/contracts/http.md (section 13.4, CORS)"
 ---
 
@@ -37,13 +45,12 @@ its own **backend-for-frontend** (the server side of its own browser application
 sees a token, the platform hosts the login form, and the framework renders no login pages.
 
 This page explains when to use the module, how sign-in and request authentication work and fail, how
-to set it up in Go and Java, and the mistakes to avoid. The platform side of the same ideas is in
+to set it up in Go, Java and Rust, and the mistakes to avoid. The platform side of the same ideas is in
 [principals](/concepts/principals/) and [tokens](/concepts/tokens/).
 
-The normative text, shared by the Java and Go frameworks, is the [sessions and login
-specification](/framework/specs/sessions-and-login/). Java was built first: where the specification is
-silent, the Go code follows the Java code, and shared test cases (the conformance tests) check that Go
-gives the same answers.
+The normative text, shared by the Go, Java and Rust frameworks, is the [sessions and login
+specification](/framework/specs/sessions-and-login/), and shared conformance tests verify that all three
+implementations give the same answers.
 
 ## When to use it, and when not to
 
@@ -108,6 +115,19 @@ Package `auth` holds the module, relying party, token verifier and session store
 platform (discovery, keys, the token endpoint) use the JDK's HTTP client.
 
 </TabItem>
+<TabItem label="Rust">
+
+| Piece | Crate / feature |
+|---|---|
+| `AuthService`, `AuthConfig`, `PlatformJwks`, `PlatformTokens`, `CookieKeys`, `MemorySessionStore`, `CookieSessionStore`, `FieldTokens`, `TestFieldDevice` | `fw-auth` |
+| `PostgresSessionStore` and `migration_set()` (`fw_session`, module `AUTH_DB_MODULE_ID`) | `fw-auth` (`postgres` feature) |
+| `RedisSessionStore` and `RedisFieldReplayCache` | `fw-auth` (`redis` feature) |
+
+`fw-auth` mounts `/auth/login`, `/auth/callback`, `/auth/session`, and `/auth/logout` together with the OpenAPI
+`getAuthSession` / `logout` operation specs and security schemes (`session`, `bearer`, and `dpop` when field workers
+are enabled).
+
+</TabItem>
 </LangTabs>
 
 ## Wiring it
@@ -163,6 +183,41 @@ Auth.Service auth = Auth.builder(boot)
 `auth.mount(http)` mounts the `/auth/*` routes and installs `auth.contextResolver()` on the HTTP
 server, so every route declared with `RouteOptions.requiresContext()` is now authenticated; see
 [Your own resolver](#your-own-resolver).
+
+</TabItem>
+<TabItem label="Rust">
+
+```rust
+use std::sync::Arc;
+use std::time::Duration;
+use fw_auth::{AuthConfig, AuthService, PlatformJwks, PostgresSessionStore};
+
+let platform = Arc::new(PlatformJwks::new(
+    issuer,
+    Duration::from_secs(10),
+    Arc::clone(&clock),
+    false, // allow_plain_http: true only in local/test
+)?);
+let store = Arc::new(PostgresSessionStore::new(db.clone(), Arc::clone(&clock)));
+
+let mut cfg = AuthConfig::new(client_id, public_base_url);
+cfg.permission_mapper = Arc::new(|p| {
+    let mut perms = p.scopes.clone();
+    if p.has_role("orders:clerk") {
+        perms.extend(["orders:thing:create".to_owned(), "orders:thing:view".to_owned()]);
+    }
+    perms
+});
+
+let auth = Arc::new(AuthService::new(cfg, platform, store, clock));
+auth.gate_clients(Some(client_gate)); // optional tenant-lifecycle gate for held clients
+auth.mount(&mut router);              // mounts /auth/* routes and OpenAPI security schemes
+auth.install_resolvers(&mut router);  // installs ContextResolver and RFC 8707 ResourceResolver
+```
+
+`AuthService::gate_clients` installs (or clears with `None`) a `fw_http::ClientGate` evaluated after context resolution
+for non-platform clients. `install_resolvers(&mut router)` registers both `auth.context_resolver()` and
+`auth.resource_resolver()` for `RouteOptions::for_resource` routes.
 
 </TabItem>
 </LangTabs>
@@ -244,7 +299,7 @@ The callback completes only in the browser that started it (`400 LOGIN_NOT_START
 `azp`, expiry with 60 seconds of allowance, and `nonce`; an access token is never taken for an id_token. It then
 starts a new session (any older session cookie is deleted first: **rotation**), sets `__Host-fw_session` and
 redirects to `returnTo`. Every answer of the callback, success or failure, clears the binding cookie. Cookies are
-written with their attributes in one order in both languages (`Path`, `Max-Age`, `HttpOnly`, `SameSite`, `Secure`).
+written with their attributes in one order across Go, Java and Rust (`Path`, `Max-Age`, `HttpOnly`, `SameSite`, `Secure`).
 
 `returnTo` must be a same-origin path (`/x`, not `//x`, no `\`, no control characters, at most 2048 characters).
 Anything else lands on the default landing, `/`. (In Go, a malformed percent-escape in `returnTo` is ignored and
@@ -277,6 +332,22 @@ Auth.builder(boot).loginFailure(LoginFailureHandler.redirectTo("/signed-out"))
 
 Also: `.defaultLanding("/home")`, a `ReturnToPolicy` of your own, and `.loginTheme("acme")`, which adds `client=acme` to
 the authorize URL so the platform shows that client's login branding.
+
+</TabItem>
+<TabItem label="Rust">
+
+```rust
+use fw_auth::{AuthConfig, redirect_failures_to};
+
+let mut cfg = AuthConfig::new(client_id, public_base_url);
+cfg.failure_handler = redirect_failures_to("/signed-out")?; // default is json_failures()
+cfg.default_landing = "/home".to_owned();
+cfg.post_logout_url = Some("https://orders.example.com/bye".to_owned());
+```
+
+`AuthConfig` also takes `return_to_policy` (default `same_origin_return_to()`), `default_client`, `secure_cookies`
+(derived from whether `public_base_url` starts with `https://`), `absolute_lifetime`, `idle_lifetime`, and
+`login_rate_limit`.
 
 </TabItem>
 </LangTabs>
@@ -355,6 +426,23 @@ bearer token or field worker's token, and the expiries). `Auth.requireSource(Aut
 `SESSION`, `BEARER`) answers `403 FORBIDDEN` unless the request was authenticated that way.
 
 </TabItem>
+<TabItem label="Rust">
+
+```rust
+use fw_http::RouteOptions;
+
+router.route(http::Method::GET, "/api/me", me_handler, RouteOptions::new().require_context());
+router.route(
+    http::Method::POST,
+    "/api/things",
+    create_handler,
+    RouteOptions::new().require_permission("orders:thing:create"),
+);
+```
+
+Inside a handler or middleware, `auth.authenticate(&req).await` returns `ResolvedAuth` (`context`, `source: AuthSource::{Session, Bearer, Field}`, `field`, `principal`), and `auth.current_session(&req.headers).await` reads an `Option<AuthenticatedSession>` on a route that does not require a context.
+
+</TabItem>
 </LangTabs>
 
 - No session and no token is `401 UNAUTHENTICATED`. For an **HTML navigation** the framework answers `302
@@ -369,12 +457,15 @@ bearer token or field worker's token, and the expiries). `Auth.requireSource(Aut
 The platform's id_token carries **roles** (`orders:clerk`), not permissions, and only your application knows what its
 roles mean. So the mapping is code:
 
-| Helper (Java / Go) | Grants |
+| Helper (Go / Java) | Grants |
 |---|---|
-| `PermissionMapper.scopes()` / `auth.ScopesMapper()` (the default) | The `scope` of a bearer access token. Nothing for a browser session |
-| `PermissionMapper.byRole(Map.of(role, Set.of(...)))` / `auth.ByRole(...)` | The permissions of each role held |
-| `a.and(b)` / `a.And(b)` | The union |
-| `PermissionMapper.none()` | Nothing |
+| `auth.ScopesMapper()` / `PermissionMapper.scopes()` (the default) | The `scope` of a bearer access token. Nothing for a browser session |
+| `auth.ByRole(...)` / `PermissionMapper.byRole(Map.of(role, Set.of(...)))` | The permissions of each role held |
+| `a.And(b)` / `a.and(b)` | The union |
+| — / `PermissionMapper.none()` | Nothing |
+
+In Rust, `AuthConfig::permission_mapper` is a `PermissionMapper` (`Arc<dyn Fn(&Principal) -> Vec<String> + Send + Sync>`)
+whose default returns `p.scopes.clone()`, so browser sessions likewise receive no permissions until you map `p.roles`.
 
 With the default, a signed-in person can do nothing that needs a permission until you map your roles: a missing
 mapping fails closed. The mapping runs on every request, and permissions are not stored in the session,
@@ -453,6 +544,26 @@ switch (tokens.verify(bearer)) {
 `Auth.Service` built, take the verifier with `auth.platformTokens()` instead of building another.
 
 </TabItem>
+<TabItem label="Rust">
+
+```rust
+use std::time::Duration;
+use fw_auth::{PlatformTokens, TokenResult};
+
+let tokens = PlatformTokens::new("https://platform.example.com", Duration::from_secs(10), clock, false)?;
+match tokens.verify(bearer).await {
+    TokenResult::Valid(tok) if tok.may_act_for("acme") && tok.may_use("orders") => { /* allow */ }
+    TokenResult::Valid(_) => return Err(HttpError::forbidden("FORBIDDEN", "not for this client")),
+    TokenResult::Invalid(_reason) => return Err(HttpError::unauthenticated("credentials are required")),
+    TokenResult::Unavailable(_) => return Err(HttpError::unavailable("try again", 5)),
+}
+```
+
+Pass `allow_plain_http = true` only in `local` or `test`. When using `AuthService`, reuse `auth.platform_tokens()`
+so the `PlatformJwks` cache is shared. For RFC 8707 protected resource routes (such as MCP), call
+`tokens.verify_resource(bearer, resource_uri, accept_issuer_audience).await`.
+
+</TabItem>
 </LangTabs>
 
 `mayActFor` answers for a client. `mayUse(applicationCode)` answers for an application, from the `applications`
@@ -528,11 +639,11 @@ credentials, so the session cookie is never usable from another origin; CORS onl
 hold a bearer token. Bearer-token requests skip the check, because a browser never attaches an
 `Authorization` header by itself: only a page that already holds the token can send it.
 
-For a public `POST` of your own (a sign-up form), put the public-form guard on the route (`CsrfGuard.publicForm(base).middleware()` in Java, `httpfw.PublicFormGuard(base).Middleware()` in Go). It
+For a public `POST` of your own (a sign-up form), put the public-form guard on the route (`CsrfGuard.publicForm(base).middleware()` in Java, `httpfw.PublicFormGuard(base).Middleware()` in Go, `fw_http::CsrfGuard::public_form_guard(&base)` in Rust). It
 lets a request with neither header pass, and the body must still be JSON.
 
 **Form routes.** [Server-rendered pages](/framework/ui/server-rendered/) post forms natively. A route declared as a
-form route (`RouteOptions.acceptForms()` / `httpfw.AcceptForms()`) also accepts `application/x-www-form-urlencoded`
+form route (`RouteOptions.acceptForms()` in Java, `httpfw.AcceptForms()` in Go, `RouteOptions { accept_forms: true, ..RouteOptions::default() }` in Rust) also accepts `application/x-www-form-urlencoded`
 and `multipart/form-data` from a session-cookie request. Everything before the body check is unchanged and runs
 first. A route not declared that way keeps the JSON-only rule, and the public-form guard stays JSON-only on every
 route.
@@ -563,14 +674,14 @@ only a random handle (or, with the cookie store, the sealed record itself).
 
 | Store | How | Revocable on logout |
 |---|---|---|
-| `database` | Java: `DatabaseSessionStore.declare(app)` + `DatabaseSessionStore.build(boot, db)` (`framework-data`). Go: `authdb.Factory(dbs)`. Table `fw_session`; the loop `auth-session-purge` deletes expired rows every 10 minutes, 1000 at a time | yes |
-| `redis` | Java: `.sessions(RedisSessionStore.create(redis.defaultInstance(), boot.clock()))` (`framework-data`). Go: `authredis.Factory(clients)`. Go needs Redis 6.2 or later (`GETDEL`) | yes |
-| `cookie` | Java: `.cookieSessions()`. Go: `auth.CookieSessions()`. Needs `auth.cookie-keys` | **no**: a copy of the cookie taken before logout works until it expires |
-| `memory` | Java: `.sessions(MemorySessionStore.create(boot.clock()))`. Go: `auth.MemoryStoreFactory()`. One process only | yes |
+| `database` | Java: `DatabaseSessionStore.declare(app)` + `DatabaseSessionStore.build(boot, db)` (`framework-data`). Go: `authdb.Factory(dbs)`. Rust: `PostgresSessionStore::new(db, clock)` with `fw_auth::migration_set()` (`postgres` feature) and `purge_expired()`. Table `fw_session`; the loop `auth-session-purge` deletes expired rows every 10 minutes, 1000 at a time | yes |
+| `redis` | Java: `.sessions(RedisSessionStore.create(redis.defaultInstance(), boot.clock()))` (`framework-data`). Go: `authredis.Factory(clients)`. Rust: `RedisSessionStore::new(conn, clock)` (`redis` feature). Go and Rust need Redis 6.2 or later (`GETDEL`) | yes |
+| `cookie` | Java: `.cookieSessions()`. Go: `auth.CookieSessions()`. Rust: `CookieSessionStore::new(CookieKeys::parse(...)?, clock)`. Needs `auth.cookie-keys` | **no**: a copy of the cookie taken before logout works until it expires |
+| `memory` | Java: `.sessions(MemorySessionStore.create(boot.clock()))`. Go: `auth.MemoryStoreFactory()`. Rust: `MemorySessionStore::new(clock)`. One process only | yes |
 
 The server stores keep only a SHA-256 of the cookie value (base64url), so a leaked table holds no usable cookie. A
 store that cannot answer fails the request with `500`, never "no session". The database table and the JSON records
-are identical in both languages.
+are identical across Go, Java and Rust.
 
 ### Choosing a session store
 
@@ -587,14 +698,14 @@ is unknown on the other.
 The **cookie store** seals the record with AES-256-GCM, binding the record kind in as additional data (so a login
 record cannot be replayed as a session), with the expiry inside the plaintext. Cookie keys are
 `<kid>:<base64url of 32 bytes>`, comma-separated; the first seals, all open. Generate one with `CookieKeys.generate("k1")`
-(Go: `auth.GenerateCookieKey("k1")`). **Rotate** routinely (for example quarterly, and at once if a key may have
+(Go: `auth.GenerateCookieKey("k1")`; Rust: `fw_auth::CookieKeys::generate("k1")?`). **Rotate** routinely (for example quarterly, and at once if a key may have
 leaked): put a new key first, keep the old one for the absolute timeout, then remove it. A sealed value over 3 800
 characters is an error.
 
-| Timeout | Default | Builder (Java / Go) |
+| Timeout | Default | Builder (Go / Java / Rust) |
 |---|---|---|
-| idle | 30 minutes | `.idleTimeout(Duration)` / `auth.IdleTimeout` |
-| absolute | 8 hours | `.absoluteTimeout(Duration)` / `auth.AbsoluteTimeout` |
+| idle | 30 minutes (1 hour in Rust `AuthConfig::new`) | `auth.IdleTimeout` / `.idleTimeout(Duration)` / `cfg.idle_lifetime` |
+| absolute | 8 hours | `auth.AbsoluteTimeout` / `.absoluteTimeout(Duration)` / `cfg.absolute_lifetime` |
 
 The **idle timeout** ends a session nobody has used for that long; the **absolute timeout** ends every
 session that long after sign-in, however busy. The absolute timeout is never extended. The default of 8 hours
@@ -660,7 +771,7 @@ Auth.builder(boot).rateLimit(RateLimit.by(
     KeyResolvers.forwardedFor(1)).build())
 ```
 
-In Go use `auth.RateLimit(...)` with a limiter keyed by `ratelimit.ForwardedFor(n)`; `NoRateLimit` removes it. See
+In Go use `auth.RateLimit(...)` with a limiter keyed by `ratelimit.ForwardedFor(n)`; `NoRateLimit` removes it. In Rust set `AuthConfig::login_rate_limit = Some((limiter, policy))` using `fw-ratelimit`. See
 [rate limiting](/framework/web/rate-limiting/). **Behind a proxy, replace the default**: it keys on the TCP peer,
 which is the proxy, so all users share one bucket. The first time a request carries `X-Forwarded-For` under the
 default limiter, the module logs one warning saying so.
@@ -679,7 +790,7 @@ http.contextResolver(request -> isOperatorToken(request)
     : platform.resolve(request));
 ```
 
-In Go, pass your own resolver to `httpfw.WithResolver(...)` and delegate to `mod.Resolver()`.
+In Go, pass your own resolver to `httpfw.WithResolver(...)` and delegate to `mod.Resolver()`. In Rust, call `auth.mount(&mut router)` and pass a custom `ContextResolver` to `router.context_resolver(...)` that delegates to `auth.resolve_context_from_request(req).await`.
 
 ## Common mistakes
 
@@ -732,6 +843,20 @@ String acmeCookie = auth.cookie(AuthTesting.clientUser("prn_C", "clt_1", "acme")
 ```
 
 </TabItem>
+<TabItem label="Rust">
+
+Use `MemorySessionStore::new(clock)` (or `CookieSessionStore`) with `AuthService`, or attach a test `ContextResolver` on `Router` when testing handlers directly with `fw_http::TestClient`:
+
+```rust
+let mut req = Request::new(Method::POST, "/api/things");
+req.headers.insert("cookie", HeaderValue::from_str(&format!("fw_session={handle}"))?);
+req.headers.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
+req.headers.insert("content-type", HeaderValue::from_static("application/json"));
+req.body = Bytes::from_static(b"{}");
+let resp = client.send(req).await;
+```
+
+</TabItem>
 </LangTabs>
 
 `AuthTesting` is in `framework-http` (no extra test-jar needed).
@@ -766,10 +891,15 @@ provider.down(true);
 `TestOidcProvider` is in `framework-testing` (plain JAR, `<scope>test</scope>`).
 
 </TabItem>
+<TabItem label="Rust">
+
+`rust/conformance/tests/auth.rs` runs an in-process HTTP mock OIDC provider (serving discovery, JWKS, `/oauth/authorize`, `/oauth/token`, and `/auth/oidc/session/end`) against `AuthService` and `PlatformJwks::new(..., allow_plain_http = true)` using `fw_http::TestClient`.
+
+</TabItem>
 </LangTabs>
 
 The shared test cases `conformance/auth/login-failure.json` (20 cases, run through the real request path with the
-rate limiter and a provider that is down) hold the two languages to the same callback and failure answers. The Go
+rate limiter and a provider that is down) hold Go, Java and Rust to the same callback and failure answers. The Go
 package tests also cover every id_token rule with its `details.reason`, the authorize URL's parameter order, the RFC
 7636 challenge, the 60-second allowance exactly, key rotation and the once-a-minute read limit under 32 concurrent
 callers.

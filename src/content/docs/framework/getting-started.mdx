@@ -12,7 +12,10 @@ sources:
   - "fw:.mvn/jvm.config"
   - "fw:examples/locks-demo"
   - "fw:go/examples/locks-demo"
-  - "fw:go/go.mod (direct requirements at go/v0.7.0)"
+  - "fw:rust/Cargo.toml"
+  - "fw:rust/rust-toolchain.toml"
+  - "fw:rust/examples/locks-demo"
+  - "fw:go/go.mod (direct requirements at go/v0.8.0)"
   - "fw:go/fw/launch.go, app.go"
   - "fw:go/config/load.go, sections.go"
   - "fw:go/database/database.go, migrations.go"
@@ -54,8 +57,9 @@ all.
 | Redis or Valkey | only the Redis lock, push and rate-limit drivers | optional. Standalone only: no Cluster or Sentinel. Tests use `FW_TEST_REDIS_URL`, then a local `redis-server` or `valkey-server` on `PATH` (Java falls back to Testcontainers if neither is installed; Go fails rather than skipping) |
 | A FlowCatalyst platform | only the [FlowCatalyst module](/framework/flowcatalyst/module/) | optional: the module can be left out |
 
-**You are ready when** `java -version` reports 25 (Java) or `go version` reports 1.27 (Go), and you
-can connect to a PostgreSQL database you are allowed to create tables in.
+**You are ready when** `java -version` reports 25 (Java), `go version` reports 1.27 (Go), or
+`rustc --version` reports 1.98 (Rust), and you can connect to a PostgreSQL database you are allowed
+to create tables in.
 
 ## Depend on the framework
 
@@ -71,7 +75,7 @@ versions are tags with the directory as prefix, resolved by the Go module proxy:
 | Module | Tag | Released | What it is |
 |---|---|---|---|
 | `github.com/flowcatalyst/framework/go` | `go/vX.Y.Z` | **v0.8.0** | the core: `fw`, `config`, `database`, `usecase`, `httpfw`, `locks`, `push`, `auth`, `admin`, `flags`, `protect`, `longrun`, `mcp`, and the rest |
-| `github.com/flowcatalyst/framework/go/ui` | `go/ui/vX.Y.Z` | **v0.9.0** | the optional server-rendered UI (templ, Datastar, i18n) |
+| `github.com/flowcatalyst/framework/go/ui` | `go/ui/vX.Y.Z` | **v0.10.0** | the optional server-rendered UI (templ, Datastar, design tokens & themes, i18n) |
 | `github.com/flowcatalyst/framework/go/flowcatalyst` | `go/flowcatalyst/vX.Y.Z` | **v0.6.0** | the platform integration (client, definition sync, receivers). It is the only module that imports the platform SDK (`github.com/flowcatalyst/go-sdk`) |
 | `github.com/flowcatalyst/framework/go/ui/fwui` | `go/ui/fwui/vX.Y.Z` | **v0.3.0** | wiring between `go/ui`, `httpfw`, `push`, and `longrun` (live views, admin pages, long-run progress) |
 | `github.com/flowcatalyst/framework/go/fwcli` | `go/fwcli/vX.Y.Z` | **v0.4.0** | `fw`, the service scaffolding and skills CLI (`fw new`, `fw skills update`) |
@@ -105,7 +109,7 @@ instead (a role that may `CREATE DATABASE`). The PostgreSQL binaries are unpacke
 
 The Java framework is published to **GitHub Packages** (`https://maven.pkg.github.com/flowcatalyst/framework`)
 by the `publish` workflow whenever a tag `v<major>.<minor>.<patch>` is pushed. The tag sets the
-version of every module, `framework-bom`, and `framework-app-parent`. The latest release is **0.5.0**.
+version of every module, `framework-bom`, and `framework-app-parent`. The latest release is **0.6.0**.
 Use 0.1.1 or later (`v0.1.0` is an incomplete upload and must not be used).
 
 GitHub Packages asks for a token with `read:packages` for Maven reads, even for a public package.
@@ -147,7 +151,7 @@ In GitHub Actions, `actions/setup-java` writes that server entry for you (`serve
 ### Recommended: inherit `framework-app-parent`
 
 The easiest setup inherits `framework-app-parent` (this is what `fw new --lang java` generates). It
-configures Java 25, imports `framework-bom:0.5.0`, enables Error Prone + NullAway + the five
+configures Java 25, imports `framework-bom:0.6.0`, enables Error Prone + NullAway + the five
 `framework-errorprone` compile-time guardrails, and manages Surefire and
 `framework-sql-maven-plugin` so you list only the framework modules you need:
 
@@ -274,19 +278,43 @@ an authentication error. If it cannot, the token or the `github` server entry is
 </TabItem>
 <TabItem label="Rust">
 
-The Rust framework lives in `rust/crates/` of the framework repository (edition 2024, Rust 1.98) and
-is not yet published to crates.io. Depend on the crates you need by path from a checkout of the
-framework repository:
+The Rust framework lives in `rust/crates/` of the framework repository (edition 2024, Rust 1.98,
+pinned by `rust/rust-toolchain.toml`) and is not yet published to crates.io. It ships as 30
+workspace crates covering the full framework surface — depend on the crates you need by path from a
+checkout of the framework repository:
 
-| Crate | What it provides |
-|---|---|
-| `fw-core` | `AppBuilder`, `AppName`, `Boot`, `Running`, `launch`, `Module`, `Declarations`, `MigrationSet`, `Context`, `Ids`, `Clock`, `Secret`, `Health`, `Background`, `Metrics`, `ServiceError` |
-| `fw-db` | `DatabaseModule`, `Databases`, `Db`, `Tx`, `migrations` (`sqlx` PostgreSQL pools + `fw_schema_history`) |
-| `fw-redis` | `RedisModule`, `RedisConnections`, `RedisConnection` (multiplexed `ConnectionManager`) |
-| `fw-locks` | `LocksModule`, `Locks`, `LockStore`, `MemoryLockStore`, `postgres` (`fw_lock`), `redis_store`, `LockGate`, `WithLock` |
-| `fw-objectstore` | `ObjectStores`, `ObjectStore`, `MemoryStore`, `FolderStore`, `S3Store` (AWS SDK for Rust) |
-| `fw-usecase` | `OutboxModule`, `UseCases`, `UseCase`, `Plan`, `Fresh`, `Loaded`, `Valid`, `Authorized`, `Committed`, `Repository`, `OutboxWriter`, `DispatchJob` |
-| `fw-test` | `postgres()`, `redis()`, `PgServer::fresh_database()`, `TestDatabase` (via `FW_TEST_DATABASE_URL` / `FW_TEST_REDIS_URL` or Testcontainers) |
+| Crate | What it provides | Page |
+|---|---|---|
+| `fw-core` | `AppBuilder`, `AppName`, `Boot`, `Running`, `launch`, `Module`, `Declarations`, `MigrationSet`, `Context`, `Ids`, `Clock` (`jiff::Timestamp`), `Secret`, `Health`, `Background`, `Metrics`, `ServiceError` | [Modules and lifecycle](/framework/core/modules-and-lifecycle/) |
+| `fw-db` | `DatabaseModule`, `Databases`, `Db`, `Tx`, `migrations` (`sqlx` PostgreSQL pools, `fw_schema_history`, `PgTimestamptz`/`PgTimestamp`/`PgDate`) | [Database and Redis](/framework/core/database-and-redis/) |
+| `fw-redis` | `RedisModule`, `RedisConnections`, `RedisConnection` (multiplexed `ConnectionManager`) | [Database and Redis](/framework/core/database-and-redis/) |
+| `fw-locks` | `LocksModule`, `Locks`, `LockStore`, `MemoryLockStore`, `postgres` (`fw_lock`), `redis_store`, `LockGate`, `WithLock` | [Locks](/framework/core/locks/) |
+| `fw-objectstore` | `ObjectStores`, `ObjectStore`, `MemoryStore`, `FolderStore`, `S3Store`, signed URLs, streaming, listing, multipart uploads, `routes` | [Object stores](/framework/core/object-stores/) |
+| `fw-usecase` | `OutboxModule`, `UseCases`, `UseCase`, `Plan`, `Fresh`, `Loaded`, `Valid`, `Authorized`, `Committed`, `Repository`, `OutboxWriter`, `DispatchJob` (with durable timers), `ModuleStep` | [Write path](/framework/core/write-path/) |
+| `fw-measure` | Arbitrary-precision `Decimal`, ISO 4217 `Currency`, `Money`, `ExchangeRate`, `Unit`/`UnitRegistry`, `Quantity`, `Packaging`, `UnitPrice`, `ChargeableWeight` | [Money and units](/framework/core/money-and-units/) |
+| `fw-openapi-derive` | `#[derive(ApiSchema)]` proc-macro for OpenAPI 3.1 schema generation | [Typed operations and OpenAPI](/framework/web/typed-operations-and-openapi/) |
+| `fw-http` | Axum HTTP server, `Router`, `OperationSpec`, OpenAPI 3.1 emitter, strict JSON, validation, error envelope, CSRF, CORS, SSE, idempotency, concurrency limits, SPA fallback, strict CSP | [HTTP](/framework/web/http/) |
+| `fw-ratelimit` | GCRA rate limiting with bounded in-memory and Redis drivers, key resolvers, HTTP middleware | [Rate limiting](/framework/web/rate-limiting/) |
+| `fw-httpclient` | Outbound HTTP client with circuit breaker, retries, OAuth2 client-credentials auth, streaming size limits | [HTTP client](/framework/web/http-client/) |
+| `fw-secrets` | `SecretsResolver`, `MemorySecretStore`, `env`/`file` stores, LRU + single-flight + stale-if-error cache, `put` | [Secrets](/framework/core/secrets/) |
+| `fw-client-settings` | Typed per-client settings stored as JSONB in `fw_client_settings` with optimistic locking | [Per-client settings](/framework/core/client-settings/) |
+| `fw-flags` | `BOOL` and closed `ENUM` feature flags with deterministic targeting on memory, PostgreSQL, and Redis stores | [Feature flags](/framework/core/feature-flags/) |
+| `fw-partitions` | `ManagedTable`, `PartitionManager` (day/week/month/year range partitions by TSID, `timestamptz`, or `date`), advisory locks, retention | [Partitioned tables](/framework/core/partitions/) |
+| `fw-auth` | OIDC relying party, AES-256-GCM cookies, memory/cookie/Postgres/Redis session stores, RS256 JWKS, RFC 9449 DPoP ES256 field workers, `AuthService::gate_clients` | [Sessions and login](/framework/web/sessions-and-login/) |
+| `fw-admin` | Admin shell skeleton, navigation, about, config inspection, operators-only partitions and flags sections | [Admin](/framework/web/admin/) |
+| `fw-flowcatalyst` | `PlatformClient`, definition sync, signed webhook receivers (`Receivers`, `on_dispatch_named`, `deliver_to`, once-delivery), platform secrets, platform admin sections | [FlowCatalyst module](/framework/flowcatalyst/module/) |
+| `fw-push` | Real-time SSE `PushHub` (`watch` with `on_open`), Ed25519 tickets/JWKS, topic rules, partitioned `PostgresPushLog`, Redis push log | [Push](/framework/web/push/) |
+| `fw-i18n` | Flat JSON catalogs, layered BCP-47 lookup, CLDR plurals (`en`/`af`/`zu`), `Accept-Language` resolution | [Languages (i18n)](/framework/ui/i18n/) |
+| `fw-ui` | Server-rendered HTML UI kit (all 100 components / 382 fixtures), Datastar 1.0 SSE adapter, `theme` (164 design tokens & `/fw-ui/client/theme.css`), GFM Markdown + sanitizer, CSP, flash cookies, embedded assets, `PushLive` bridge | [UI overview](/framework/ui/overview/) |
+| `fw-trace` | W3C Trace Context (`parse_traceparent`), task-local spans (`start`/`traced`), `TracingModule`, `OtlpHttpExporter`, `sql_span_name`, `log_fields`, `TRACING_CAPTURE_KEY` | [Tracing and logging](/framework/core/tracing-and-logging/) |
+| `fw-protect` | Per-client field-level encryption (`ProtectedField`, `ProtectedValue`, `Protector`), HKDF blind indexes, key rotation, cryptographic erasure | [Data protection](/framework/core/data-protection/) |
+| `fw-mcp` | MCP JSON-RPC 2.0 server over typed operations (`McpTool::for_operation`, `McpServer`, RFC 8707 resource indicators) | [MCP tools](/framework/web/mcp-tools/) |
+| `fw-longrun` | Partitioned durable multi-step long-running operations (`Kind`, `LongRuns::start`, `StepContext`/`StepOutcome`, `serve_long_runs`, `LongRunTestPlatform`) | [Long-running operations](/framework/core/long-running-operations/) |
+| `fw-client-lifecycle` | Client onboarding, suspension, export, and offboarding (`ClientRegistry`, `ClientGate`, hooks, `Kept`, `serve_client_lifecycle`, `ClientLifecycleTestPlatform`) | [Client lifecycle](/framework/core/client-lifecycle/) |
+| `fw-mail` | Platform-mediated outbound transactional mail (pending platform release) | — |
+| `fw-doclinks` | Partitioned short-lived bearer document download links over object stores (pending platform release) | — |
+| `fw-metering` | Per-client usage metering and advisory quota checks (pending platform release) | — |
+| `fw-test` | `postgres()`, `redis()`, `PgServer::fresh_database()`, `TestDatabase` (via `FW_TEST_DATABASE_URL` / `FW_TEST_REDIS_URL` or Testcontainers) | [Testing](/framework/testing/testing/) |
 
 ```toml
 [dependencies]
@@ -295,12 +323,16 @@ fw-db = { path = "../framework/rust/crates/fw-db" }
 fw-locks = { path = "../framework/rust/crates/fw-locks", features = ["postgres", "redis"] }
 fw-redis = { path = "../framework/rust/crates/fw-redis" }
 fw-usecase = { path = "../framework/rust/crates/fw-usecase" }
+fw-http = { path = "../framework/rust/crates/fw-http" }
+fw-flowcatalyst = { path = "../framework/rust/crates/fw-flowcatalyst" }
 
 [dev-dependencies]
 fw-test = { path = "../framework/rust/crates/fw-test" }
 ```
 
-HTTP, UI and FlowCatalyst integration crates are still ahead; see [Framework status](/framework/status/).
+The workspace enforces `#![deny(unsafe_code)]`, strict Clippy lints (`unwrap_used`, `expect_used`,
+`panic`, `await_holding_lock`, `wildcard_enum_match_arm`), and checked SQL via `sqlx` macros plus
+`cargo fw sql prepare|check` (from `rust/tools/cargo-fw`). See [Framework status](/framework/status/).
 
 **It worked when** `cargo check` compiles a binary importing `fw_core`.
 
@@ -309,7 +341,7 @@ HTTP, UI and FlowCatalyst integration crates are still ahead; see [Framework sta
 
 ## The smallest application
 
-An application declares what it uses and then starts. Both Go and Java follow the same linear
+An application declares what it uses and then starts. Go, Java and Rust all follow the same linear
 **Declare -> Build** shape: declare each capability on the `App`, then construct your services in one
 build function that receives a `Boot`. Nothing is found by scanning and there is no DI container: if a
 capability is not declared and built here, the application does not have it.
@@ -465,8 +497,8 @@ without Redis leaves out `redisfw.Declare` / `redisfw.Connect` (Go) or `RedisCon
 
 ### The configuration it reads
 
-Both read `config/application.yaml` (changed with `fw.WithConfigDir` in Go or
-`AppOptions.builder().configDirectory(...)` in Java). The file holds the values that are the same in
+All three read `config/application.yaml` (changed with `fw.WithConfigDir` in Go,
+`AppOptions.builder().configDirectory(...)` in Java, or `AppBuilder::config_dir(...)` in Rust). The file holds the values that are the same in
 every environment; each deployment overrides what differs through the environment, so the same build
 runs everywhere. Every value can be overridden by the environment variable named after its path, for
 example `DATABASE_INSTANCES_MAIN_URL`. Keep the password out of the file: use
@@ -484,7 +516,7 @@ database:
       migrate: true
 ```
 
-The same JDBC-style URL is used by both languages. `migrate: true` runs the application's migrations
+The same JDBC-style URL is used by all three languages. `migrate: true` runs the application's migrations
 on this instance at start-up. The locks demo also configures a Redis instance
 (`redis.instances.default.url`, overridden by `REDIS_INSTANCES_DEFAULT_URL`). Configuration sources,
 their order and the full rules are on [Configuration](/framework/core/config/).
@@ -492,8 +524,8 @@ their order and the full rules are on [Configuration](/framework/core/config/).
 ## When something goes wrong
 
 The framework checks configuration and wiring before it does any work, and it reports **every** problem
-it found in one message, not only the first. A configuration failure looks like this in both
-languages (the format is shared and tested in both):
+it found in one message, not only the first. A configuration failure looks like this in all three
+languages (the format is shared and tested in all three):
 
 ```
 Application failed to start: 1 problem
@@ -568,13 +600,14 @@ Prone entirely — an application is not required to run it. (In Go, `fwvet` and
 
 ## Next
 
-- To start a real service in Go or Java, [`fw new`](/framework/new-service/) writes one with an
+- To start a real service in Go, Java or Rust, [`fw new`](/framework/new-service/) writes one with an
   aggregate, an API, the platform, tests, CI and the agent skills, ready to run.
 - [Modules and lifecycle](/framework/core/modules-and-lifecycle/) and
   [Configuration](/framework/core/config/) explain what you just wrote.
 - The framework's examples are complete services to read: `examples/locks-demo` (database, Redis and
   memory lock stores and a `config/application.yaml`) and `examples/orders-demo` (an aggregate with
   lines, three use cases, optimistic locking, checked SQL, and a test that exercises all of it against
-  PostgreSQL), each with a Go counterpart under `go/examples/` or `go/flowcatalyst/examples/`.
+  PostgreSQL), each with Go counterparts under `go/examples/` or `go/flowcatalyst/examples/` and Rust
+  counterparts under `rust/examples/`.
 - [Your first service on the framework](/start/first-service/) adds a use case, a typed operation
   and a receiver; the [orders tutorial](/framework/tutorials/orders/) goes all the way.

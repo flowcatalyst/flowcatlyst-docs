@@ -14,6 +14,15 @@ sources:
   - "fw:docs/contracts/resilience.md"
   - "fw:go/httpfw/errors.go"
   - "fw:go/httpfw/dispatcher.go"
+  - "fw:rust/crates/fw-http/src/lib.rs"
+  - "fw:rust/crates/fw-http/src/router.rs"
+  - "fw:rust/crates/fw-http/src/error.rs"
+  - "fw:rust/crates/fw-http/src/validate.rs"
+  - "fw:rust/crates/fw-http/src/json.rs"
+  - "fw:rust/crates/fw-http/src/csrf.rs"
+  - "fw:rust/crates/fw-http/src/cors.rs"
+  - "fw:rust/crates/fw-http/src/sse.rs"
+  - "fw:rust/crates/fw-http/src/idempotency.rs"
 ---
 
 import { TabItem } from '@astrojs/starlight/components';
@@ -28,9 +37,9 @@ error envelope for every failure, strict JSON decoding and validation, body limi
 access logs and metrics, CORS, `Idempotency-Key`, server-sent events, health endpoints and a graceful
 shutdown.
 
-The HTTP layer is the same contract in two implementations: Java (`framework-http`, running **Vert.x 5**
-on Netty event loops with virtual threads) and Go (package `httpfw` on
-`net/http` and `encoding/json/v2`). The behaviour a client sees is identical. The normative text is the [HTTP
+The HTTP layer is the same contract across three implementations: Go (package `httpfw` on
+`net/http` and `encoding/json/v2`), Java (`framework-http`, running **Vert.x 5**
+on Netty event loops with virtual threads), and Rust (crate `fw-http` on `hyper`, `axum::body::Body`, and `tokio`). The behaviour a client sees is identical. The normative text is the [HTTP
 specification](/framework/specs/http/); typed operations and the OpenAPI document are on [their own
 page](/framework/web/typed-operations-and-openapi/).
 
@@ -62,7 +71,7 @@ what the endpoint is for:
 | The browser application itself | The [SPA fallback](/framework/web/static-assets-and-spa/) | It serves the built files with the right caching and security headers, and never answers an API path with HTML |
 | Receiving the platform's events and dispatch jobs | [Receivers](/framework/flowcatalyst/receivers/) | The framework mounts the dispatch endpoints and checks the platform's signature for you |
 | Live updates to browsers or devices | [Push](/framework/web/push/), or a framework [event stream](#server-sent-events) from your own log | Push publishes in the same transaction as the change and handles fan-out across replicas |
-| A file download, a feed, or anything that is not JSON | A plain route answering `Response.bytes`, `text` or a stream (Java), or writing to the `http.ResponseWriter` (Go) | The document describes JSON operations only |
+| A file download, a feed, or anything that is not JSON | A plain route answering `Response.bytes`, `text` or a stream (Java), writing to `http.ResponseWriter` (Go), or returning `bytes_response` / `Response<Body>` (Rust) | The document describes JSON operations only |
 
 Write a plain route for anything else that is not a JSON API: a webhook from a third party that sends
 another format, a redirect, a small internal endpoint. Everything on this page (the error envelope, the
@@ -181,6 +190,35 @@ public void boot(App app) {
 started listening throws `IllegalStateException`.
 
 </TabItem>
+<TabItem label="Rust">
+
+Build routes, middleware, OpenAPI operations, and an optional SPA on `fw_http::Router`, compile it into an immutable `Dispatcher` with `router.build(config)`, and serve it over a `tokio::net::TcpListener`:
+
+```rust
+use fw_http::{DispatcherConfig, Router, Spa, SpaOptions};
+use tokio::net::TcpListener;
+
+let mut router = Router::new();
+router.context_resolver(auth_resolver);
+router.spa(Spa::from_dir(Path::new("web/dist"), SpaOptions::default())?, "web");
+// register routes and typed operations...
+
+let dispatcher = router.build(DispatcherConfig {
+    environment: environment.clone(),
+    health: Some(boot.health().clone()),
+    metrics: Some(boot.metrics().clone()),
+    drain: Some(drain.clone()),
+    unavailability: Some(boot.unavailability().clone()),
+    ..DispatcherConfig::default()
+})?;
+
+let listener = TcpListener::bind("0.0.0.0:8080").await?;
+dispatcher.serve(listener, drain).await?;
+```
+
+`router.build(config)` reports all start-up problems together as `Err(Vec<String>)` (invalid patterns, duplicate route shapes, missing `ResourceResolver` for `for_resource`, OpenAPI schema/operation problems, and SPA mount errors). Because `build` consumes `Router`, routes cannot be mutated after serving starts.
+
+</TabItem>
 </LangTabs>
 
 ## Routes
@@ -215,10 +253,32 @@ routes.add(Method.PUT, "/orders/{id}", handler, RouteOptions.requiresContext());
 `Handler` is `Response handle(Request request) throws Exception`.
 
 </TabItem>
+<TabItem label="Rust">
+
+```rust
+use std::sync::Arc;
+use fw_http::{RouteOptions, Router};
+use http::Method;
+
+let mut router = Router::new();
+router.get("/orders/{id}", Arc::new(|req| Box::pin(show(req))));
+router.post("/orders", Arc::new(|req| Box::pin(create(req))));
+router.route(
+    Method::PUT,
+    "/orders/{id}",
+    Arc::new(|req| Box::pin(update(req))),
+    RouteOptions::new().require_context().with_middleware(rate_limit),
+);
+router.use_middleware(access_audit); // global middleware
+```
+
+`get`, `post`, `put`, `patch`, and `delete` register public routes; `route(method, pattern, handler, options)` registers with `RouteOptions` (`require_context()`, `require_permission(perm)`, `operators_only()`, `for_resource(uri)`, `open_to_held_clients()`, `with_middleware(mw)`, `max_body_bytes`, `accept_forms`). A `HandlerFn` is `Arc<dyn Fn(Request) -> BoxFuture<'static, HandlerResult> + Send + Sync>`. Read path parameters with `req.path_param("id")`.
+
+</TabItem>
 </LangTabs>
 
 The matching rules are deliberately simple, so you can tell from the patterns alone which route answers a
-path, and they are the same in both languages:
+path, and they are the same across Go, Java and Rust:
 
 - Methods: `GET HEAD POST PUT PATCH DELETE OPTIONS`. `HEAD` is answered from `GET`, with the body dropped
   (Go sends the length the body would have had), unless a `HEAD` route exists.
@@ -243,7 +303,7 @@ is none), never the path. See [background work and metrics](/framework/core/back
 
 ## Request and response
 
-A handler reads what it needs from the request and returns (Java) or writes (Go) a response. Reading a body
+A handler reads what it needs from the request and returns (Java, Rust) or writes (Go) a response. Reading a body
 is always bounded by the body limit, and JSON is decoded strictly.
 
 <LangTabs>
@@ -303,6 +363,28 @@ JSON is Jackson 3 and strict. Header names and values containing CR or LF fail w
 `IllegalArgumentException`.
 
 </TabItem>
+<TabItem label="Rust">
+
+`fw_http::Request` carries `method`, `raw_path`, `query`, `headers: HeaderMap`, `body: Bytes`, `remote_addr`, `correlation_id`, `accept_forms`, and `open_to_held_clients`, with helpers:
+
+- `req.path_param(name)` — extracted path parameter
+- `req.query_param(name)`, `req.query_param_all(name)`, `req.query_pairs()` — percent-decoded query parameters
+- `req.context()` — `Option<&Context>` populated by the resolver on routes requiring context
+- `req.insert_ext(val)` / `req.ext::<T>()` — typed per-request extensions for middleware
+- `req.json::<T>()` — strict JSON decoding via `fw_http::decode_json` (`415` unless `application/json` or `application/*+json`, `400` on empty/malformed/mismatched body without echoing values)
+
+Build responses with `fw_http::{json_response, bytes_response, no_content_response}` (or `http::Response<axum::body::Body>`):
+
+```rust
+use fw_http::{bytes_response, json_response, no_content_response};
+use http::StatusCode;
+
+json_response(StatusCode::CREATED, &created_order)?;
+bytes_response(StatusCode::OK, "text/plain; charset=utf-8", b"pong".to_vec())?;
+Ok(no_content_response())
+```
+
+</TabItem>
 </LangTabs>
 
 ## Validation
@@ -347,6 +429,29 @@ routes.post("/orders", request -> {
 - `Rules`: `notNull`, `notBlank`, `minLength`, `maxLength`, `pattern`, `range`, `size`, `oneOf`, `each(rule)`
   (path `tags[2]`), `valid(validator)` and `custom(code, message, predicate)`. A rule other than
   `notNull`/`notBlank` passes on a null value; absence is `notNull`'s job.
+
+</TabItem>
+<TabItem label="Rust">
+
+`fw_http::validate::Validator<T>` defines rules as data next to the request struct, collecting all violations at runtime and describing the same constraints for OpenAPI 3.1 emission:
+
+```rust
+use fw_http::validate::{Validator, max_length, not_blank};
+
+#[derive(serde::Deserialize)]
+struct PlaceOrderBody {
+    customer: String,
+}
+
+let validator = Validator::<PlaceOrderBody>::builder()
+    .string_field("customer", |b| b.customer.as_str(), vec![not_blank(), max_length(100)])
+    .build();
+
+let body: PlaceOrderBody = req.json()?;
+validator.check(&body)?; // returns Err(HttpError::validation(...)) with field details
+```
+
+`ValidatorBuilder<T>` provides `string_field`, `opt_string_field`, `field`, and `opt_field` (optional fields run rules only when `Some`). Built-in rules in `fw_http::validate`: `not_null`, `not_blank`, `min_length`, `max_length` (UTF-16 code units, matching Java/JSON Schema), `pattern`, `range_i32`, `range_i64`, `range_f64`, `size`, `one_of_str`, `each_str`, `nested`, `each_valid`, and `custom`.
 
 </TabItem>
 </LangTabs>
@@ -427,6 +532,21 @@ A failure that some module recognises as "a service this request needs is unavai
 UNAVAILABLE` with `Retry-After` (whole seconds, at least 1) instead of `500`, its cause logged at `WARN`. Modules
 register a detector with `Unavailability` (in `framework-core`); the HTTP client module registers one for the
 circuit breaker's `CIRCUIT_OPEN` (see [the HTTP client](/framework/web/http-client/#circuit-breaker)).
+
+</TabItem>
+<TabItem label="Rust">
+
+Handlers return `HandlerResult` (`Result<Response<Body>, HttpError>`). Construct expected errors with `HttpError` constructors or convert any `fw_core::ServiceError` (including `fw_usecase` errors):
+
+```rust
+use fw_http::{HttpError, map_service_error};
+
+Err(HttpError::conflict("TAKEN", "That name is taken."))
+Err(HttpError::not_found("There is no such order."))
+Err(map_service_error(use_case_err)) // or HttpError::from_service_error(&err)
+```
+
+`HttpError` constructors: `new(status, code, message)`, `validation`, `unauthenticated`, `forbidden`, `not_found`, `method_not_allowed`, `conflict`, `payload_too_large`, `unsupported_media_type`, `rate_limited`, `unavailable`, and `internal`, with `.with_details(...)` and `.with_header(name, value)`. `fw_http::error_to_response(err, unavailability)` maps `HttpError`, `ServiceError`, and any error matched by `fw_core::Unavailability` (for example `fw_httpclient::ClientError` when a circuit is open) to `503 UNAVAILABLE` with `Retry-After`, and falls back to `500 INTERNAL` without leaking cause text.
 
 </TabItem>
 </LangTabs>
@@ -519,6 +639,25 @@ routes.get(
 
 An error type of your own that logs itself can say so by overriding `ServiceError.reported()`, and the error mapping
 then does not log it again.
+
+</TabItem>
+<TabItem label="Rust">
+
+```rust
+router.post(
+    "/orders/{id}/cancel",
+    Arc::new(|_req| {
+        Box::pin(async {
+            Err(HttpError::conflict(
+                "ORDER_NOT_OPEN",
+                "The order is cancelled and cannot change.",
+            ))
+        })
+    }),
+);
+```
+
+Expected `HttpError` outcomes return the JSON error envelope directly while `Dispatcher` records structured `tracing` fields (`correlation_id`, `method`, route pattern, status); internal causes are never echoed in `500 INTERNAL` responses.
 
 </TabItem>
 </LangTabs>
@@ -621,6 +760,32 @@ routes.use(
 ones. A middleware may short-circuit by returning without calling `next`.
 
 </TabItem>
+<TabItem label="Rust">
+
+`fw_http::Middleware` is `Arc<dyn Fn(Request, Next) -> BoxFuture<'static, HandlerResult> + Send + Sync>`:
+
+```rust
+use std::sync::Arc;
+use fw_http::{Middleware, RouteOptions, apply_security_headers};
+
+let security: Middleware = Arc::new(|req, next| {
+    Box::pin(async move {
+        let mut resp = next(req).await?;
+        apply_security_headers(resp.headers_mut(), None); // baseline CSP + security headers
+        Ok(resp)
+    })
+});
+
+router.use_middleware(security); // global (skipped for /health/* and /metrics)
+router.route(
+    http::Method::GET,
+    "/export",
+    handler,
+    RouteOptions::new().with_middleware(rate_limit),
+);
+```
+
+</TabItem>
 </LangTabs>
 
 Choose between global and route middleware by what the middleware needs. Global middleware runs before routing,
@@ -659,6 +824,19 @@ routes.bind(NOTE, r -> Outcome.ok(new Echo(r.body().text().length())), RouteOpti
 ```
 
 </TabItem>
+<TabItem label="Rust">
+
+```rust
+let opts = RouteOptions {
+    max_body_bytes: Some(200),
+    ..RouteOptions::default()
+};
+router.route(http::Method::POST, "/photo", handler, opts);
+```
+
+In `fw-http`, `DispatcherConfig::default()` sets `max_body_bytes` to `DEFAULT_MAX_BODY_BYTES` (`1 MiB`), which you can adjust globally on `DispatcherConfig` or per route via `RouteOptions::max_body_bytes`.
+
+</TabItem>
 </LangTabs>
 
 The limit applies once the route is matched: a declared `Content-Length` over it is `413 PAYLOAD_TOO_LARGE`
@@ -674,10 +852,13 @@ A route declared as requiring a context gets its `Context` from a **context reso
 UNAUTHENTICATED` error when it cannot resolve. Start-up fails, naming the route, if any route requires a
 context and no resolver was provided. In Java the resolver is a service you provide, `Context resolve(Request
 request) throws Exception`; in Go it is the `ContextResolver` given to `NewServer` (`httpfw.WithResolver`), and a
-route gets a context when it is registered with `HandleContext` or `RequiresContext()`. In Go the framework then
+route gets a context when it is registered with `HandleContext` or `RequiresContext()`; in Rust it is the
+`ContextResolver` set on `router.context_resolver(resolver)` (plus `router.resource_resolver(...)` for RFC 8707
+`RouteOptions::for_resource` routes and `router.client_gate(...)` for held-client gating), and routes opt in with
+`RouteOptions::new().require_context()`, `.require_permission(perm)`, or `.operators_only()`. In Go the framework then
 replaces the context's correlation id with the request's.
 
-The framework's resolver is the auth capability (`Auth` in Java, package `auth` in Go): every context route
+The framework's resolver is the auth capability (`Auth` in Java, package `auth` in Go, crate `fw-auth` in Rust): every context route
 is authenticated by the session cookie or a platform bearer token, with CSRF rules for cookie requests and a
 `302` to `/auth/login` for HTML navigations. See [sessions and login](/framework/web/sessions-and-login/). A
 placeholder resolver of your own is fine in tests; see [context](/framework/core/context/).
@@ -694,7 +875,7 @@ characters, control characters replaced). The full rules are in [sessions and
 login](/framework/web/sessions-and-login/); the session module applies the guard itself.
 
 A route that [server-rendered pages](/framework/ui/server-rendered/) post native forms to is declared as a
-**form route**: `RouteOptions.acceptForms()` in Java, `httpfw.AcceptForms()` in Go. The guard then also accepts
+**form route**: `RouteOptions.acceptForms()` in Java, `httpfw.AcceptForms()` in Go, or `RouteOptions { accept_forms: true, ..RouteOptions::default() }` in Rust. The guard then also accepts
 `application/x-www-form-urlencoded` and `multipart/form-data` on it, after the same provenance checks, which
 still run first: a form post without `Sec-Fetch-Site: same-origin` or `none`, or a matching `Origin`, is `403`.
 Every other route keeps the JSON-only rule, `text/plain` or a missing content type is still `415` on a form route,
@@ -725,6 +906,27 @@ rt.Handle("POST /signup", signup, httpfw.With(httpfw.PublicFormGuard(base).Middl
 `RouteOptions` into one. `Request.acceptsForms()` tells whether the matched route was declared so.
 
 </TabItem>
+<TabItem label="Rust">
+
+```rust
+use fw_http::{CsrfGuard, RouteOptions};
+use url::Url;
+
+let form_opts = RouteOptions {
+    require_context: true,
+    accept_forms: true,
+    ..RouteOptions::default()
+};
+router.route(http::Method::POST, "/orders", create_order, form_opts);
+
+// Direct guard usage:
+let base = Url::parse("https://app.example.com")?;
+let sessions_guard = CsrfGuard::sessions_guard(&base);
+let public_guard = CsrfGuard::public_form_guard(&base);
+sessions_guard.check(&req.method, &req.raw_path, &req.headers, req.body.len(), req.accept_forms)?;
+```
+
+</TabItem>
 </LangTabs>
 
 ## Server-sent events
@@ -739,7 +941,7 @@ to serve them directly. For updates that follow changes to your data, across rep
 for who may listen, use [push](/framework/web/push/) instead; for server-rendered pages, see the [Datastar
 helpers](#datastar).
 
-Both languages serve `text/event-stream` routes with heartbeats, `Last-Event-ID` replay from the application's
+All three languages serve `text/event-stream` routes with heartbeats, `Last-Event-ID` replay from the application's
 own log, and an end on shutdown before the drain.
 
 <LangTabs>
@@ -778,6 +980,27 @@ The replay is asked for pages with `Replay.after(lastId, 1000)`; `serve(request,
 live. A stream ends when the client goes, when it falls more than 256 events behind (`EventStreams.BUFFER`; it is
 sent what it held and reconnects with its last id), when the replay throws (logged at WARN), and when `closeAll()`
 runs, which the HTTP module registers with `HttpServer.beforeDrain`. A stream opened after `closeAll` ends at once.
+
+</TabItem>
+<TabItem label="Rust">
+
+In `fw-http`, parse `Last-Event-ID` (or `?lastEventId=`) with `parse_last_event_id` and return `serve_sse`:
+
+```rust
+use fw_http::{SseEvent, SseOptions, parse_last_event_id, serve_sse};
+use tokio::sync::mpsc;
+
+let last_id = parse_last_event_id(&req.headers, req.query.as_deref());
+let (tx, rx) = mpsc::channel::<SseEvent>(64);
+// subscribe tx to your live source first, then stream:
+let resp = serve_sse(last_id, rx, SseOptions {
+    replay: Some(Box::new(move |after, limit| Box::pin(load_after(after, limit)))),
+    drain: Some(drain.clone()),
+    ..SseOptions::default()
+});
+```
+
+Defaults: `DEFAULT_REPLAY_LIMIT` (`1000`), `DEFAULT_HEARTBEAT` (`25s`), `DEFAULT_RETRY` (`3s`). `SseEvent::new(event_type, data)` omits `id:`; `SseEvent::with_id(id, event_type, data)` sets it and deduplicates against replayed events. The stream ends cleanly when `live` closes, the client disconnects, or `opts.drain` fires.
 
 </TabItem>
 </LangTabs>
@@ -854,6 +1077,30 @@ Middleware<Request, Response> once =
 ```
 
 </TabItem>
+<TabItem label="Rust">
+
+```rust
+use std::sync::Arc;
+use fw_http::{
+    IdempotencyConfig, MemoryIdempotencyStore, RouteOptions, idempotency_middleware,
+};
+#[cfg(feature = "postgres")]
+use fw_http::PostgresIdempotencyStore;
+
+let store = Arc::new(PostgresIdempotencyStore::new(db.clone())); // or MemoryIdempotencyStore::new()
+let once = idempotency_middleware(store, IdempotencyConfig::default(), None);
+
+router.route(
+    http::Method::POST,
+    "/claims",
+    handler,
+    RouteOptions::new().require_context().with_middleware(once),
+);
+```
+
+`PostgresIdempotencyStore` is enabled by the `postgres` feature on `fw-http` and uses the `fw_idempotency_keys` table (`fw_http::idempotency::MIGRATION_V0001`). `IdempotencyConfig::default()` uses `DEFAULT_RETENTION` (24 h), `DEFAULT_WAIT` (10 s), and `DEFAULT_IN_FLIGHT_TIMEOUT` (5 m).
+
+</TabItem>
 </LangTabs>
 
 | Request | Answer |
@@ -898,7 +1145,7 @@ do **not** need it for the SPA the application serves itself, which is on the sa
 only for a browser application hosted on another origin that calls your API with a bearer token.
 
 Off by default. Setting `http.cors.allowed-origins` turns it on for every response. In Java,
-`Routes.cors(CorsPolicy)` installs a policy in code instead; there is one per application.
+`Routes.cors(CorsPolicy)` installs a policy in code instead; in Rust, construct `fw_http::Cors::new(origins, methods, headers, exposed, max_age)?` and pass it on `DispatcherConfig::cors`. There is one per application.
 
 | Setting | Default |
 |---|---|
@@ -931,7 +1178,7 @@ Datastar is the browser library the [server-rendered UI](/framework/ui/server-re
 state (signals) to the server, and the server answers with a stream of HTML patches and signal updates. For
 server-driven pages, the framework follows the Datastar 1.0 SDK wire format (HTTP specification section 10).
 In Java it is `io.flowcatalyst.framework.http.datastar`; in Go it is package `ds` in the [`go/ui`
-module](/framework/ui/server-rendered/#datastar-helpers).
+module](/framework/ui/server-rendered/#datastar-helpers); in Rust `fw-http` provides `datastar_patch_elements(selector, DatastarPatchMode, html)` and `datastar_patch_signals(signals_json, only_if_missing)` returning `SseEvent` values for `serve_sse`.
 
 ```java
 routes.get(
@@ -1006,7 +1253,7 @@ Registered by the module, with no authentication and no context.
 {"status":"DEGRADED","checks":{"platform":{"status":"DOWN","reason":"IllegalStateException: platform unreachable","informational":true},"good":{"status":"UP"}}}
 ```
 
-Add your own checks with the application's health registry (`app.health().add(name, check)` in Java); see
+Add your own checks with the application's health registry (`app.health().add(name, check)` in Java, `boot.health().add(name, criticality, check)` in Rust); see
 [modules and lifecycle](/framework/core/modules-and-lifecycle/). Make a check critical only when the replica really cannot
 serve without the thing it checks. A dependency that other replicas share (another service, the platform) is
 better informational: if it is down for one replica it is down for all, and taking them all out of the load
@@ -1086,6 +1333,22 @@ server.beforeDrain(
 ```
 
 </TabItem>
+<TabItem label="Rust">
+
+Pass a shared `fw_core::DrainSignal` into `DispatcherConfig::drain`, `Dispatcher::serve(listener, drain)`, and any long-lived `SseOptions::drain`:
+
+```rust
+let drain = DrainSignal::new();
+let disp = router.build(DispatcherConfig {
+    drain: Some(drain.clone()),
+    ..DispatcherConfig::default()
+})?;
+// On shutdown signal: drain.trigger();
+// Dispatcher stops accepting new connections and rejects new non-health requests with 503 UNAVAILABLE.
+disp.serve(listener, drain).await?;
+```
+
+</TabItem>
 </LangTabs>
 
 ## Testing
@@ -1112,6 +1375,31 @@ TestResponse response = TestClient.of(routes).get("/ping").header("X-Correlation
 
 `TestClient.of(routes, resolver)` supplies a context resolver. `TestResponse` has `status()`, `header(name)`,
 `body()`, `json(Class)` and `tree()`.
+
+</TabItem>
+<TabItem label="Rust">
+
+`fw_http::TestClient` runs the compiled `Dispatcher` in-process without opening a socket:
+
+```rust
+use std::sync::Arc;
+use fw_http::{DispatcherConfig, Request, Router, TestClient, bytes_response};
+use http::{HeaderValue, Method, StatusCode};
+
+let mut router = Router::new();
+router.get("/ping", Arc::new(|_| Box::pin(async {
+    bytes_response(StatusCode::OK, "text/plain; charset=utf-8", b"pong".to_vec())
+})));
+let client = TestClient::new(router.build(DispatcherConfig::default()).unwrap());
+
+let mut req = Request::new(Method::GET, "/ping");
+req.headers.insert("x-correlation-id", HeaderValue::from_static("t-1"));
+let resp = client.send(req).await;
+assert_eq!(resp.status, 200);
+assert_eq!(resp.text(), "pong");
+```
+
+`TestClient` also offers `.get(uri)` and `.post_json(uri, &body)`; `TestResponse` exposes `status`, `headers`, `body`, `.header(name)`, `.text()`, and `.json::<T>()`.
 
 </TabItem>
 </LangTabs>
@@ -1168,6 +1456,18 @@ See [testing](/framework/testing/testing/).
 | Errors | `HttpErrors.of(serviceError)`, `HttpException`, `ValidationException` | Return or throw structured error envelopes |
 | Middleware & Limits | `RouteOptions.none().with(mw)`, `.maxBodyBytes(n)`, `.acceptForms()`, `http.beforeDrain(fn)` | Route middleware, body limits, form routes, and graceful drain hooks |
 | Testing | `http.testClient()` / `TestClient.of(routes[, resolver])` / `TestResponse` | Drive routes in-process without binding a socket |
+
+</TabItem>
+<TabItem label="Rust">
+
+| Group | Symbol | Purpose |
+|---|---|---|
+| Build & Serve | `Router::new()`, `router.build(DispatcherConfig)`, `Dispatcher::serve(listener, drain)` (`fw-http`) | Compile routes, OpenAPI specs, SPA, and middleware into a hyper/tokio server |
+| Routes & Ops | `router.get/post/put/patch/delete`, `router.route(...)`, `router.operation(spec, handler, opts)` | Register plain routes and typed operations with `RouteOptions` |
+| Request & Response | `req.json::<T>()`, `req.path_param`, `req.context()`, `json_response`, `bytes_response`, `no_content_response` | Strictly decode JSON bodies, inspect context, and construct responses |
+| Validation & Errors | `validate::Validator<T>`, `HttpError`, `map_service_error`, `error_to_response` | Declarative field validation and structured JSON error envelopes |
+| Guards & Streaming | `CsrfGuard`, `Cors`, `serve_sse`, `idempotency_middleware`, `ConcurrencyLimiter` | CSRF provenance, CORS, SSE/Datastar streams, `Idempotency-Key`, concurrency |
+| Testing | `TestClient::new(dispatcher)` / `TestResponse` | Drive the full HTTP pipeline in-process without binding a socket |
 
 </TabItem>
 </LangTabs>

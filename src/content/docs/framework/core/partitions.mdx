@@ -1,12 +1,22 @@
 ---
 title: "Partitioned tables"
-description: "Range-partitioned tables whose partitions are created ahead of time and dropped whole or archived to an object store first: the key, the interval, retention, the health check, backfills, the status read and the operators-only admin section. Go and Java."
+description: "Range-partitioned tables whose partitions are created ahead of time and dropped whole or archived to an object store first: the key, the interval, retention, the health check, backfills, the status read and the operators-only admin section. Go, Java, and Rust."
 sources:
   - "fw:docs/contracts/partitions.md"
   - "fw:go/partitions"
   - "fw:go/partitions/partitionsadmin"
   - "fw:framework-data/src/main/java/io/flowcatalyst/framework/partitions"
   - "fw:framework-data/src/main/java/io/flowcatalyst/framework/partitions/admin"
+  - "fw:rust/crates/fw-partitions/src/lib.rs"
+  - "fw:rust/crates/fw-partitions/src/bounds.rs"
+  - "fw:rust/crates/fw-partitions/src/manager.rs"
+  - "fw:rust/crates/fw-partitions/migrations/V0001__create_partition_archives_table.sql"
+  - "fw:rust/crates/fw-partitions/migrations/V0002__create_partition_passes_table.sql"
+  - "fw:rust/crates/fw-partitions/migrations/V0003__add_partition_pass_trigger.sql"
+  - "fw:rust/crates/fw-admin/src/partitions.rs"
+  - "fw:rust/crates/fw-push/src/log.rs"
+  - "fw:rust/crates/fw-longrun/src/module.rs"
+  - "fw:rust/conformance/tests/partitions.rs"
   - "fw:conformance/partitions/bounds.json"
   - "fw:conformance/admin/partitions.json"
 ---
@@ -14,10 +24,13 @@ sources:
 import { TabItem } from '@astrojs/starlight/components';
 import LangTabs from '../../../../components/LangTabs.astro';
 
-:::note[Go and Java]
-Partition management is built in Go (package `partitions`) and in Java (`Partitions` and
-`PartitionsAdmin` in `framework-data`). The two behave the same: partition
-names, bounds, DDL, tables, health check and metric names are identical. PostgreSQL only: the framework's database layer is
+:::note[Go, Java, and Rust]
+Partition management is built in Go (package `partitions`), in Java (`Partitions` and
+`PartitionsAdmin` in `framework-data`), and in Rust (`fw-partitions` with `PartitionManager` and
+`ManagedTable`, plus `fw-admin`'s `register_partitions_section`). Partition names, bounds, advisory
+lock keys, DDL, migrations (`V0001`–`V0003`), and `fw_partition_passes` are identical across all three.
+Object-store archiving (`ArchiveThenDropAfter`) is built in Go and Java; Rust `PartitionManager`
+currently performs ensure + drop retention. PostgreSQL only: the framework's database layer is
 PostgreSQL only and MySQL is not supported.
 :::
 
@@ -33,7 +46,7 @@ its size. The work is in the bookkeeping: the next partition must exist before t
 arrives, old ones must go on schedule, and someone must notice when either stops happening. This page
 covers the module that does that bookkeeping for you.
 
-The module (Go package `partitions`, Java `Partitions` in `framework-data`, package `io.flowcatalyst.framework.partitions`)
+The module (Go package `partitions`, Java `Partitions` in `framework-data`, Rust crate `fw-partitions`)
 implements the [partitions specification](/framework/specs/partitions/): range-partitioned tables
 whose partitions are created ahead of time and dropped whole (or archived to an object store first), with a critical
 health check that goes down when the next partition is missing.
@@ -111,14 +124,14 @@ The diagram shows one table in one pass. What makes it safe to run unattended:
 
 ## Choosing the key
 
-- **`ByID("rdg")`** (Java `Key.byId("rdg")`) partitions on the table's id, `<prefix>_<TSID>`. The primary key stays `id`,
+- **`ByID("rdg")`** (Java `Key.byId("rdg")`, Rust `PartitionKey::by_id("rdg")`) partitions on the table's id, `<prefix>_<TSID>`. The primary key stays `id`,
   the database still enforces its uniqueness, and `WHERE id = $1` prunes to one partition. Use it for tables whose rows
-  are made with the framework's ids (Go `id.New`, `Ids.Prefixed`; Java `Ids.generate("rdg")`). Every id in the table must
-  carry that prefix. In Java `Key.byIdColumn("event_id", "evt")` is the same on another column.
-- **`ByColumn("recorded_at")`** (Java `Key.byColumn`) partitions on a `timestamptz` column. PostgreSQL then requires every unique
+  are made with the framework's ids (Go `id.New`, `Ids.Prefixed`; Java `Ids.generate("rdg")`; Rust `Ids::generate`). Every id in the table must
+  carry that prefix. Java `Key.byIdColumn("event_id", "evt")` and Rust `PartitionKey::by_id_column("event_id", "evt")` are the same on another column.
+- **`ByColumn("recorded_at")`** (Java `Key.byColumn`, Rust `PartitionKey::by_column`) partitions on a `timestamptz` column. PostgreSQL then requires every unique
   constraint, the primary key included, to contain that column: the primary key becomes `(id, recorded_at)`
   and `id` alone is no longer unique in the database.
-- **`ByDateColumn("service_day")`** (Java `Key.byDateColumn`) is the same on a `date` column: a service day, a business date. The bounds are
+- **`ByDateColumn("service_day")`** (Java `Key.byDateColumn`, Rust `PartitionKey::by_date_column`) is the same on a `date` column: a service day, a business date. The bounds are
   date literals (every interval starts at UTC midnight, so they are exact), and you store the date itself rather
   than midnight UTC in a timestamp. A `date` column needs `ByDateColumn` and a `timestamptz` one `ByColumn`;
   start-up refuses the other pairing and a `timestamp` without time zone.
@@ -126,10 +139,11 @@ The diagram shows one table in one pass. What makes it safe to run unattended:
 ## Choosing the interval
 
 `Day`, `Week` (ISO, Monday to Monday), `Month` and `Year` (the calendar year, all in UTC); in Java `Interval.DAY`, `WEEK`,
-`MONTH` and `YEAR`. Pick the interval so
+`MONTH` and `YEAR`; in Rust `Interval::Day`, `Week`, `Month` and `Year`. Pick the interval so
 that a table has tens, not thousands, of partitions: daily for a high-volume table kept weeks, monthly for most.
 **`Year` is for long-retention, low-volume tables**, such as one row per vehicle trip kept for seven years:
-`Retention: partitions.DropAfter(7 * 366 * 24 * time.Hour)` (Java `Retention.dropAfter(Duration.ofDays(7 * 366))`) is then
+`Retention: partitions.DropAfter(7 * 366 * 24 * time.Hour)` (Java `Retention.dropAfter(Duration.ofDays(7 * 366))`,
+Rust `.retention(Duration::from_secs(7 * 366 * 24 * 3600))`) is then
 eight partitions. The retention is at least
 one interval, so for `Year` at least 366 days; a partition goes only when its whole year is past the cutoff, so
 the oldest data on disk can be nearly a year older than the retention.
@@ -269,13 +283,55 @@ changes the default hourly interval, `.locks()` enables the lock gate, and `.arc
 the archive segment size).
 
 </TabItem>
+<TabItem label="Rust">
+
+Include `fw_partitions::migration_set()` (module id `fw_partitions::MODULE_ID`, contributing
+`V0001`–`V0003` for `fw_partition_archives` and `fw_partition_passes`) in your database migrations, then
+declare each partitioned table as a `ManagedTable` and construct `PartitionManager`:
+
+```rust
+use std::time::Duration;
+use fw_partitions::{Interval, ManagedTable, PartitionKey, PartitionManager, PassTrigger};
+use jiff::SignedDuration;
+
+let readings = ManagedTable::new("readings", Interval::Month, PartitionKey::by_id("rdg"))
+    .lookahead(3) // current month + 3 ahead
+    .retention(Duration::from_secs(90 * 24 * 3600));
+
+let telemetry = ManagedTable::new("telemetry", Interval::Week, PartitionKey::by_column("recorded_at"))
+    .lookahead(4); // no .retention(...) keeps partitions forever
+
+let manager = PartitionManager::new(
+    db,
+    vec![
+        readings,
+        telemetry,
+        fw_push::log_table(),                                    // fw_push_log (daily, 24h)
+        fw_longrun::table(SignedDuration::from_hours(90 * 24)),  // fw_long_runs (weekly)
+    ],
+    boot.clock(),
+)?;
+
+// Run the initial pass synchronously before serving, then schedule on boot.background():
+manager.run_pass(PassTrigger::Loop, None).await?;
+```
+
+`ManagedTable::new` defaults to schema `"public"` (`.schema("analytics")` changes it) and `lookahead = 3`.
+`PartitionManager::new` validates SQL identifiers (leaving room for `_pYYYYMMDD` within PostgreSQL's
+63-byte limit), lookahead (`1..=366`), and retention (`>= interval.span()`). Each table pass acquires
+`pg_advisory_xact_lock(fw_partitions::lock_key(&t.schema, &t.table))`, ensures missing partitions, drops
+due partitions when `.retention(...)` is set, and upserts `fw_partition_passes`. Object-store archiving
+(`ArchiveThenDropAfter`) is not yet implemented in `fw-partitions`.
+
+</TabItem>
 </LangTabs>
 
-### Runtime behaviour, locks, and metrics (Go and Java)
+### Runtime behaviour, locks, and metrics
 
-In both languages, the `partitions` background loop runs hourly by default (first pass one minute
+In Go and Java, the `partitions` background loop runs hourly by default (first pass one minute
 after start) and can be lock-gated with the service lock `fw-partitions` on the default lock store
-so only one replica runs each pass. Both expose these Prometheus metrics:
+so only one replica runs each pass; in Rust, schedule `manager.run_pass(PassTrigger::Loop, None)` on
+`boot.background()` (optionally gated with `fw_locks::LockGate`). Go and Java expose these Prometheus metrics:
 
 - `fw_partitions_ahead{table}`
 - `fw_partition_failures_total{table,step}` (`ensure`, `retention`, `archive`, `record`)
@@ -289,9 +345,9 @@ so only one replica runs each pass. Both expose these Prometheus metrics:
 
 | Retention | Does |
 |---|---|
-| `DropAfter(d)` (Java `Retention.dropAfter`) | drops a partition when its whole range ended at least `d` ago |
-| `ArchiveThenDropAfter(d, "store")` (`archiveThenDropAfter`) | writes the partition to the named object store as gzip'd NDJSON, verifies it, records it in `fw_partition_archives`, then drops it |
-| `KeepForever()` (`keepForever`) | removes nothing: the decision is written down |
+| `DropAfter(d)` (Java `Retention.dropAfter`, Rust `ManagedTable::retention(d)`) | drops a partition when its whole range ended at least `d` ago |
+| `ArchiveThenDropAfter(d, "store")` (`archiveThenDropAfter`; Go and Java) | writes the partition to the named object store as gzip'd NDJSON, verifies it, records it in `fw_partition_archives`, then drops it |
+| `KeepForever()` (`keepForever`; Rust omitting `.retention(...)`) | removes nothing: the decision is written down |
 
 `d` is at least one interval. A partition is removed only when its **whole** range is past the cutoff, so
 with monthly partitions and `DropAfter(90 days)` the oldest data on disk is between 90 days and 90 days plus a
@@ -343,6 +399,14 @@ Key.IdRange window = Key.idRange("rdg", from, to);
 ```
 
 </TabItem>
+<TabItem label="Rust">
+
+```rust
+let (lo, hi) = fw_partitions::id_range("rdg", from, to);
+// SELECT id, value FROM readings WHERE id >= $1 AND id < $2 AND device_id = $3   with lo, hi
+```
+
+</TabItem>
 </LangTabs>
 
 Do not filter with a function of the id (`substr(id, ...)`): it defeats pruning. The window selects rows whose
@@ -380,6 +444,27 @@ EnsureResult res = partitions.ensure("readings", from, to); // the partitions co
 ```
 
 </TabItem>
+<TabItem label="Rust">
+
+In Rust, compute the interval bounds with `Interval::start`/`Interval::next`, `partition_name`, and
+`PartitionKey::bound` (or expose backfill through `fw_admin::PartitionsAdminBackend::ensure_range`,
+which enforces the `MAX_ENSURE_PARTITIONS` = 400 cap and range validation before delegating):
+
+```rust
+use fw_partitions::{Interval, PartitionKey, partition_name};
+
+let key = PartitionKey::by_id("rdg");
+let mut cursor = Interval::Month.start(from);
+while cursor < to {
+    let next = Interval::Month.next(cursor);
+    let name = partition_name("readings", cursor);
+    let (lo, hi) = (key.bound(cursor), key.bound(next));
+    // CREATE TABLE IF NOT EXISTS "public"."{name}" PARTITION OF "public"."readings" FOR VALUES FROM ('{lo}') TO ('{hi}')
+    cursor = next;
+}
+```
+
+</TabItem>
 </LangTabs>
 
 Retention removes a backfilled partition at the next pass if it is older than the retention, so import within
@@ -408,9 +493,15 @@ and `actor()`), `position()`, `removalDue()`, `archived()`, `key()` (`kind()`, `
 `partitionsWithoutEstimate()`. `rows()` is an `OptionalLong`, empty when the table has partitions and none was analysed yet,
 and `trigger()` and `actor()` are `Optional`. A partition dropped while the status is read is left out.
 
+In Rust, `manager.list_partitions(&table).await?` returns `Vec<PartitionInfo>` (`name`, `start`, `end`)
+from `pg_inherits`, and `manager.run_pass(PassTrigger::Manual, Some(actor)).await?` (or
+`manager.run_table_pass(&table, PassTrigger::Manual, Some(actor)).await?`) returns `PassSummary`
+(`table_name`, `created`, `dropped`, `archived`, `ended_at`, `pass_trigger`, `actor`) and records the
+pass in `fw_partition_passes`.
+
 Two actions are for an operator, with the acting principal's `fw.Context` for the record:
-Go `ps.RunPass(ctx, by, "")` (Java `partitions.runPass(by, "")`) runs the loop's pass now (for one table, or every table with `""`) and returns a
-`PassResult` per table with the steps that failed; Go `ps.EnsureAs(ctx, by, "readings", from, to)` (Java `partitions.ensureAs(by, "readings", from, to)`) is `Ensure` for an
+Go `ps.RunPass(ctx, by, "")` (Java `partitions.runPass(by, "")`, Rust `manager.run_pass(PassTrigger::Manual, Some(actor))`) runs the loop's pass now (for one table, or every table with `""`) and returns a
+`PassResult` / `PassSummary` per table with the steps that failed; Go `ps.EnsureAs(ctx, by, "readings", from, to)` (Java `partitions.ensureAs(by, "readings", from, to)`) is `Ensure` for an
 operator. A manual pass never overlaps the loop's: while one runs, here or on another replica, it is refused with
 `partitions.ErrPassRunning` (Java a `PartitionRefusedException` whose reason is `PASS_RUNNING`), never queued. Each action logs `partitions: manual pass` or `partitions: manual
 ensure` at INFO with the principal's id (Java: its id and kind, the tier when the context has one, and the correlation id), the table, the
@@ -422,9 +513,11 @@ hand, changing a retention (it is code), restoring an archive.
 
 The admin module puts all of this behind the application admin, headless: five typed operations (the tables, one table, its
 archives, run a pass, ensure a range), the permissions `{app}:admin:partitions:view` and `:manage` (Go
-`partitionsadmin.View(app)`, `Manage(app)`; Java `PartitionsAdmin.view(app)`, `manage(app)`; so a server-rendered page
+`partitionsadmin.View(app)`, `Manage(app)`; Java `PartitionsAdmin.view(app)`, `manage(app)`; Rust
+`fw_admin::partitions_view_permission(&app)`, `partitions_manage_permission(&app)`; so a server-rendered page
 gates on the same permission), and a navigation entry. In Go it is the package `partitions/partitionsadmin`. In Java it is
-`PartitionsAdmin` (`framework-data`, package `io.flowcatalyst.framework.partitions.admin`). A partition holds every client's rows, so the section is **operators-only**: besides the permission the
+`PartitionsAdmin` (`framework-data`, package `io.flowcatalyst.framework.partitions.admin`). In Rust it is
+`fw_admin::register_partitions_section` (`fw-admin`, backed by `PartitionsAdminBackend`). A partition holds every client's rows, so the section is **operators-only**: besides the permission the
 caller must be a platform operator (tier exactly `ANCHOR`); a `PARTNER`, a `CLIENT`, a caller with no tier and a lower-case
 `anchor` get `403 FORBIDDEN` "this is for platform operators only" whatever permissions they hold (the wildcard included), and
 the navigation does not show the section
@@ -479,6 +572,22 @@ Partitions partitions = Partitions.builder(boot, databases).table(readings).lock
 admin.mount(boot, routes);
 partAdmin.mount(routes, partitions);
 ```
+
+</TabItem>
+<TabItem label="Rust">
+
+```rust
+use std::sync::Arc;
+use fw_admin::{AdminRegistry, PartitionsAdminBackend, register_partitions_section};
+
+let backend: Arc<dyn PartitionsAdminBackend> = Arc::new(my_partitions_backend);
+register_partitions_section(&registry, backend);
+```
+
+`register_partitions_section` registers the operators-only `partitions` navigation section
+(`/admin/partitions`) and all five typed operations (`listAdminPartitions`, `getAdminPartitionTable`,
+`listAdminPartitionArchives`, `runAdminPartitionPass`, `ensureAdminPartitions`), projecting status inputs
+via `project_partition_status` and formatting retention durations via `format_iso_duration_seconds`.
 
 </TabItem>
 </LangTabs>
@@ -538,7 +647,7 @@ holds one narrow row per business key, so it can stay (or be pruned by its own, 
 
 ## Converting an existing table
 
-Planned, not built (in Go or in Java). The approach: a new partitioned parent, the old table attached as one partition with a
+Planned, not built (in Go, Java, or Rust). The approach: a new partitioned parent, the old table attached as one partition with a
 pre-validated `CHECK` constraint (no rewrite), then the module creates the rest. See the large-table
 approach in the platform repository's `docs/large-table-schema-changes.md`.
 
@@ -548,7 +657,10 @@ In Go, `fwtest` gives a real PostgreSQL. The module reads the application's cloc
 advances a `fwtest.Clock` and calls `ps.Pass(ctx)` (one ensure-then-retention pass, the loop's work) to see
 partitions created and dropped. In Java, `PostgresFixture` (`framework-testing`) gives a real PostgreSQL; the
 module reads the application's `InstantSource` (`AppOptions.builder().instantSource(...)`), so a test moves a clock and calls
-`partitions.pass()`.
+`partitions.pass()`. In Rust, pass `fw_core::ManualClock` to `PartitionManager::new(db, tables, clock)` and
+call `manager.run_pass(PassTrigger::Loop, None).await?` after advancing the clock; `rust/conformance/tests/partitions.rs`
+verifies `conformance/partitions/bounds.json` and `rust/conformance/tests/admin.rs` verifies
+`conformance/admin/partitions.json`.
 
 The modules' own tests show the patterns. In Go, `go/partitions` and `go/partitions/partitionsadmin` (the operations, every
 tier and the shared vector). In Java, `PartitionsLifecycleTest`, `PartitionsStatusTest` and `PassRecordTest`;

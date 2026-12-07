@@ -1,17 +1,18 @@
 ---
 title: "Orders"
-description: "A small service built end to end on the framework: one aggregate with a child collection, three use cases, events in the outbox, optimistic locking and a typed API, in Java and Go."
+description: "A small service built end to end on the framework: one aggregate with a child collection, three use cases, events in the outbox, optimistic locking and a typed API, in Go, Java and Rust."
 sources:
   - "fw:examples/orders-demo"
   - "fw:go/examples/orders-demo"
+  - "fw:rust/examples/orders-demo"
   - "fw:docs/go/orders-showcase.md"
 ---
 
 import { TabItem } from '@astrojs/starlight/components';
 import LangTabs from '../../../../components/LangTabs.astro';
 
-`orders-demo` is the framework's smaller example service, and it exists in both languages with the same
-table, the same use cases and the same events, so the same outbox rows. It is deliberately small: one
+`orders-demo` is the framework's smaller example service, and it exists in Go, Java and Rust with the
+same table, the same use cases and the same events, so the same outbox rows. It is deliberately small: one
 aggregate (an order with its lines), three use cases, a checked-SQL repository, and a typed HTTP API on
 top. Read it first; the [support tickets tutorial](/framework/tutorials/support-tickets/) adds everything
 this one leaves out (a status machine, receivers, definitions, per-client settings).
@@ -40,8 +41,8 @@ Nothing delivers the events inside the service. The platform's outbox relay does
 ## The schema
 
 Start with the table, because the framework's rules show up in it. One migration, owned by the
-application's module (Java and Go use the identical file; a check keeps the Go copy equal to the Java
-one). The `orders` row carries the client and a `version` used for optimistic locking; the lines
+application's module (Go, Java and Rust use the identical SQL file, recorded under the same `orders`
+module id). The `orders` row carries the client and a `version` used for optimistic locking; the lines
 belong to the order, are rewritten with it and are covered by its version. The index starts with
 `client_id` because every query the service makes is filtered by client.
 
@@ -152,6 +153,53 @@ public record Order(
 `OPEN` or `CANCELLED`.
 
 </TabItem>
+<TabItem label="Rust">
+
+Rust models each state as its own type inside an `enum Order`, so `with_line` and `cancel` only
+exist on `OpenOrder` and cannot be called on a `CancelledOrder`. Typed ids (`Id<Order>` vs
+`Id<LineKind>`) and `#[sqlx(transparent)]` value types prevent mixing identifiers or constructing
+invalid values:
+
+```rust
+impl IdKind for Order {
+    const PREFIX: IdPrefix = IdPrefix::of("ord");
+}
+
+pub struct LineKind;
+impl IdKind for LineKind {
+    const PREFIX: IdPrefix = IdPrefix::of("lin");
+}
+
+pub type OrderId = Id<Order>;
+pub type LineId = Id<LineKind>;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[sqlx(transparent)]
+pub struct CustomerName(String);
+
+impl CustomerName {
+    pub fn parse(raw: &str) -> Result<Self, UseCaseError> {
+        let s = raw.trim();
+        if s.is_empty() {
+            return Err(UseCaseError::validation(
+                ErrorCode::of("CUSTOMER_REQUIRED"),
+                "A customer is required.",
+            ));
+        }
+        Ok(Self(s.to_owned()))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Order {
+    Open(OpenOrder),
+    Cancelled(CancelledOrder),
+}
+```
+
+`Sku`, `Quantity`, and `Cents` follow the same `parse` pattern (`rust/examples/orders-demo/src/domain.rs`).
+
+</TabItem>
 </LangTabs>
 
 ## Commands and events
@@ -210,6 +258,42 @@ public record OrderLineAdded(
     int quantity, long unitPriceCents, int lineCount)
     implements DomainEvent {}
 ```
+
+</TabItem>
+<TabItem label="Rust">
+
+```rust
+#[derive(Debug, Clone)]
+pub struct AddLine {
+    pub order: OrderId,
+    pub sku: Sku,
+    pub quantity: Quantity,
+    pub unit_price: Cents,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrderLineAdded {
+    #[serde(skip)]
+    pub(crate) meta: EventMetadata,
+    pub order_id: OrderId,
+    pub line_id: LineId,
+    pub sku: Sku,
+    pub quantity: Quantity,
+    pub unit_price_cents: Cents,
+    pub line_count: u32,
+}
+
+impl DomainEvent for OrderLineAdded {
+    const TYPE: EventType = EventType::of("orders:sales:order:line-added");
+    fn metadata(&self) -> &EventMetadata {
+        &self.meta
+    }
+}
+```
+
+`#[serde(rename_all = "camelCase")]` keeps the serialized outbox payload identical across Go, Java,
+and Rust. Audit fields are returned from `UseCase::audit_data`.
 
 </TabItem>
 </LangTabs>
@@ -309,6 +393,78 @@ when `context.principal()` is null. `orderNotFound()` and `orderNotOpen()` retur
 `Decision.reject(UseCaseError.notFound(...))` and `Decision.reject(UseCaseError.businessRule(...))`.
 
 </TabItem>
+<TabItem label="Rust">
+
+```rust
+impl UseCase for AddLineUseCase {
+    const NAME: UseCaseName = UseCaseName::of("add-line");
+    type Command = AddLine;
+    type Event = OrderLineAdded;
+
+    fn conflict_policy(&self) -> ConflictPolicy {
+        self.policy // ConflictPolicy::retry(3, Duration::from_millis(25))
+    }
+
+    async fn authorize(
+        &self,
+        ctx: &Context,
+        _cmd: Valid<'_, AddLine>,
+    ) -> Result<Grant, UseCaseError> {
+        principal_required(ctx)
+    }
+
+    async fn execute<'a>(
+        &'a self,
+        ctx: &'a Context,
+        cmd: Authorized<'a, AddLine>,
+        db: &'a Db,
+    ) -> Result<Plan<'a, OrderLineAdded>, UseCaseError> {
+        let order = self
+            .repo
+            .find(db, ctx.client(), &cmd.order)
+            .await?
+            .ok_or_else(not_found)?;
+        let line = OrderLine {
+            id: self.ids.next::<LineKind>(),
+            sku: cmd.sku.clone(),
+            quantity: cmd.quantity,
+            unit_price: cmd.unit_price,
+        };
+        let (order, line_count) = order.try_map(|o| match o {
+            Order::Open(open) => {
+                let open = open.with_line(line.clone());
+                let count = open.lines().len();
+                Ok((Order::Open(open), count))
+            }
+            Order::Cancelled(_) => Err(not_open()),
+        })?;
+        let event = OrderLineAdded {
+            meta: self.events.metadata::<OrderLineAdded>(ctx, cmd.order.as_str()),
+            order_id: cmd.order.clone(),
+            line_id: line.id,
+            sku: line.sku,
+            quantity: line.quantity,
+            unit_price_cents: line.unit_price,
+            line_count: u32::try_from(line_count).map_err(UseCaseError::failure)?,
+        };
+        Ok(Plan::save(order, &self.repo, event))
+    }
+
+    fn audit_data(&self, cmd: &AddLine) -> Option<AuditData> {
+        Some(
+            AuditData::new()
+                .with("orderId", cmd.order.as_str())
+                .with("sku", cmd.sku.as_str())
+                .with("quantity", cmd.quantity.get()),
+        )
+    }
+}
+```
+
+The `Valid<'_, C>` and `Authorized<'a, C>` typestates guarantee that `execute` only receives a
+command that has passed validation and authorization.
+
+</TabItem>
 </LangTabs>
 
 ### Conflicts and the two policies
@@ -374,6 +530,46 @@ public int update(Tx tx, Order order) throws SQLException {
 
 `OrderSql` is generated from `OrderSql.sql` by [checked SQL](/framework/core/checked-sql/): the queries are
 checked against the migrated schema at build time.
+
+</TabItem>
+<TabItem label="Rust">
+
+```rust
+async fn update(
+    &self,
+    tx: &mut Tx,
+    client: &ClientId,
+    order: &Order,
+    v: VersionCheck,
+) -> Result<u64, DbError> {
+    let rows = sqlx::query!(
+        "UPDATE orders SET version = $1, customer = $2, status = $3
+          WHERE id = $4 AND client_id = $5 AND version = $6",
+        v.next.get(),
+        order.customer() as &CustomerName,
+        order.status() as OrderStatus,
+        order.id() as &OrderId,
+        client as &ClientId,
+        v.expected.get(),
+    )
+    .execute(tx.conn())
+    .await?
+    .rows_affected();
+    if rows == 1 {
+        sqlx::query!(
+            "DELETE FROM order_lines WHERE order_id = $1",
+            order.id() as &OrderId
+        )
+        .execute(tx.conn())
+        .await?;
+        write_lines(tx, order).await?;
+    }
+    Ok(rows)
+}
+```
+
+Queries use `sqlx::query!` / `sqlx::query_as!` checked at compile time against the committed
+`.sqlx/` cache refreshed with `cargo fw sql prepare` ([checked SQL](/framework/core/checked-sql/)).
 
 </TabItem>
 </LangTabs>
@@ -451,6 +647,36 @@ public static Running<Services> start(AppOptions options) {
 ```
 
 </TabItem>
+<TabItem label="Rust">
+
+```rust
+pub fn declare(app: &mut AppBuilder) -> Declared {
+    let database = app.module(DatabaseModule);
+    app.module(OutboxModule);
+    app.module(OrdersModule); // contributes V0001__create_orders.sql
+    Declared { database }
+}
+
+pub async fn build(
+    boot: &mut Boot,
+    declared: &Declared,
+    policies: Policies,
+) -> Result<OrdersApp, StartupError> {
+    let dbs = Databases::connect(boot, &declared.database).await?;
+    dbs.migrate(boot).await?;
+    let use_cases = UseCases::build(boot, &dbs)?;
+    let events = Events::new(boot.clock(), boot.ids().clone());
+    Ok(OrdersApp {
+        use_cases,
+        orders: OrderUseCases::new(boot.ids().clone(), events, policies),
+    })
+}
+```
+
+`main.rs` calls `launch(app, env::args(), async |boot: &mut Boot| { ... })` to validate config,
+build services, dispatch commands, and shut down cleanly.
+
+</TabItem>
 </LangTabs>
 
 Configuration is one PostgreSQL; every value can be overridden by the environment variable named after its
@@ -514,6 +740,29 @@ useCases.run(orders.addLine(), context, new AddLine(orderId, "PUNCH-CARDS", 1, 3
 `OrdersDemo.main`.
 
 </TabItem>
+<TabItem label="Rust">
+
+```rust
+let ctx = Context::new(ClientId::new("demo-client")?)
+    .with_principal(PrincipalId::new("demo-user")?);
+
+let placed = app.use_cases
+    .run(&app.orders.place_order, &ctx, PlaceOrder::parse("Acme")?)
+    .await?
+    .into_inner();
+let order_id = placed.unwrap().order_id;
+
+app.use_cases
+    .run(&app.orders.add_line, &ctx, AddLine::parse(order_id.clone(), "BOLT-1", 3, 125)?)
+    .await?;
+app.use_cases
+    .run(&app.orders.cancel_order, &ctx, CancelOrder::parse(order_id, "changed mind")?)
+    .await?;
+```
+
+Run the scenario command from `rust/examples/orders-demo` with `cargo run -p orders-demo -- demo`.
+
+</TabItem>
 </LangTabs>
 
 The output shows each step's outcome. The last add fails with a business-rule error and writes nothing:
@@ -570,6 +819,44 @@ public record AddLineBody(String sku, int quantity, long unitPriceCents) {
 ```
 
 </TabItem>
+<TabItem label="Rust">
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ApiSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AddLineBody {
+    pub sku: String,
+    pub quantity: i32,
+    pub unit_price_cents: i64,
+}
+
+let add_line_validator = validate::Validator::<AddLineBody>::builder()
+    .string_field("sku", |b| &b.sku, vec![
+        validate::not_blank(),
+        validate::max_length(64),
+        validate::pattern("[A-Z0-9][A-Z0-9-]*"),
+    ])
+    .field("quantity", |b| &b.quantity, vec![validate::range_i32(1, 10_000)])
+    .field("unitPriceCents", |b| &b.unit_price_cents, vec![validate::range_i64(0, 100_000_000)])
+    .build();
+
+OperationBuilder::new("POST", "/api/orders/{orderId}/lines", "addOrderLine")
+    .summary("Add a line to an open order")
+    .tag("orders")
+    .path_param::<String>("orderId")
+    .body::<AddLineBody>(Some(add_line_validator.describe()))
+    .require_permission(MANAGE_PERMISSION)
+    .response::<OrderView>(200)
+    .error(404, "ORDER_NOT_FOUND", "there is no such order")
+    .error(409, "ORDER_NOT_OPEN", "the order is cancelled and cannot change")
+    .error(409, "STALE_AGGREGATE", "the order was changed by someone else; reload it and try again")
+    .build()
+```
+
+`rust/examples/orders-demo/src/api.rs` emits the exact same OpenAPI 3.1 JSON document byte-for-byte
+as Go and Java (verified against `conformance/openapi/orders-demo.json`).
+
+</TabItem>
 </LangTabs>
 
 The API sits behind [sessions and login](/framework/web/sessions-and-login/): the user's client in the
@@ -591,8 +878,8 @@ quick to read.
   has its event and a rolled-back one never leaks one.
 - **Tenancy is not optional.** The client is in the context, in every table and in every `WHERE`.
 - **Concurrency is a policy.** Choose retry or fail per use case, from the nature of the operation.
-- **Same behaviour in both languages.** The Go build runs against a database the Java build created: same
-  table, same version column, same outbox rows.
+- **Same behaviour in all three languages.** Go, Java and Rust run against the same database schema:
+  same table, same version column, same outbox rows.
 
 ## Tests
 
@@ -600,5 +887,6 @@ The Java example's tests run real use cases against a real PostgreSQL: the life 
 failure, client isolation (a second client cannot see or change the first client's order), concurrent
 `add-line` calls that both land through retry, and the same conflict without retry, which fails and leaves
 the other use case's line and the outbox untouched. The API tests
-use real session cookies for users of two clients. The Go tests do the same in `orders_test.go` and
-`ordersweb/`. See [Testing](/framework/testing/testing/).
+use real session cookies for users of two clients. Go (`orders_test.go` and `ordersweb/`) and Rust
+(`rust/examples/orders-demo/tests/orders.rs`, using `fw-test`) exercise the same suite against
+PostgreSQL. See [Testing](/framework/testing/testing/).

@@ -15,6 +15,10 @@ sources:
   - "fw:framework-flowcatalyst/src/main/java/io/flowcatalyst/framework/flowcatalyst/DefinitionSync.java"
   - "fw:framework-core/src/main/java/io/flowcatalyst/framework/flags/Flags.java"
   - "fw:framework-http/src/main/java/io/flowcatalyst/framework/flags/admin/FlagsAdmin.java"
+  - "fw:rust/crates/fw-flags/src/lib.rs"
+  - "fw:rust/crates/fw-flags/src/flag.rs"
+  - "fw:rust/crates/fw-flags/src/store.rs"
+  - "fw:rust/crates/fw-flowcatalyst/src/lib.rs"
   - "go:internal/platform/shared/auth/auth.go"
   - "go:internal/platform/featureflag/operations/sync.go"
   - "go:internal/platform/featureflag/operations/set_client_override.go"
@@ -24,10 +28,10 @@ import { TabItem } from '@astrojs/starlight/components';
 import LangTabs from '../../../../components/LangTabs.astro';
 
 :::note[The platform's side is not released yet]
-The framework's `platform` flags driver is released: in Go in `go/flowcatalyst/v0.4.0` and later, in
-Java in `v0.4.0` and later. The platform API it calls (`/api/applications/{app}/flags/*`) is not in a
-released platform version yet (checked 2026-12-07), so the driver has nothing to connect to there.
-Until it is, use the `database` or `redis` driver of the
+The framework's `platform` flags driver is released in Go (`go/flowcatalyst/v0.4.0` and later) and in
+Java (`v0.4.0` and later); it is not built in Rust (`fw-flowcatalyst`) yet. The platform API it calls
+(`/api/applications/{app}/flags/*`) is not in a released platform version yet (checked 2026-12-07), so
+the driver has nothing to connect to there. Until it is, use the `database` or `redis` driver of the
 [feature flags module](/framework/core/feature-flags/#choosing-a-driver).
 :::
 
@@ -70,7 +74,7 @@ The other drivers exist for other situations:
 | Your situation | Use instead | Why |
 |---|---|---|
 | The service runs without a platform | The `database` driver (or `redis`) on the [feature flags page](/framework/core/feature-flags/) | They keep the flags in the service's own PostgreSQL or Redis and need no control plane. |
-| Unit and integration tests | The in-memory fake (`flags.NewFake` / `FakeFlags`) | No network, and a test sets a flag directly. |
+| Unit and integration tests | The in-memory fake (`flags.NewFake` in Go, `FakeFlags` in Java, `MemoryFlagStore` / `Flags::set_state` in Rust) | No network, and a test sets a flag directly. |
 | A value that is not on or off, or one of a short fixed list | [Configuration](/framework/core/config/) or [per-client settings](/framework/core/client-settings/) | Flags are deliberately only `BOOL` and closed `ENUM`; see [where a value belongs](/framework/flowcatalyst/platform-config/#where-a-value-belongs). |
 | Deciding who may do something | Permissions and roles | A flag never grants or bypasses a permission. |
 
@@ -167,6 +171,40 @@ driver for the flags module, so the snapshot comes from the platform.
     For in-app client self-service toggles, declare `FlagsAdmin.declare(app, application)` (from
     `framework-http`) and call `flagsAdmin.mount(routes, appFlags)`; it writes through the flags'
     driver in the same way.
+  </TabItem>
+  <TabItem label="Rust">
+    The `platform` flags driver is **not built in `fw-flowcatalyst` yet**. Until it lands alongside the
+    released platform API, wire `fw-flags` with `PostgresFlagStore` (feature `postgres`),
+    `RedisFlagStore` (feature `redis`), or `MemoryFlagStore` (all implementing `FlagStore`):
+
+    ```rust
+    use fw_flags::{FlagDefinition, Flags, Governance, Lifecycle, PostgresFlagStore};
+
+    let express_checkout = FlagDefinition::bool_flag(
+        "express-checkout",
+        false,
+        "Enable express checkout flow",
+        Lifecycle::Release,
+    )?
+    .governance(Governance::ClientManaged);
+
+    let routing = FlagDefinition::enum_flag(
+        "routing",
+        vec!["standard".to_owned(), "priority".to_owned()],
+        "standard",
+        "Order routing strategy",
+        Lifecycle::Experiment,
+    )?;
+
+    let app_flags = Flags::new(vec![express_checkout, routing])?;
+    let store = PostgresFlagStore::new(db, "orders");
+    app_flags.refresh(&store).await?;
+    ```
+
+    `Flags::evaluate(key, &eval_ctx)` and `Flags::is_enabled(key, &cx)` read the atomically swapped
+    in-memory `IndexedSnapshot`. Custom backends can implement `fw_flags::FlagStore` (`load` and
+    `save`), calling the platform over `fw_flowcatalyst::PlatformClient::exchange` once the platform
+    endpoints are available.
   </TabItem>
 </LangTabs>
 

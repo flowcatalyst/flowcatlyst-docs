@@ -1,6 +1,6 @@
 ---
 title: "Server-rendered pages"
-description: "The framework's default UI: the kit, Datastar and templ (Go) or JTE (Java). One template as a full page or a patch, native form posts, flash messages, failure answers, the page policy, the admin pages, live updates from push and the framework wiring."
+description: "The framework's default UI: the kit, Datastar and Go templ, Java JTE, or Rust fw-ui. One template as a full page or a patch, native form posts, flash messages, failure answers, the page policy, the admin pages, design tokens, live updates from push and the framework wiring."
 sources:
   - "fw:docs/contracts/server-rendered-ui.md"
   - "fw:ui-kit/theme/tokens.json"
@@ -53,6 +53,16 @@ sources:
   - "fw:framework-ui/src/main/java/io/flowcatalyst/framework/ui/PushLive.java"
   - "fw:framework-ui/src/test/java/io/flowcatalyst/framework/ui/PushLiveTest.java"
   - "fw:framework-data/src/main/java/io/flowcatalyst/framework/push/Pushes.java"
+  - "fw:rust/crates/fw-ui/src/lib.rs"
+  - "fw:rust/crates/fw-ui/src/assets.rs"
+  - "fw:rust/crates/fw-ui/src/ds.rs"
+  - "fw:rust/crates/fw-ui/src/html.rs"
+  - "fw:rust/crates/fw-ui/src/md.rs"
+  - "fw:rust/crates/fw-ui/src/theme.rs"
+  - "fw:rust/crates/fw-ui/src/views.rs"
+  - "fw:rust/crates/fw-ui/src/live.rs"
+  - "fw:rust/conformance/tests/ui_kit.rs"
+  - "fw:rust/conformance/tests/ui_theme.rs"
 ---
 
 import { TabItem } from '@astrojs/starlight/components';
@@ -69,7 +79,7 @@ HTML and morphing it into the page.
 Server-rendered pages are the framework's **default UI**; the [Nuxt UI package](/framework/ui/ui-package/)
 is the second option (see the [UI overview](/framework/ui/overview/) for how to choose). They are still
 a module the application chooses: nothing else in the framework depends on them. The same kit markup is
-rendered in both languages, so the Go and Java implementations (see [Packages](#packages)) pass the same
+rendered in Go, Java, and Rust, so all three implementations (see [Packages](#packages)) pass the same
 fixtures. The normative text is the [server-rendered UI specification](/framework/specs/server-rendered-ui/).
 
 This page covers the packages, the components and what they refuse, how a page and a patch are answered
@@ -92,8 +102,8 @@ JavaScript build, and the same handler code serves a link, a form post and a liv
 
 ## Packages
 
-The Go module and the Java module have the same parts under different names. Pick the tab for your
-language; you add the module, and in Java the template compiler, once per application.
+Go (`go/ui` and `go/ui/fwui`), Java (`framework-ui`), and Rust (`fw-ui`) provide the same parts under
+each language's own idioms. Add the package once per application.
 
 <LangTabs>
 <TabItem label="Go">
@@ -188,6 +198,43 @@ return app.start(
 ```
 
 </TabItem>
+<TabItem label="Rust">
+
+One workspace crate, `fw-ui` (with optional Cargo feature `push` to enable `fw_ui::live::live_stream`
+over `fw-push`), plus `fw-i18n` for message catalogs and locale negotiation:
+
+| Module | What it is |
+|---|---|
+| `fw_ui::kit` | Rust render functions and `Deserialize` `*Props` structs for every UI-kit spec, with contract hardening |
+| `fw_ui::html` | Safe `Html`, `HtmlBuf`, `Attrs`, `RenderCtx`, escaping, URL/id/signal/path validation, modal helpers |
+| `fw_ui::ds` | Datastar 1.0 SSE adapter (`is_datastar`, `format_patch_elements`, `format_patch_signals`, `format_redirect`, `read_signals`, `sse_response`) |
+| `fw_ui::assets` | Embedded `kit.css`, `datastar.js`, `lucide-sprite.svg`, islands, and licences with SHA-256 `?v=` URLs, `ETag`/304, and on-demand gzip |
+| `fw_ui::md` | GFM Markdown to sanitised HTML (`pulldown-cmark` + `html5ever` allowlist) |
+| `fw_ui::theme` | 164 embedded design tokens (`tokens.json`), `check_file`, `ThemeValues` / `ClientTheme`, strict value grammar |
+| `fw_ui::views` | `Views`, `ViewsConfig`, `Patches`, `Flash`, `csp` / `csp_with_image_sources`, flash cookies, and `/fw-ui/client/theme.css` |
+| `fw_ui::live` | Push-to-Datastar `live_stream` bridge (behind the `push` Cargo feature) |
+| `fw_ui::htmlnorm` | HTML5 fragment normaliser and diff used by fixture conformance tests |
+
+```rust
+use std::sync::Arc;
+use fw_ui::{Assets, Views, ViewsConfig};
+
+let assets = Arc::new(Assets::load());
+let views = Arc::new(Views::new(
+    Arc::clone(&assets),
+    ViewsConfig {
+        title_suffix: " - Orders demo".to_owned(),
+        ..Default::default()
+    }
+    .with_shell(|_headers| shell_props()),
+)?);
+
+// Registers GET/HEAD /fw-ui/{file}, /icons/lucide-sprite.svg,
+// and (when client_theme is configured) /fw-ui/client/theme.css:
+views.register_routes(&mut router);
+```
+
+</TabItem>
 </LangTabs>
 
 URLs carry a content hash and answer `If-None-Match` with 304. Third-party files travel with their licence
@@ -199,7 +246,7 @@ The kit has one component per spec in the [UI kit](/framework/ui/ui-kit/) (butto
 dialogs, drawers, pickers, the app shell, Markdown, the code editor and diagram islands, and more); the
 [component catalogue](/framework/ui/components/) lists them all, and the
 [component gallery](/ui-kit-gallery/index.html) shows each one live. Every fixture of the kit renders
-identically in Go and Java after normalisation (attribute order and whitespace do not count).
+identically in Go, Java, and Rust after normalisation (attribute order and whitespace do not count).
 
 You call a component from your own templates with its props. The tabs show the same table row in each
 language.
@@ -235,45 +282,75 @@ ${Kit.tableCell(new Props.TD(0, null, null), @`<a href="/orders/${o.id()}" data-
 ```
 
 </TabItem>
+<TabItem label="Rust">
+
+Each component is a snake_case function in `fw_ui::kit::*` taking `&RenderCtx`, a `*Props` struct
+(deriving `Default` and `Deserialize` with camelCase field names matching the specs), and any `&Html`
+slots. Use `HtmlBuf` to build safe escaped fragments (`Html::text` escapes text; `Html::raw` is for
+markup you vouch for):
+
+```rust
+use fw_ui::{HtmlBuf, RenderCtx};
+use fw_ui::kit::table::{TdProps, TrProps, td, tr};
+
+let mut link = HtmlBuf::new();
+link.open("a")
+    .url_attr("href", &format!("/orders/{}", o.id))
+    .attr("data-id", &o.id)
+    .attr("data-on:click__prevent", OPEN_ORDER)
+    .gt()
+    .text(&o.customer)
+    .close("a");
+
+let row = tr(
+    &ctx,
+    &TrProps { id: format!("row-{}", o.id), ..Default::default() },
+    &td(&ctx, &TdProps::default(), &link.finish()),
+);
+```
+
+</TabItem>
 </LangTabs>
 
-In both samples the order's id travels in a plain `data-id` attribute and the click handler is a constant
+In all three samples the order's id travels in a plain `data-id` attribute and the click handler is a constant
 expression. That is the pattern the next section enforces.
 
 ### What the kit refuses
 
 A Datastar attribute is JavaScript, so a value written into one is code, and a careless template can turn
 a customer name into a script. The kit therefore checks what it renders. It enforces specification
-section 3 where it renders. A refusal throws (Java) or panics (Go), so a request that reaches a bad value
-fails with a 500 before anything is written.
+section 3 where it renders. A refusal throws (Java) or panics (Go and Rust), so a request that reaches a
+bad value fails with a 500 before anything is written.
 
-- **Text and attribute values** are always HTML-escaped (by templ in Go, by JTE's HTML mode in Java).
+- **Text and attribute values** are always HTML-escaped (by templ in Go, by JTE's HTML mode in Java, and
+  by `HtmlBuf` / `escape_html` in Rust).
 - **Extra attributes** (`Attrs`, `LinkAttrs`, `FormAttrs` and the like, on every component that takes them)
-  go through one function (`kit.Attrs` / `Markup.attrs`). A name that is not a plain name (Go: outside
-  `[A-Za-z_][A-Za-z0-9_.:-]*`), or starts with `on` in any case, is refused (an inline handler is script
-  from a string, and the page policy forbids it). In Go a `nil` or `false` value is skipped, `true` is a
-  bare attribute and a number is written as decimal text. The values of `href`, `action`, `formaction`,
-  `src` and `xlink:href` go through the URL check.
-- **URLs** (`kit.URL` / `Markup.url`). Relative references and `http`, `https`, `mailto` and `tel` (any case)
-  pass. `javascript:`, `data:`, `vbscript:` and a scheme hidden by whitespace (characters up to `0x20` and
-  `0x7f` are ignored when looking for the scheme) become `about:invalid#blocked`. In Go every URL a component
-  renders from a prop goes through `kit.SafeURL`, which applies this check and marks the result as a
-  `templ.SafeURL`, so templ's own check (which also admits `ftp`) does not run on top.
+  go through one function (`kit.Attrs` in Go, `Markup.attrs` in Java, `Attrs` / `HtmlBuf::spread_attrs` in
+  Rust). A name that is not a plain name (outside `[A-Za-z_][A-Za-z0-9_.:-]*`), or starts with `on` in any
+  case, is refused (an inline handler is script from a string, and the page policy forbids it). A false
+  boolean value is skipped, `true` is a bare attribute and a number is written as decimal text. The values
+  of `href`, `action`, `formaction`, `src` and `xlink:href` go through the URL check.
+- **URLs** (`kit.URL` / `Markup.url` / `fw_ui::check_url`). Relative references and `http`, `https`,
+  `mailto` and `tel` (any case) pass. `javascript:`, `data:`, `vbscript:` and a scheme hidden by whitespace
+  (characters up to `0x20` and `0x7f` are ignored when looking for the scheme) become
+  `about:invalid#blocked` (`BLOCKED_URL`). In Go every URL a component renders from a prop goes through
+  `kit.SafeURL`, which applies this check and marks the result as a `templ.SafeURL`, so templ's own check
+  (which also admits `ftp`) does not run on top.
 - **Ids, signals and paths** that enter a Datastar expression are code. They are validated (`kit.ID`,
-  `kit.Signal`, `kit.SignalAttr`, `kit.Path` / `Markup.id`, `Markup.signal`, `Markup.path`) and refused
-  otherwise. User data goes into plain attributes (`data-id`) and is read with `el.dataset.id`, never put
-  in an expression.
-- **Unknown variants and sizes** are errors (Go: `kit: unknown button variant "huge"`), never replaced by a
-  default.
-- **Raw markup** has one door (`kit.Raw` / `Markup.raw`). The kit uses it for fixture slots, sanitised
-  Markdown and slots it rendered itself. Never pass request data to it.
+  `kit.Signal`, `kit.SignalAttr`, `kit.Path` in Go; `Markup.id`, `Markup.signal`, `Markup.path` in Java;
+  `validate_id`, `validate_signal`, `signal_attr`, `validate_path` in Rust) and refused otherwise. User data
+  goes into plain attributes (`data-id`) and is read with `el.dataset.id`, never put in an expression.
+- **Unknown variants and sizes** are errors (for example `kit: unknown button variant "huge"`), never
+  replaced by a default.
+- **Raw markup** has one door (`kit.Raw` / `Markup.raw` / `Html::raw`). The kit uses it for fixture slots,
+  sanitised Markdown and slots it rendered itself. Never pass request data to it.
 - **No application paths.** The kit names none. A permission-denied dialog needs a `homeUrl` or
   `loginUrl`, and the app shell takes every link from its props.
 
-A refusal names the rule it broke: a Go panic message, or an `IllegalArgumentException` in Java. An XSS sweep
-test puts a payload into every string prop of every fixture, one at a time, in both languages: the component
-either refuses it, or the output has no script or image element and no event handler beyond the fixture's own
-(Markdown may keep a sanitised image, never a script or a handler).
+A refusal names the rule it broke: a Go or Rust panic message, or an `IllegalArgumentException` in Java. An
+XSS sweep test puts a payload into every string prop of every fixture, one at a time, across Go, Java, and
+Rust: the component either refuses it, or the output has no script or image element and no event handler
+beyond the fixture's own (Markdown may keep a sanitised image, never a script or a handler).
 
 ### Notes on particular components
 
@@ -282,34 +359,41 @@ their own in code.
 
 - **Card, accordion, tooltip, hover card, dropdown menu.** Their named slots are `templ.Component` fields in Go
   (`Card.Footer`, `Tooltip.Trigger`, `HoverCard.Trigger`, `DropdownMenu.Trigger` and `.Items`, and
-  `Accordion.Panels`, a map from an item's `Value`) and extra arguments in Java (`Kit.card(props, body,
+  `Accordion.Panels`, a map from an item's `Value`), extra arguments in Java (`Kit.card(props, body,
   footer)`, `Kit.accordion(props, panels)` with one slot per item `value`, `Kit.dropdownMenu(props, trigger,
-  items)`, `Kit.hoverCard(props, trigger, body)`, `Kit.tooltip(props, trigger)`). A card draws its content and
-  footer regions only when the slot writes something.
+  items)`, `Kit.hoverCard(props, trigger, body)`, `Kit.tooltip(props, trigger)`), and `&Html` /
+  `&BTreeMap<String, Html>` arguments in Rust (`surface::card(&ctx, &p, &body, &footer)`,
+  `interactive::accordion(&ctx, &p, &panels)`, `surface::dropdown_menu`, `surface::hover_card`,
+  `surface::tooltip`). A card draws its content and footer regions only when the slot writes something.
 - **JSON block.** In Go `JSONBlockProps.Value` is a `json.RawMessage`, re-spaced but never decoded, so key order
   and the text of numbers stay as given; `kit.JSONValue(v)` encodes a Go value for it without HTML escapes. In
   Java `Props.JsonBlock` takes a Jackson `JsonNode`, printed by `JsonPretty` (2-space indent, `"key": value`, one
   member per line, `{}` and `[]` when empty, keys in the node's order, no `<` escapes) before the text is
-  HTML-escaped. Both print the same text.
-- **Progress.** The value is a `*float64` in Go and a `BigDecimal` in Java. An absent value is the indeterminate
-  bar; zero is a value.
+  HTML-escaped. In Rust `code::JsonBlockProps::value` is a `serde_json::Value` pretty-printed with
+  `serde_json::to_string_pretty` and HTML-escaped. All three print the same text.
+- **Progress.** The value is a `*float64` in Go, a `BigDecimal` in Java, and an `Option<f64>` in Rust. An absent
+  value is the indeterminate bar; zero is a value.
 - **Alert dialog.** The confirm variant is destructive (the default) or primary; anything else is refused. Java
-  also refuses unknown sizes, orientations and alignments and heading levels outside 1 to 6, and validates the
-  dirty form's signal. The avatar's `src` and the alert dialog's `action` pass the URL check.
+  and Rust also refuse unknown sizes, orientations and alignments and heading levels outside 1 to 6, and validate
+  the dirty form's signal. The avatar's `src` and the alert dialog's `action` pass the URL check.
 - **Markdown.** CommonMark with the GFM tables, strikethrough, task lists and autolinks, and heading ids, then
-  sanitised (Go: goldmark and bluemonday; Java: commonmark-java and the OWASP HTML sanitiser). Raw HTML in the
+  sanitised (Go: goldmark and bluemonday; Java: commonmark-java and the OWASP HTML sanitiser; Rust:
+  `pulldown-cmark` and `html5ever` DOM allowlist in `fw_ui::render_markdown`). Raw HTML in the
   source, `script`, `iframe`, `svg`, forms, `on*` attributes, `javascript:` and `data:` URLs and any attribute or
   class outside the policy are removed. Kept are heading ids, `language-*` classes on `code`, `text-align` on
   table cells, display-only task-list checkboxes, images, and links with `http`, `https`, `mailto` or a relative
   URL. It may be given user data. A render failure shows the source in a `<pre>`.
 - **Code editor and diagram.** These are islands: the code editor is a `<textarea>` that `fc-code-editor.js`
   replaces with CodeMirror, and the diagram is Mermaid source (Java: `Kit.diagram(props, Markup.text(source))`,
-  with a label and the Mermaid bundle URL in the props) that `fc-diagram.js` draws. The components emit no
+  Rust: `diagram::diagram(&ctx, &DiagramProps { .. }, &Html::text(source))`, with a label and the Mermaid bundle
+  URL in the props) that `fc-diagram.js` draws. The components emit no
   `<script>`; the page names the island (see [pages](#pages-one-template-a-full-page-or-a-patch)).
 - **Permission-denied dialog.** `homeUrl` is required when the kind is `denied` and `loginUrl` when it is
-  `session`; rendering fails without it. In Java `Props.PermissionDeniedDialog.kindOf(message)` applies the
+  `session`; rendering fails without it. In Java `Props.PermissionDeniedDialog.kindOf(message)` and in Rust
+  `permissiondenied::permission_denied_kind_of(message)` apply the
   single-page application's rule for telling the two apart from an error message.
-- **Search select.** In Java its `href` is a `Function<String, String>` of the option's value. See [the forms
+- **Search select.** In Java its `href` is a `Function<String, String>` of the option's value; in Rust
+  `SearchSelectProps::href` is a URL template with `{value}` replaced per option. See [the forms
   page](/framework/ui/forms/#search-select-in-a-server-rendered-form).
 - **Pick list and multi-select.** For long role lists, a pick item takes a `key` (the id token, for a value that
   is not id-safe), a `group` heading, a `description` and `locked` (shown ticked, counted, submitted through a
@@ -319,38 +403,42 @@ their own in code.
 - **Date, time, number and tag inputs, file upload, calendar.** What each posts and what the server does
   with it is on [the forms page](/framework/ui/forms/#dates-numbers-tags-and-files-in-a-server-rendered-form).
   A tag input without a `name` and a calendar whose `month` is not `YYYY-MM` are refused; check a month
-  taken from a request with `kit.ValidMonth` / `Kit.validMonth` first.
-- **Context menu.** The menu takes the same actions as row actions (`kit.RowAction` / `Props.RowAction`),
-  one menu per record with an id built from the record. `kit.ContextRegion` / `Kit.contextRegion` wraps the
-  content that opens it. Where a `<div>` cannot go, such as a table row, `kit.OpenContextMenu(id)` /
-  `Markup.openContextMenu(id)` returns the one attribute to pass as the element's `attrs`. The region must
+  taken from a request with `kit.ValidMonth` / `Kit.validMonth` / `calendar::valid_month` first.
+- **Context menu.** The menu takes the same actions as row actions (`kit.RowAction` / `Props.RowAction` /
+  `table::RowAction`), one menu per record with an id built from the record. `kit.ContextRegion` /
+  `Kit.contextRegion` / `navigate::context_region` wraps the content that opens it. Where a `<div>` cannot go,
+  such as a table row, `kit.OpenContextMenu(id)` / `Markup.openContextMenu(id)` / `navigate::open_context_menu(id)`
+  returns the one attribute to pass as the element's `attrs`. The region must
   contain something focusable, or a keyboard user cannot open the menu there. See
   [the example below](#a-context-menu-on-a-table-row).
 - **Command palette.** Render one per page, in the layout, outside any form, with an `id` and a `signal`
   for the search text. It opens on Ctrl+K and ⌘K unless `noShortcut` is set; a visible button opens it with
-  `kit.OpenModal(id)` / `Markup.openModal(id)`. A mutating item is a button whose action is a POST, never a
-  link, and an item the user has no permission for is left out. For a list searched on the server, put the
-  request on the search box (`inputAttrs`) and answer with `kit.CommandPaletteList` /
-  `Kit.commandPaletteList`, which renders the list alone as the patch.
+  `kit.OpenModal(id)` / `Markup.openModal(id)` / `fw_ui::open_modal(id)`. A mutating item is a button whose action
+  is a POST, never a link, and an item the user has no permission for is left out. For a list searched on the
+  server, put the request on the search box (`inputAttrs`) and answer with `kit.CommandPaletteList` /
+  `Kit.commandPaletteList` / `navigate::command_palette_list`, which renders the list alone as the patch.
 - **Tree.** A branch is open when its `open` is set or a node below it is `current`; you do not compute
   that. For children loaded when a branch opens, give the node `branch`, an `id` and the request in its
-  `attrs` (`data-on:toggle__once`), and answer with `kit.TreeItems` / `Kit.treeItems`, patched into that id
-  in mode `inner`.
+  `attrs` (`data-on:toggle__once`), and answer with `kit.TreeItems` / `Kit.treeItems` / `navigate::tree_items`,
+  patched into that id in mode `inner`.
 - **Stepper.** The current step is the `value` you pass in `current`; the steps before it are complete and
   link to their `href`, the rest never link. Decide `current` on the server from the record's state, not
   from the address alone.
 - **Timeline.** Entries render in the order given. An entry's richer content is a slot named by the entry's
-  `value`: `Bodies`, a map of `templ.Component`, in Go, and the second argument of `Kit.timeline(props,
-  bodies)` in Java. `at` is an instant (`time.Time` / `Instant`), shown in the viewer's locale like the
+  `value`: `Bodies`, a map of `templ.Component`, in Go, the second argument of `Kit.timeline(props,
+  bodies)` in Java, and `&BTreeMap<String, Html>` in Rust (`navigate::timeline(&ctx, &p, &bodies)`). `at` is an
+  instant (`time.Time` / `Instant` / `jiff::Timestamp`), shown in the viewer's locale like the
   local time component.
 - **Table toolbar buttons.** A list page that has no page header keeps its own buttons (New, Import, the
   primary last) at the right end of the toolbar: pass them as `TableToolbarProps.Actions`, a `templ.Component`
-  in Go, and as the third argument of `Kit.tableToolbar` in Java. They are drawn beside the toolbar's form, not inside it, because a button may be a form of its own
+  in Go, the third argument of `Kit.tableToolbar` in Java, and the `actions: &Html` argument of
+  `list::table_toolbar(&ctx, &p, &filters, &actions)` in Rust. They are drawn beside the toolbar's form, not inside it, because a button may be a form of its own
   (a POST) and forms do not nest. Without `Actions` the toolbar is the form alone.
 - **Charts.** See [Charts in server-rendered pages](/framework/ui/charts/).
 - **The icon sprite.** Icons reference the sprite by URL. Override the base for a render with
-  `kit.WithSpriteURL(ctx, url)` in Go (the views do this for you from the assets' `SpriteURL()`) or
-  `Kit.withSpriteUrl(url, body)` in Java.
+  `kit.WithSpriteURL(ctx, url)` in Go (the views do this for you from the assets' `SpriteURL()`),
+  `Kit.withSpriteUrl(url, body)` in Java, or `RenderCtx::with_sprite_url(url)` in Rust (`views.render_ctx(...)`
+  sets it from `assets.sprite_url()`).
 
 ### A context menu on a table row
 
@@ -385,6 +473,49 @@ Kit.contextMenu(
         List.of(
             new Props.RowAction("eye", "Open", "/orders/" + o.id(), null, false, null),
             new Props.RowAction("trash-2", "Cancel order…", null, Markup.openModal("cancel-" + o.id()), true, null))))
+```
+
+</TabItem>
+<TabItem label="Rust">
+
+```rust
+use fw_ui::kit::navigate::{ContextMenuProps, context_menu, open_context_menu};
+use fw_ui::kit::table::{RowAction, TrProps, tr};
+use fw_ui::open_modal;
+
+let menu_id = format!("order-{}-ctx", o.id);
+let row = tr(
+    &ctx,
+    &TrProps {
+        id: format!("row-{}", o.id),
+        attrs: open_context_menu(&menu_id),
+        ..Default::default()
+    },
+    &cells,
+);
+
+let menu = context_menu(
+    &ctx,
+    &ContextMenuProps {
+        id: menu_id,
+        label: format!("Actions for order {}", o.id),
+        items: vec![
+            RowAction {
+                icon: "eye".to_owned(),
+                label: "Open".to_owned(),
+                href: format!("/orders/{}", o.id),
+                ..Default::default()
+            },
+            RowAction {
+                icon: "trash-2".to_owned(),
+                label: "Cancel order…".to_owned(),
+                destructive: true,
+                attrs: open_modal(&format!("cancel-{}", o.id)),
+                ..Default::default()
+            },
+        ],
+    },
+);
 ```
 
 </TabItem>
@@ -468,6 +599,44 @@ after Datastar. Only JavaScript assets of `UiAssets` can be named; anything else
 ```java
 return views.page(r, 200, "Editor", Markup.text("x"), List.of(), List.of("fc-code-editor.js", "fc-diagram.js"));
 ```
+
+</TabItem>
+<TabItem label="Rust">
+
+```rust
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use fw_ui::{Assets, Flash, FlashKind, Views, ViewsConfig};
+
+let mut flashes = BTreeMap::new();
+flashes.insert("saved".to_owned(), Flash::new(FlashKind::Success, "Saved.", ""));
+
+let views = Arc::new(Views::new(
+    Arc::new(Assets::load()),
+    ViewsConfig {
+        title_suffix: " - Demo".to_owned(),
+        login_path: Some("/auth/login".to_owned()),
+        flashes,
+        ..Default::default()
+    }
+    .with_shell(|_headers| shell_props()),
+)?);
+
+// Full document on navigation, or a #fw-page morph patch on Datastar requests:
+let ctx = views.render_ctx(&req.headers, None, None);
+let resp = views.page_for_request(&req, "Orders", &content, &ctx)?;
+
+// Stream several patches in one Datastar response:
+let sse = views.stream(|p| {
+    p.inner("#rows", &rows)?;
+    p.flash(&Flash::new(FlashKind::Success, "Saved.", ""))?;
+    Ok(())
+})?;
+```
+
+`views.page(&req.headers, title, &body, &ctx)` renders without an authenticated `Context`;
+`views.page_with_context(&req.headers, req.context(), title, &body, &ctx)` (or `page_for_request`)
+resolves per-client theme overrides and shell branding when configured.
 
 </TabItem>
 </LangTabs>
@@ -593,6 +762,27 @@ The guard that applies this is the sessions guard (`CsrfGuard.forSessions`). The
 (`CsrfGuard.publicForm`) stays JSON-only on every route.
 
 </TabItem>
+<TabItem label="Rust">
+
+Register the route with `RouteOptions { accept_forms: true, ..RouteOptions::default() }`. On success,
+`views.see_other(&req.headers, "/orders", Some("saved"), is_https)` answers `303` with `Location` and
+a `fw_flash` cookie, or `200` with the cookie and a Datastar redirect patch when `Datastar-Request: true`:
+
+```rust
+use std::collections::BTreeMap;
+use fw_ui::{Flash, FlashKind, Views, ViewsConfig};
+
+let mut flashes = BTreeMap::new();
+flashes.insert("saved".to_owned(), Flash::new(FlashKind::Success, "Saved.", "The order was saved."));
+
+let views = Views::new(assets, ViewsConfig { flashes, ..Default::default() })?;
+// in the POST handler, after the use case succeeded:
+let resp = views.see_other(&req.headers, "/orders", Some("saved"), true)?;
+```
+
+`views.flash_cookie_header(key, is_https)` formats the `Set-Cookie` header on its own.
+
+</TabItem>
 </LangTabs>
 
 **The flash cookie holds a key, never text.** The messages are registered when the views are built
@@ -668,6 +858,22 @@ Views views = Views.builder(assets).imageSource("https://tile.openstreetmap.org"
 `ViewCsp.policy(hashes, sources)` builds the policy; an invalid source makes `build()` throw `IllegalArgumentException`.
 
 </TabItem>
+<TabItem label="Rust">
+
+```rust
+let views = Views::new(
+    assets,
+    ViewsConfig {
+        image_sources: vec!["https://tile.openstreetmap.org".to_owned()],
+        ..Default::default()
+    },
+)?;
+```
+
+`fw_ui::csp_with_image_sources(script_hashes, image_sources)` builds the policy; an invalid hash or
+source returns `Err(ViewsError::InvalidCsp(..))`.
+
+</TabItem>
 </LangTabs>
 
 ## Datastar helpers
@@ -714,6 +920,36 @@ if ds.IsDatastar(r) {
 
 The HTTP module's Datastar support (see [HTTP](/framework/web/http/)) is used by `Views` and `Patches`. A
 handler normally uses `Views` and `Patches` rather than writing events itself.
+
+</TabItem>
+<TabItem label="Rust">
+
+`fw_ui::ds` provides the Datastar 1.0 SSE frame builders and signal decoder:
+
+```rust
+use fw_ui::ds::{
+    PatchOptions, SignalsOptions, format_patch_elements, format_patch_signals, format_redirect,
+    is_datastar, read_signals, sse_response,
+};
+
+if is_datastar(&req.headers) {
+    let mut frames = format_patch_elements(pool_rows.as_str(), &PatchOptions::default())?;
+    frames.push_str(&format_patch_elements(
+        pool_count.as_str(),
+        &PatchOptions::inner("#pools-count"),
+    )?);
+    return Ok(sse_response(frames)?);
+}
+```
+
+- `PatchOptions` offers constructors `inner`, `append`, `prepend`, `replace`, and `remove`, plus
+  `event_id`, `retry` (emitted only when different from `DEFAULT_RETRY`, 1000 ms), `mode`
+  (`PatchMode`), `view_transition`, and `namespace` (`PatchNamespace`).
+- `format_patch_signals(&json_value, &SignalsOptions { only_if_missing, .. })` encodes signal patches.
+- `format_redirect(path)` validates `is_local_path(path)` (returning `DatastarError::UnsafeRedirect`
+  otherwise).
+- `read_signals::<T>(&method, &uri, &body)` reads the `datastar` query parameter for `GET`, `HEAD`,
+  and `DELETE` and the JSON body (capped at `MAX_SIGNAL_BYTES`, 1 MiB) for other methods.
 
 </TabItem>
 </LangTabs>
@@ -775,6 +1011,35 @@ return List.of(
 ```
 
 </TabItem>
+<TabItem label="Rust">
+
+```rust
+use fw_ui::kit::appshell::{NavGroup, NavItem};
+
+// Pages at the top level (empty label):
+let nav = vec![NavGroup {
+    items: vec![
+        NavItem { label: "Orders".into(), href: "/orders".into(), icon: "list".into(), current: true },
+        NavItem { label: "Admin".into(), href: "/admin".into(), icon: "settings".into(), current: false },
+    ],
+    ..Default::default()
+}];
+
+// A collapsible section with an icon and a top-level link back:
+let admin_nav = vec![
+    NavGroup { label: ctx.t("admin.title"), icon: "settings".into(), items, ..Default::default() },
+    NavGroup {
+        items: vec![NavItem { label: ctx.t("admin.back"), href: back, icon: "arrow-left".into(), current: false }],
+        ..Default::default()
+    },
+];
+```
+
+`Views` fills `AppShellProps::nav_open` and `nav_scroll` from the `fc_nav` and `fc_nav_scroll` cookies
+automatically via `nav_open_from_headers` and `nav_scroll_from_headers`; `appshell::nav_flyouts` renders
+the collapsed-sidebar fly-outs.
+
+</TabItem>
 </LangTabs>
 
 **What is open when a page loads is decided by the server and is in the HTML**, so the sidebar is drawn as it
@@ -817,11 +1082,12 @@ by a page that draws a diagram. The Go module serves the same files under the pr
 
 ### How the files are served and cached
 
-Both modules answer a file with an `ETag` (the quoted first 32 hex digits of its sha256) and answer
+Go, Java, and Rust all answer a file with an `ETag` (the quoted first 32 hex digits of its sha256) and answer
 `If-None-Match` matching `*`, the tag or `W/` plus the tag (in a comma-separated list) with `304`. A URL with the
-content hash (`?v=`) is cached for a year (`public, max-age=31536000, immutable`), and one without it for an
-hour (`public, max-age=3600, must-revalidate`). Datastar is pinned by sha256 (Go: `assets.DatastarSHA256`), as
-are Mermaid and the islands, and a test checks that every icon the kit names is in the sprite.
+content hash (`?v=`) is cached for a year (`public, max-age=31536000, immutable`), and one without it for a
+short window (`public, max-age=3600, must-revalidate` in Go and Java; `public, max-age=300` in Rust). Datastar
+is pinned by sha256 (Go: `assets.DatastarSHA256`; Rust: `fw_ui::assets::DATASTAR_SHA256`), as are Mermaid and the
+islands, and a test checks that every icon the kit names is in the sprite.
 
 In Go the files are an instance you load once; `assets.Load` reads every file and fails when one is missing.
 Use these calls when you mount the files yourself rather than through `fwui`:
@@ -838,7 +1104,8 @@ mux.Handle(assets.SpriteAliasPath, a.Handler()) // /icons/lucide-sprite.svg, the
 ```
 
 A file added with `WithFiles` cannot take the name of a built-in one. `a.HasIcon(name)` says whether the sprite has
-an icon. In Java, `assets.register(routes.forModule("ui"))` mounts `UiAssets` on your `Routes`.
+an icon. In Java, `assets.register(routes.forModule("ui"))` mounts `UiAssets` on your `Routes`; in Rust,
+`views.register_routes(&mut router)` mounts `Assets` (and `assets.has_icon(name)` checks the sprite).
 
 ## Your own look: design tokens
 
@@ -908,10 +1175,31 @@ Views.builder(ASSETS).theme("app-theme.css").build();
 ```
 
 </TabItem>
+<TabItem label="Rust">
+
+```rust
+use std::sync::Arc;
+use fw_ui::{Assets, Views, ViewsConfig};
+
+let assets = Arc::new(
+    Assets::load().with_theme("app-theme.css", app_theme_css.into_bytes())?,
+);
+let views = Views::new(
+    assets,
+    ViewsConfig::default().with_theme("app-theme.css"),
+)?;
+```
+
+`Assets::with_theme` and `Views::new` both validate the CSS with `fw_ui::theme::check_file` against
+the 164 embedded design tokens (`fw_ui::theme::tokens()`), returning `ThemeError::InvalidFile` /
+`ViewsError::InvalidTheme` on any violation.
+
+</TabItem>
 </LangTabs>
 
 Start-up fails, naming the line and the rule, when the file has another selector, an at-rule, `!important`, a
-name that is not a token or a missing dark value (Go `theme.CheckFile`, Java `ThemeFile.check`).
+name that is not a token or a missing dark value (Go `theme.CheckFile`, Java `ThemeFile.check`, Rust
+`fw_ui::theme::check_file`).
 
 ### A client's override (optional)
 
@@ -948,6 +1236,37 @@ views.register(routes);
 ```
 
 A `ClientTheme` checks itself with `problem()`; use it as the client setting's rule.
+
+</TabItem>
+<TabItem label="Rust">
+
+```rust
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use fw_ui::theme::{ClientTheme, ThemeValues};
+use fw_ui::{Assets, Views, ViewsConfig};
+
+let views = Arc::new(Views::new(
+    Arc::new(Assets::load().with_theme("app-theme.css", app_theme_css.into_bytes())?),
+    ViewsConfig::default()
+        .with_theme("app-theme.css")
+        .with_client_theme(move |cx| {
+            Ok(ClientTheme {
+                tokens: ThemeValues {
+                    root: BTreeMap::from([("--primary".into(), "#1d4ed8".into())]),
+                    dark: BTreeMap::from([("--primary".into(), "#60a5fa".into())]),
+                },
+                ..Default::default()
+            })
+        }),
+)?);
+// Mounts GET/HEAD /fw-ui/client/theme.css requiring an authenticated Context:
+views.register_routes(&mut router);
+```
+
+`ClientTheme::problem(&self) -> Option<String>` plugs directly into `fw_client_settings` rules;
+`Views::page_with_context` (or `page_for_request`) links `/fw-ui/client/theme.css?v=<12 hex>` and
+applies `ClientTheme::apply_brand` when the shell has no brand of its own.
 
 </TabItem>
 </LangTabs>
@@ -1166,6 +1485,12 @@ Build the pages from the UI module (Go) or your `Views` (Java) and the admin reg
     pages.routes(routes.forModule("orders-admin"));
     ```
   </TabItem>
+  <TabItem label="Rust">
+    Server-rendered HTML admin pages (`adminui` / `AdminPages`) are not built in `fw-ui` yet. Rust
+    services serve the JSON admin operations via `fw-admin` and `fw-flowcatalyst::admin`
+    (`register_catalog_sections`, `register_users_section`, `register_activity_section`) and can render
+    custom admin pages directly with `fw_ui::Views` and `fw_ui::kit`.
+  </TabItem>
 </LangTabs>
 
 `PageSize` (Java `pageSize`) sets the rows of a list page (1 to 200, default 25). `Without(adminui.Roles)` (Java
@@ -1193,6 +1518,10 @@ which puts it in the admin shell with its breadcrumbs and refuses a viewer who m
     ```java
     routes.get(SECTION.path(), r -> pages.page(r, SECTION.id(), "Orders", counts(store)), RouteOptions.requiresContext());
     ```
+  </TabItem>
+  <TabItem label="Rust">
+    Register custom sections on `fw_admin::AdminRegistry` and render their pages using `Views` with
+    your application's `AppShellProps` until server-rendered admin pages are added to `fw-ui`.
   </TabItem>
 </LangTabs>
 
@@ -1290,10 +1619,38 @@ overload with an `Options` takes `withDebounce(d)`, `withFallbackPoll(d)`, `with
 dependency of `framework-ui` — add `framework-data` when using `PushLive`.
 
 </TabItem>
+<TabItem label="Rust">
+
+Enable the `push` Cargo feature on `fw-ui` to use `fw_ui::live_stream` over `Arc<fw_push::PushHub>`:
+
+```rust
+use fw_ui::{LiveOptions, live_stream};
+
+// GET /ui/orders/live (registered with require_context and the page's permission)
+let resp = live_stream(
+    Some(Arc::clone(&push_hub)),
+    cx.clone(),
+    vec!["orders:board".to_owned()],
+    LiveOptions::default(), // debounce: 150ms, fallback_poll: 15s, initial_render: true
+    move |patches| {
+        let board = load_board(&cx);
+        patches.outer(&render_board(&board))?;
+        Ok(())
+    },
+);
+```
+
+`LiveOptions` configures `debounce` (default `DEFAULT_LIVE_DEBOUNCE`, 150 ms), `fallback_poll`
+(default `DEFAULT_LIVE_FALLBACK_POLL`, 15 s; `Duration::ZERO` disables polling when `hub` is `None`),
+and `initial_render` (default `true`). It filters `PushHub::subscribe_live()` events by topic and
+`entry.visible_to(client_id)`, coalesces bursts within the debounce window, and returns a streaming
+`200 text/event-stream` response with `Cache-Control: no-cache` and `X-Accel-Buffering: no`.
+
+</TabItem>
 </LangTabs>
 
-Both bridges start watching the topics before they render the first patch, and wait until the watch says it
-is open before they render (since 2026-12-04; see [watching topics on the server](/framework/web/push/#watching-topics-on-the-server)).
+The Go and Java bridges start watching the topics before they render the first patch, and wait until the watch says it
+is open before they render (see [watching topics on the server](/framework/web/push/#watching-topics-on-the-server)).
 Your render callback therefore reads the state only once every later push will reach the stream, so a change
 made while the page connects is always rendered, at worst once more than needed. Opening is an in-memory step;
 if the watch has not said it is open within two seconds the bridge renders anyway, and a change made before
@@ -1316,7 +1673,9 @@ In Go, `assets.Load(assets.WithCompression())` compresses each CSS, JavaScript a
 (Brotli 9, gzip 9) on first request and keeps the bytes, so a file is not compressed again per request.
 `compress.Handler` compresses pages and Datastar streams (and `text/css`, `text/javascript` and `image/svg+xml`, so
 it can wrap the assets handler too), flushes each event, gives each coding its own `ETag` suffix and matches
-`If-None-Match` per variant. Compression is off unless you switch it on, and the Java module has none.
+`If-None-Match` per variant. In Rust, `fw_ui::Assets` compresses compressible static assets on demand with gzip
+(cached once per file; enabled by default and configurable via `Assets::with_compression(bool)`). Compression is
+off unless switched on in Go, and the Java module has none.
 
 Use the assets option for the static files and the middleware for pages and streams. Without `WithCompression`
 the middleware compresses a file again on every request that negotiates a coding; with it, the answer already has
@@ -1333,10 +1692,11 @@ uncompressed body) still matches the uncompressed tag. A `HEAD` carries the head
 
 ## Testing and demos
 
-Both languages run the kit's fixtures against their renderers (every fixture directory, 98 today) and carry
-an XSS sweep. Each has an orders demo with the same in-memory orders (23 seeded), pages, URLs, element ids and
-signals, so one browser check runs against both: `go/ui/fwui/examples/orders-demo-templ` and
-`examples/orders-demo-jte`. The demos are the best worked examples of everything on this page. Neither needs a
+Go, Java, and Rust all run the kit's shared fixtures against their renderers (all 100 fixture
+directories, 382 cases today; in Rust via `rust/conformance/tests/ui_kit.rs` and `ui_theme.rs`) and
+carry an XSS sweep. Go and Java each also ship an orders demo with the same in-memory orders (23 seeded),
+pages, URLs, element ids and signals, so one browser check runs against both:
+`go/ui/fwui/examples/orders-demo-templ` and `examples/orders-demo-jte`. The demos are the best worked examples of everything on this page. Neither needs a
 database, a configuration file or a sign-in: the Go demo uses `fw.App`, `httpfw` and `fwui` with plain handlers
 and no `auth` module.
 
@@ -1430,6 +1790,15 @@ kit's own look: the check allows none.
 | Views & Pages | `Views`, `UiAssets.load()`, `assets.register(routes)`, `Patches.ping()`, `Datastar.stream(req, fn)` | Render full JTE/Markup pages, static assets, Datastar SSE patches, and `: ping` heartbeats |
 | Live & Admin | `PushLive.stream(...)` (25s default `: ping` heartbeat), `AdminPages`, `LongRunViews` | Push-backed live Datastar streams, server-rendered admin pages, and long-run progress UI |
 | Components & i18n | `Kit.*`, `Props.*`, `Markup.*`, `Messages` | Server-rendered UI kit components, safe URLs, and localized messages |
+
+</TabItem>
+<TabItem label="Rust">
+
+| Group | Symbol | Purpose |
+|---|---|---|
+| Views & Pages | `Views::new`, `Assets::load`, `views.register_routes(&mut router)`, `views.page_for_request`, `views.stream`, `views.see_other` | Render full HTML5 pages, CSP, flash cookies, static assets, `/fw-ui/client/theme.css`, and Datastar SSE patches |
+| Live & Theme | `fw_ui::live_stream` (feature `push`), `fw_ui::theme::{tokens, check_file, ClientTheme}` | Push-backed live Datastar streams and 164 validated design tokens with per-client overrides |
+| Components & i18n | `fw_ui::kit::*`, `Html` / `HtmlBuf` / `Attrs` / `RenderCtx`, `fw_ui::ds::*`, `fw_i18n::{Bundle, Localizer, LocaleResolver}` | Server-rendered UI kit components (100 fixture directories), URL/XSS guards, Datastar SSE helpers, and localized catalogs |
 
 </TabItem>
 </LangTabs>

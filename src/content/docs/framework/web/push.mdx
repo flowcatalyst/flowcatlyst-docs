@@ -18,6 +18,14 @@ sources:
   - "fw:go/usecase"
   - "fw:go/push/module.go (settings)"
   - "fw:go/push/hub.go"
+  - "fw:rust/crates/fw-push/src/lib.rs"
+  - "fw:rust/crates/fw-push/src/hub.rs"
+  - "fw:rust/crates/fw-push/src/log.rs"
+  - "fw:rust/crates/fw-push/src/tickets.rs"
+  - "fw:rust/crates/fw-push/src/topic.rs"
+  - "fw:rust/crates/fw-push/migrations/V0002__partition_push_log.sql"
+  - "fw:rust/crates/fw-usecase/src/push.rs"
+  - "fw:rust/conformance/tests/push.rs"
 ---
 
 import { TabItem } from '@astrojs/starlight/components';
@@ -35,7 +43,7 @@ normative text is the [push specification](/framework/specs/push/); for the idea
 client side see the [push guides](/guides/push/publish-and-subscribe/).
 
 This page explains when to push and when to do something else, how a push travels and what a client sees
-when it misses one, how to publish, subscribe and configure the module in Go and Java, and the mistakes
+when it misses one, how to publish, subscribe and configure the module in Go, Java and Rust, and the mistakes
 to avoid.
 
 ## When to push, and when not to
@@ -100,10 +108,12 @@ every stream subscribed to its topic, in log order, once, as long as the stream 
 the retention window. A client that resumes from an older id than it needs gets those pushes again, so it
 should ignore ids it has already applied.
 
-In Java `Pushes` (and `RedisPushLogs`) live in `framework-data`; in Go the package is `push`.
-A Java host and a Go host on one database share the tables, the notification channels and the relay lock, so a
-service can move from one language to the other one instance at a time. Both pass the same shared test cases
-(`conformance/push/`: topics, tickets, the bytes on the wire and replays).
+In Go the package is `push`; in Java `Pushes` (and `RedisPushLogs`) live in `framework-data`; in Rust the crate is
+`fw-push` (`PushHub`, `Granter`, `TicketKeys`, `MemoryPushLog`, `PostgresPushLog` behind feature `postgres`, and
+`RedisPushLog` behind feature `redis`). Hosts in Go, Java and Rust on one database share the tables (`V0001` and
+`V0002__partition_push_log.sql`), the notification channels and the relay lock, so a service can move from one language
+to another one instance at a time. All three pass the same shared test cases (`conformance/push/`: topics, tickets, the
+bytes on the wire and replays; run in Rust by `rust/conformance/tests/push.rs`).
 
 ## What a client sees when it missed something
 
@@ -129,9 +139,9 @@ close the gap between loading a page and listening, use the [snapshot with a cur
 
 | `push.driver` | Where the log lives | Notes |
 |---|---|---|
-| `postgres` (default) | Tables `fw_push_outbox` and `fw_push_log` in the default database; `fw_push_log` is partitioned by day and [registered with the partition manager](#the-logs-table-and-the-partition-manager); ids from the counter row `fw_push_log_head`, `pg_notify('fw_push_log')` | Both languages |
-| `redis` | A Redis stream `<prefix>fw:push` and channel `<prefix>fw:push:end`; the database still holds the outbox and the relay lock | Both languages. Redis 6.2 or Valkey, one standalone server |
-| `platform` | The platform's push gateway holds the log and serves the routes | Go only. See [the platform gateway driver](#the-platform-gateway-driver-go) |
+| `postgres` (default) | Tables `fw_push_outbox` and `fw_push_log` in the default database; `fw_push_log` is partitioned by day and [registered with the partition manager](#the-logs-table-and-the-partition-manager); ids from the counter row `fw_push_log_head`, `pg_notify('fw_push_log')` | Go, Java and Rust |
+| `redis` | A Redis stream `<prefix>fw:push` and channel `<prefix>fw:push:end`; the database still holds the outbox and the relay lock | Go, Java and Rust. Redis 6.2 or Valkey, one standalone server |
+| `platform` | The platform's push gateway holds the log and serves the routes | Go (with Rust `fw-usecase` able to emit platform `PUSH` outbox rows). See [the platform gateway driver](#the-platform-gateway-driver-go) |
 
 Start with `postgres`: it needs nothing beyond the database the service already has. Move the log to `redis`
 when push traffic is high enough that you want it off the database; the outbox stays in the database either
@@ -200,6 +210,33 @@ builder.topic("orders:field-worker:{principal}:jobs");
 `basePath("/api")` serves `/api/push/subscriptions`.
 
 </TabItem>
+<TabItem label="Rust">
+
+Declare your `TopicRule`s, parse `TicketKeys`, create a `Granter` and a `PushLog` (`PostgresPushLog` with feature
+`postgres`, `RedisPushLog` with feature `redis`, or `MemoryPushLog`), and mount `PushHub` on `fw_http::Router`:
+
+```rust
+use std::sync::Arc;
+use std::time::Duration;
+use fw_push::{Granter, PostgresPushLog, PushHub, TicketKeys, TopicRule};
+
+let rules = vec![
+    TopicRule::new("orders:order:{id}", &["orders:order:view"])?,
+    TopicRule::new("orders:field-worker:{principal}:jobs", &[])?,
+    TopicRule::public("orders:public")?,
+];
+let keys = TicketKeys::parse(&ticket_key_config)?;
+let granter = Arc::new(Granter::new("orders", rules, Some(keys), Duration::from_secs(3600)));
+
+let log = Arc::new(PostgresPushLog::with_partitions(db.clone(), Some(&partitions))?);
+let hub = Arc::new(PushHub::new(granter, log, Arc::clone(&clock)));
+hub.mount(&mut router); // mounts GET /push/keys, POST /push/subscriptions, GET /push/stream
+```
+
+Apply `fw_push::migration_set()` (module `PUSH_MODULE_ID`, embedding `V0001__create_push_tables.sql` and
+`V0002__partition_push_log.sql`, byte-identical to Go and Java) to your default database.
+
+</TabItem>
 </LangTabs>
 
 ### The log's table and the partition manager
@@ -248,6 +285,26 @@ runs. The refusal is reported when the push module boots, so it appears once the
 are fixed, not in the same list.
 
 </TabItem>
+<TabItem label="Rust">
+
+Register `fw_push::log_table()` with `fw_partitions::PartitionManager`, then build `PostgresPushLog::with_partitions`
+so start-up verifies registration (failing with a `StartupError` keyed `module = "push", key = "fw_push_log"` if
+omitted):
+
+```rust
+use fw_partitions::PartitionManager;
+use fw_push::PostgresPushLog;
+
+let partitions = PartitionManager::new(db.clone(), vec![fw_push::log_table()], clock.clone());
+partitions.ensure_all().await?;
+
+let log = PostgresPushLog::with_partitions(db.clone(), Some(&partitions))?;
+```
+
+`fw_push::log_table()` declares `fw_push_log` partitioned by UTC day on `logged_at`, three days lookahead, and 24-hour
+retention. You can also call `fw_push::log_partitions(Some(&partitions))` directly.
+
+</TabItem>
 </LangTabs>
 
 What follows from this:
@@ -266,8 +323,8 @@ What follows from this:
 - **Upgrading.** The module's second migration replaces the table and does not copy its rows. Ids carry on
   from where they were, and a client that resumes afterwards from an older id gets one `reset` and reloads.
   Instances of the previous version cannot log pushes after the migration ran (their insert is refused and
-  the pushes wait in the outbox), so finish the rollout promptly. A Go and a Java host on one database must
-  both be of the new version.
+  the pushes wait in the outbox), so finish the rollout promptly. Go, Java and Rust hosts on one database must
+  all be of the new version.
 - **A host that applies the push migrations itself** (`push.ExternalMigrations()`) copies the second
   migration file as well and registers the table the same way.
 
@@ -404,6 +461,29 @@ try (Connection tx = n.dataSource.getConnection()) {
 ```
 
 </TabItem>
+<TabItem label="Rust">
+
+Inside a use case, attach `fw_usecase::Push::new(topic, event_type, &data)` to your `Plan` with `.and_push(...)`:
+
+```rust
+use fw_usecase::{Plan, Push};
+use serde_json::json;
+
+let plan = Plan::emit(event)
+    .and_push(Push::new(
+        format!("test:order:{order_id}"),
+        "order.updated",
+        &json!({ "orderId": order_id, "version": version }),
+    ));
+```
+
+Configure the runner with `runner.with_push_max_data_bytes(max_bytes)` (and `runner.with_platform_pushes(true)` when
+writing `PUSH` rows to `outbox_messages` instead of `fw_push_outbox`). Outside a use case, call
+`fw_usecase::push::insert_hosted_push(&mut tx, topic, event_type, client, data_json, now).await` inside a database
+transaction, or `hub.publish(topic, event_type, client, raw_json).await` to append directly to the hub's log and
+broadcast locally.
+
+</TabItem>
 </LangTabs>
 
 An invalid push thrown while a use case is decided, or data over `push.max-data-bytes`, fails the run as `INTERNAL` /
@@ -466,6 +546,14 @@ String cursor = n.pushes.cursor(); // before the state read
 ```
 
 </TabItem>
+<TabItem label="Rust">
+
+```rust
+let cursor = log.latest().await?.to_string(); // before the state read (or log.bounds().await?.1)
+let order = repo.find(&ctx, &id).await?;
+```
+
+</TabItem>
 </LangTabs>
 
 ## Rules and tickets
@@ -473,8 +561,8 @@ String cursor = n.pushes.cursor(); // before the state read
 A **rule** lets a context subscribe without a ticket. `{principal}` must be the context's principal, `{client}` its
 client, any other `{name}` matches one segment, and every required permission must be held. A rule with neither
 `{principal}` nor a permission is refused at start-up (Go: `ErrOpenRule`); a deliberately open one is declared with
-`PublicTopic` / `publicTopic`. Rules are declared on the builder (`Declared.Topic` with `Requires(...)`, or `NewRule`, in
-Go; `Pushes.Builder.topic` or `Rule.of` in Java) and are data (`Pushes.Rules` / `Pushes.rules()`), so a gateway can
+`PublicTopic` (Go), `publicTopic` (Java), or `TopicRule::public` (Rust). Rules are declared on the builder (`Declared.Topic` with `Requires(...)`, or `NewRule`, in
+Go; `Pushes.Builder.topic` or `Rule.of` in Java; `TopicRule::new(pattern, &requires)` passed to `Granter::new` in Rust) and are data (`Pushes.Rules` / `Pushes.rules()`), so a gateway can
 apply them.
 
 Anything a rule cannot express is a **ticket**, minted by the application's own endpoint after its own access check.
@@ -498,6 +586,28 @@ bound, _ := n.p.TicketWith(fw.ContextFor(acme), TicketOptions{ProofKey: "jkt-1"}
 String ticket = n.pushes.ticket(Context.of(ACME).withPrincipal(new PrincipalId("prn_9")), "test:order:{id}", "test:public");
 String bound = n.pushes.ticketWith(Context.of(ACME), new Pushes.TicketOptions("jkt-1", null), "test:order:{id}");
 ```
+
+</TabItem>
+<TabItem label="Rust">
+
+```rust
+use fw_push::{TICKET_AUDIENCE, TICKET_TTL, TicketClaims, TicketCnf, TicketKeys};
+
+let now = clock.now().as_second();
+let ticket = ticket_keys.sign(&TicketClaims {
+    iss: "test".to_owned(),
+    aud: TICKET_AUDIENCE.to_owned(),
+    client: "acme".to_owned(),
+    topics: vec!["test:order:{id}".to_owned(), "test:public".to_owned()],
+    sub: Some("prn_9".to_owned()),
+    cnf: Some(TicketCnf { jkt: "jkt-1".to_owned() }), // optional DPoP key binding
+    iat: now,
+    exp: now + TICKET_TTL.as_secs() as i64,
+    stream_exp: None,
+})?;
+```
+
+Generate a new `<kid>:<base64url(32-byte seed)>` key with `TicketKeys::generate("k1")?`. `TicketKeys::check(raw, &TicketCheck { ... })` verifies compact EdDSA JWS tickets and `TicketKeys::jwks_value()` renders the public JWKS served by `GET /push/keys`.
 
 </TabItem>
 </LangTabs>
@@ -530,9 +640,9 @@ standard unpadded base64url encoder. See the [token spelling contract](/framewor
   handler's and net/http's background read of the connection, which is what notices the closed client; in Java a
   stream is one virtual thread parked on its queue.
 
-`endStreams(holder)` (Go `EndStreams(ctx, Holder{...})`; `EndPrincipal` / `endPrincipal` for one principal) ends the
+`endStreams(holder)` (Go `EndStreams(ctx, Holder{...})`; `EndPrincipal` / `endPrincipal` for one principal; Rust `PostgresPushLog::end_streams(&StreamHolder { principal, device, session })`) ends the
 matching streams on every instance with `auth-expired`. With the Postgres driver it is a `pg_notify('fw_push_end', ...)`
-whose payload is the same in both languages. For field revocations, the
+whose payload is the same across Go, Java and Rust. For field revocations, the
 FlowCatalyst module maps each event to a holder, so a revoked worker's streams end from the same handler:
 
 <LangTabs>
@@ -552,6 +662,20 @@ receivers.onFieldRevocation((ctx, event) -> pushes.endStreams(PushHolders.of(eve
 ```
 
 </TabItem>
+<TabItem label="Rust">
+
+```rust
+use fw_push::StreamHolder;
+
+push_log
+    .end_streams(&StreamHolder {
+        principal: Some(worker_id),
+        ..StreamHolder::default()
+    })
+    .await?;
+```
+
+</TabItem>
 </LangTabs>
 
 Ending streams when a session signs out is not built yet.
@@ -561,7 +685,7 @@ Ending streams when a session signs out is not built yet.
 Sometimes the listener is your own server code, not a browser: a server-rendered page that patches its fragments when
 a push arrives is the usual case. Opening an HTTP stream to your own instance would be wasteful, so the module lets a
 handler watch topics in-process. This is what the UI module's live updates (`fwui.Live` in Go, `PushLive.stream` in
-Java) are built on; prefer those for a page, see [live updates from push](/framework/ui/server-rendered/#live-updates-from-push).
+Java, `fw-ui` `PushLive` in Rust) are built on; prefer those for a page, see [live updates from push](/framework/ui/server-rendered/#live-updates-from-push).
 
 A watch is a stream like any other on the hub: it receives the context's client's pushes (and the platform client's)
 on the named topics, in delivery order, counts against `push.max-streams-per-principal` and `push.max-streams`, is
@@ -604,6 +728,41 @@ first render):
 
 ```java
 pushes.watch(context, topics, entry -> dirty.offer(true), opened::countDown);
+```
+
+</TabItem>
+<TabItem label="Rust">
+
+`PushHub::watch(cancel, &cx, &topics, opts, on_entry)` subscribes in-process for `cx.client()` and invokes `on_entry`
+in delivery order until `cancel` is cancelled, `hub.drain()` fires, or `on_entry` returns `Err`. Pass
+`fw_push::on_open(cb)` (or `WatchOptions::new().on_open(cb)`) to be notified as soon as the subscription is registered
+in the hub, before the first entry is delivered:
+
+```rust
+use tokio::sync::oneshot;
+use tokio_util::sync::CancellationToken;
+
+let (opened_tx, opened_rx) = oneshot::channel();
+let cancel = CancellationToken::new();
+
+tokio::spawn({
+    let hub = Arc::clone(&hub);
+    let cancel = cancel.clone();
+    async move {
+        hub.watch(
+            cancel,
+            &cx,
+            &topics,
+            fw_push::on_open(move || { let _ = opened_tx.send(()); }),
+            |_entry| {
+                let _ = dirty_tx.try_send(());
+                Ok::<(), std::convert::Infallible>(())
+            },
+        )
+        .await
+    }
+});
+let _ = opened_rx.await; // safe to read initial state now
 ```
 
 </TabItem>
@@ -664,15 +823,28 @@ builder.redis(RedisPushLogs.redis(prefix));
 `RedisClient` of your own.
 
 </TabItem>
+<TabItem label="Rust">
+
+Enable the `redis` feature on `fw-push` and construct `RedisPushLog::new(redis_conn, prefix)` over a
+`fw_redis::RedisConnection`:
+
+```rust
+use std::sync::Arc;
+use fw_push::{PushHub, RedisPushLog};
+
+let log = Arc::new(RedisPushLog::new(redis_conn, "")); // empty prefix in production
+let hub = Arc::new(PushHub::new(granter, log, clock));
+```
+
+</TabItem>
 </LangTabs>
 
 The prefix is empty in production; it goes before both keys, so tests give each test its own.
 
 - **Keys.** The stream `<prefix>fw:push` (one entry per push with the fields `topic`, `type`, `client`, `data`,
   `outbox`, `logged_at` in that order; `logged_at` is microseconds since the epoch) and the pub/sub channel
-  `<prefix>fw:push:end`, whose message is the holder's JSON. The Java and Go drivers write the same layout key for key
-  and field for field, so one stream can be shared (the Java tests assert the layout; a run against a Go host is not
-  part of them). Redis 6.2 or Valkey is needed (exclusive range ids), on one standalone server.
+  `<prefix>fw:push:end`, whose message is the holder's JSON. The Go, Java and Rust drivers write the same layout key for key
+  and field for field, so one stream can be shared. Redis 6.2 or Valkey is needed (exclusive range ids), on one standalone server.
 - **Ids.** The entry id `ms-seq` is sent as `ms * 2^20 + seq`, so ids increase but are not contiguous and are far above
   the 1, 2, 3 of the Postgres driver. A sequence of 2^20 or more is an error, not a wrong id. Clients treat ids as opaque.
 - **Append** is one `MULTI`/`EXEC` of `XADD` in the relay's order, before the relay deletes the outbox rows. A crash
@@ -719,7 +891,9 @@ fc, err := flowcatalyst.Build(ctx, b, fcd, flowcatalyst.WithPushes(p))
 **No cursor.** The gateway owns the log, so `Cursor()` returns `""` and `HasCursor()` is false. A snapshot endpoint has
 nothing to hand the client; the client's first listen is live, and it reads its state once more when the stream reports
 `subscribed` to close the gap. `EndStreams` and `EndPrincipal` return `ErrPlatformDriver`: the gateway ends the streams of
-a platform sign-out and of a revoked field login. The Java framework does not have this driver yet.
+a platform sign-out and of a revoked field login. The Java framework does not have this driver yet; in Rust,
+`fw-usecase` supports `with_platform_pushes(true)` to emit platform `PUSH` outbox rows, while hosted streams use
+`PostgresPushLog` or `RedisPushLog`.
 
 ## Multi-application hosts (Go)
 
@@ -936,6 +1110,17 @@ toward the 20 streams per principal. `useLiveList` keeps no state across a page 
 | Publish | `plan.andPush(Push.of(topic, type, data))`, `pushes.publish(tx, cx, push)`, `pushes.publishAlone(cx, push)` | Publish transactionally inside a use case or explicit transaction |
 | Cursor & Streams | `pushes.cursor()`, `pushes.watch(cx, topics, listener)`, `pushes.endStreams(principal)` | Snapshot cursor, in-process watcher (used by `PushLive`), and stream revocation |
 | Access & Tickets | `Rule.of(...)`, `pushes.issueTicket(...)` | Topic authorization rules and signed stream tickets |
+
+</TabItem>
+<TabItem label="Rust">
+
+| Group | Symbol | Purpose |
+|---|---|---|
+| Log & Partitions | `fw_push::log_table()`, `fw_push::log_partitions`, `PostgresPushLog::with_partitions`, `RedisPushLog::new`, `MemoryPushLog`, `fw_push::migration_set()` (`V0001` & `V0002`) | Partitioned PostgreSQL log, Redis Streams log, and migrations |
+| Hub & Routes | `PushHub::new(granter, log, clock)`, `hub.mount(&mut router)`, `hub.drain()` | Mount `/push/keys`, `/push/subscriptions`, `/push/stream` and manage live SSE fan-out |
+| Publish | `plan.and_push(fw_usecase::Push::new(...))`, `hub.publish(...)`, `PostgresPushLog::relay_batch` | Transactional push publishing inside use cases or direct log append |
+| Watch & Revoke | `hub.watch(cancel, &cx, &topics, fw_push::on_open(...), fn)`, `PostgresPushLog::end_streams(&StreamHolder)` | In-process topic watcher with `on_open` signal and cross-instance stream revocation |
+| Rules & Tickets | `TopicRule::new` / `public`, `Granter::new`, `TicketKeys::parse` / `generate` / `sign` / `check` | Declarative topic authorization and Ed25519 JWS push tickets |
 
 </TabItem>
 </LangTabs>

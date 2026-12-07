@@ -1,11 +1,12 @@
 ---
 title: "Start a service with fw new"
-description: "The fw command writes a new Go or Java service the way the framework says a service should look: one aggregate, an API, the platform, tests, CI and the agent skills."
+description: "The fw command writes a new Go, Java or Rust service the way the framework says a service should look: one aggregate, an API, the platform, tests, CI and the agent skills."
 sources:
   - "fw:docs/contracts/application-template.md"
   - "fw:go/fwcli"
   - "fw:go/fwcli/_template/go-service"
   - "fw:go/fwcli/_template/java-service"
+  - "fw:go/fwcli/_template/rust-service"
   - "fw:skills/flowcatalyst-application-layout/SKILL.md"
 ---
 
@@ -14,10 +15,10 @@ port of a Java demo, a fake platform, parity checks. Working out which half of e
 framework's advice takes days, and the result drifts. The agent skills get copied by hand, from
 whichever version was at hand.
 
-`fw new` writes a new **Go** (default) or **Java** (`--lang java`) service the way the framework says
-a service should look. It builds, passes its own checks and runs on the day it is written. After that
-the code is yours: `fw` never edits it again. The only thing it replaces later is the framework's
-skills.
+`fw new` writes a new **Go** (default), **Java** (`--lang java`), or **Rust** (`--lang rust`)
+service the way the framework says a service should look. It builds, passes its own checks and runs
+on the day it is written. After that the code is yours: `fw` never edits it again. The only thing it
+replaces later is the framework's skills.
 
 ## When to use it, and when not
 
@@ -33,9 +34,9 @@ second one is a copy of a pattern you can already see working.
 
 ## What you get
 
-Both templates wire one aggregate end to end with use cases, checked SQL, typed HTTP operations with
-a committed OpenAPI document, admin overview, roles, the `sync` command, tests against embedded
-PostgreSQL 18 (zero Docker), `AGENTS.md`, `CLAUDE.md`, and every framework skill:
+All three templates wire one aggregate end to end with use cases, checked SQL, typed HTTP operations with
+a committed OpenAPI document, admin overview, roles, the `sync` command, integration tests against
+PostgreSQL 18, `AGENTS.md`, `CLAUDE.md`, and every framework skill:
 
 ### Go service (`--lang go`, default)
 
@@ -75,7 +76,7 @@ A Java 25 Maven service inheriting `io.flowcatalyst.framework:framework-app-pare
 - `Makefile`, `config/`, `AGENTS.md`, `CLAUDE.md`, and every framework skill.
 
 ```
-pom.xml            inherits framework-app-parent:0.5.0; depends on framework-flowcatalyst + framework-testing
+pom.xml            inherits framework-app-parent:0.6.0; depends on framework-flowcatalyst + framework-testing
 .mvn/jvm.config    JDK 25 flags for Error Prone and NullAway
 src/main/java/     Application.java, aggregate, events, repository, use cases, typed API
 src/main/sql/      checked SQL queries (generated into src/main/java-generated/)
@@ -83,6 +84,31 @@ src/main/resources/db/migration/   Flyway-style SQL migrations
 src/test/java/     ApplicationTest.java against embedded PostgreSQL 18
 config/            application.yaml, application-local.yaml, secrets.local.example.yaml
 web/openapi.json   the committed OpenAPI document, checked in ./mvnw verify
+```
+
+### Rust service (`--lang rust`)
+
+A Rust 1.98 (edition 2024) Tokio + Axum + `sqlx` service with strict workspace lints
+(`deny(unsafe_code)`, Clippy `unwrap_used`/`expect_used`/`panic`/`await_holding_lock`):
+
+- One aggregate with **Open** and **Close** use cases (typestate `Valid`/`Authorized`, `Fresh`/`Loaded`,
+  optimistic locking, and transactional outbox events);
+- Checked SQL (`sqlx` macros + `fw-sql.toml` and committed `.sqlx/` query cache);
+- Typed JSON operations (`#[derive(ApiSchema)]`, `OperationSpec`, `Router::operation`) with a
+  committed `web/openapi.json` drift test;
+- Linear `AppBuilder` -> `launch(app, args, build)` wiring (`serve`, `sync`, `openapi`, `list`,
+  `routes`, `config-schema`);
+- Integration tests against PostgreSQL 18 via `fw-test`;
+- `Makefile`, `config/`, `AGENTS.md`, `CLAUDE.md`, and all 17 framework skills.
+
+```
+Cargo.toml         depends on fw-core, fw-db, fw-usecase, fw-http, fw-auth, fw-admin, fw-flowcatalyst, fw-test
+rust-toolchain.toml  pins Rust 1.98 with clippy and rustfmt
+src/               main.rs, lib.rs, aggregate, events, repository, use cases, typed API
+migrations/        embedded SQL migrations (V0001__...)
+tests/             integration tests on fw-test PostgreSQL 18
+config/            application.yaml, application-local.yaml, secrets.local.example.yaml
+web/openapi.json   the committed OpenAPI document, checked in tests
 ```
 
 ## Writing a service
@@ -106,9 +132,17 @@ go run github.com/flowcatalyst/framework/go/fwcli/cmd/fw@v0.4.0 new ~/src/work-o
   --aggregate work-order --plural work-orders
 ```
 
+**Rust service (`--lang rust`):**
+
+```sh
+go run github.com/flowcatalyst/framework/go/fwcli/cmd/fw@v0.4.0 new ~/src/work-orders \
+  --lang rust --app work-orders --title "Work Orders" \
+  --aggregate work-order --plural work-orders
+```
+
 The answers:
 
-- `--lang` selects the language: `go` (default) or `java`.
+- `--lang` selects the language: `go` (default), `java`, or `rust`.
 - `--module` is the Go module path (for `--lang go`). Its first element is a domain.
 - `--group` is the Maven `groupId` and Java package prefix (for `--lang java`; optional, defaults to
   `com.example.<app>`).
@@ -122,7 +156,7 @@ The answers:
 `fw new` writes only into a new or empty directory, needs no network and runs no `git` command. It
 prints the next steps.
 
-`fw version` prints the framework module versions (both Go and Java) its templates require.
+`fw version` prints the framework module versions its templates require.
 
 ## Running it locally
 
@@ -157,7 +191,22 @@ make sync
 and checked-SQL verification — with no Docker and no platform. Make sure `~/.m2/settings.xml` has your
 `github` server token with `read:packages` for GitHub Packages.
 
-`fcdev init --framework` does the platform side of a local run for either language:
+**Rust service:**
+
+```sh
+git init && git add . && git commit -m "fw new"
+make check
+fcdev start
+fcdev init --framework --code work-orders --name "Work Orders" --app-url http://localhost:8092
+make run
+cargo run -- sync
+```
+
+`make check` runs `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`
+(against `FW_TEST_DATABASE_URL` or Testcontainers PostgreSQL 18), OpenAPI drift check, and the
+`CLAUDE.md` check.
+
+`fcdev init --framework` does the platform side of a local run for any language:
 
 - creates the application, its service account and a public login client for
   `http://localhost:8092/auth/callback`;
@@ -176,8 +225,8 @@ deploy runs `<app> sync`. The list and the setting each value fills are in
 
 ## Keeping the skills current
 
-The skills in `.agents/skills/` and `.claude/skills/` describe the framework version in `go.mod` or
-`pom.xml`. After moving to a new version, run the matching `fw`'s `fw skills update`
+The skills in `.agents/skills/` and `.claude/skills/` describe the framework version in `go.mod`,
+`pom.xml`, or `Cargo.toml`. After moving to a new version, run the matching `fw`'s `fw skills update`
 (`go run github.com/flowcatalyst/framework/go/fwcli/cmd/fw@v0.4.0 skills update`). It:
 
 - replaces every `flowcatalyst-*` folder;

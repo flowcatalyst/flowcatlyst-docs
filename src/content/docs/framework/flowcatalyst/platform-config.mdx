@@ -11,6 +11,10 @@ sources:
   - "fw:go/flowcatalyst/platformsecrets.go"
   - "fw:go/flowcatalyst/platformconfig.go"
   - "fw:go/secrets/cache.go"
+  - "fw:rust/crates/fw-flowcatalyst/src/secrets.rs"
+  - "fw:rust/crates/fw-flowcatalyst/src/client.rs"
+  - "fw:rust/crates/fw-secrets/src/cache.rs"
+  - "fw:rust/crates/fw-secrets/src/resolver.rs"
   - "fw:docs/contracts/secrets.md"
   - "fw:docs/contracts/flags.md"
   - "fw:docs/contracts/client-settings.md"
@@ -38,13 +42,13 @@ code:
    platform ([Secrets](/framework/core/secrets/));
 2. an **admin section** to list, add, change, delete and reveal that configuration.
 
-| | Java | Go |
-|---|---|---|
-| `platform` secrets driver | built | built |
-| Admin section `platform-config` and its page | built | **not built**: the Go framework has the driver and the client call for reveal only |
+| | Go | Java | Rust |
+|---|---|---|---|
+| `platform` secrets driver | built | built | built |
+| Admin section `platform-config` and its page | **not built**: driver and reveal call only | built | **not built**: driver and reveal call only |
 
 The design and the wire are in the [specification](/framework/specs/platform-config/). Everything below
-about the admin section is therefore Java-only; the driver sections apply to both languages.
+about the admin section is therefore Java-only; the driver sections apply to Go, Java, and Rust.
 
 ## Where a value belongs
 
@@ -138,6 +142,42 @@ Build `FlowCatalyst.Service fc` first and pass `fc.client()` explicitly; start-u
 `flowcatalyst.enabled` is false.
 
 </TabItem>
+<TabItem label="Rust">
+
+```rust
+use std::sync::Arc;
+use std::time::Duration;
+use fw_flowcatalyst::{DEFAULT_SECRETS_SECTION, PlatformSecretStore};
+use fw_secrets::{CachePolicy, CachedSecretStore, SecretsResolver};
+
+let platform_raw = Arc::new(PlatformSecretStore::new(
+    "platform",
+    Arc::clone(&client),
+    DEFAULT_SECRETS_SECTION, // "secrets"
+)?);
+let platform_cached = CachedSecretStore::wrap(platform_raw, CachePolicy::default_policy(), clock.clone())?;
+
+let ftp_raw = Arc::new(PlatformSecretStore::new("ftp", Arc::clone(&client), "ftp")?);
+let ftp_policy = CachePolicy {
+    ttl: Duration::from_secs(60),
+    max_entries: 1_000,
+    stale_if_error: CachePolicy::default_policy().stale_if_error,
+};
+let ftp_cached = CachedSecretStore::wrap(ftp_raw, ftp_policy, clock)?;
+
+let resolver = SecretsResolver::builder()
+    .instance("platform", platform_cached)
+    .instance("ftp", ftp_cached)
+    .default_store("platform")
+    .build(&boot)?;
+```
+
+`PlatformSecretStore::new(instance, platform, section)` validates `section` against
+`[a-z][a-z0-9-]{0,63}` and fails with `SecretStoreError::Store` when `!platform.enabled()`. Wrap it
+with `CachedSecretStore::wrap` to enable bounded LRU caching (default 5 minutes, 10 000 entries),
+single-flight coalescing, canonical client aliasing, and `stale_if_error` (default 5 minutes).
+
+</TabItem>
 </LangTabs>
 
 ### What the service account needs
@@ -163,15 +203,16 @@ roles are synced.
 | `404` with code `Config_NOT_FOUND` or `Client_NOT_FOUND` | `NotFound` (never cached) |
 | any other `404` (no code, another code, a proxy's page) | a store failure, not a missing secret |
 | `400 NOT_A_SECRET` | `Refused` |
-| `403`, a server error, a network error or an undecodable answer | a store failure (Java: `SecretStoreException`) that names the store, client and secret, and never a value or a response body |
+| `403`, a server error, a network error or an undecodable answer | a store failure (Java: `SecretStoreException`; Rust: `SecretStoreError::Store`) that names the store, client and secret, and never a value or a response body |
 
 ### Caching
 
 Found values are cached by the secrets cache policy (default 5 minutes, bounded, least recently used;
 not-found is never cached).
 
-- Rotation is seen when the entry expires, after an explicit evict (Java: `SecretResolver.evict`), or (Java)
-  when the admin page writes or deletes that secret. The platform's `updatedAt` is not used.
+- Rotation is seen when the entry expires, after an explicit evict (Java: `SecretResolver.evict`; Rust:
+  `SecretsResolver::evict` / `evict_all`), or (Java) when the admin page writes or deletes that secret.
+  The platform's `updatedAt` is not used.
 - The identifier and the stored id of a client share one cache entry once the driver has seen the
   platform answer for it (up to 10 000 pairs are remembered); concurrent misses make one platform call.
 - **Stale on error:** if the platform fails, the last value is served for `staleIfError` (default 5
@@ -179,7 +220,8 @@ not-found is never cached).
   It never applies to not-found or refused answers.
 
 See [Secrets](/framework/core/secrets/) for the resolver and the cache API. In Java the cache is
-`SecretStores.cached`, public so that a driver outside the core module, like this one, uses the same cache.
+`SecretStores.cached` and in Rust `CachedSecretStore::wrap`, public so that a driver outside the core
+module, like this one, uses the same cache.
 
 ### Calling the config API directly
 
@@ -205,6 +247,16 @@ There are no Go wrappers for list, set or delete; use the SDK client
 `X-On-Behalf-Of` so the platform's audit row names the person as well as the service account. The small
 records are in `PlatformConfigData`; a secret's plaintext is in `Revealed` and `SetRequest` only, and both
 print as `value=withheld`.
+
+</TabItem>
+<TabItem label="Rust">
+
+`PlatformClient::reveal_config_secret(section, property, client)` calls
+`GET /api/config/{application}/{section}/{property}/secret` and returns a `fw_core::Secret`. Failures
+return `PlatformError` classified as `PlatformErrorKind::NotFound`, `Rejected`, `Forbidden`, or `Other`.
+`PlatformClient::canonical_client(client)` returns the stored client id observed in an earlier reveal
+response (or `client` unchanged). There are no Rust wrappers for list, set, or delete; call those
+endpoints with `PlatformClient::exchange` ([module page](/framework/flowcatalyst/module/#calling-a-platform-api-yourself)).
 
 </TabItem>
 </LangTabs>
@@ -331,4 +383,5 @@ to show; the server checks every call again.
 
 The Java side is built and tested against the framework's platform stand-in. A run against a real
 platform (set a per-client secret in the page, resolve it, rotate it, evict, resolve again) has not been
-recorded in the contract. The Go driver is built; the Go admin section and page are not.
+recorded in the contract. The Go and Rust `platform` secrets drivers are built; the `platform-config`
+admin section and page are not built in Go or Rust.

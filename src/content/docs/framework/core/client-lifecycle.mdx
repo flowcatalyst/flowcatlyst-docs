@@ -1,6 +1,6 @@
 ---
 title: "Client lifecycle"
-description: "Know which clients the application serves and in what state, refuse a suspended client's requests at the edge, run your own code when a client arrives, is suspended, returns or leaves, and hand a leaving client its data and then delete it by the platform's date, with a proof. When to use it, how the platform and the application share the work, set-up, hooks, the export, the purge, the gate, common mistakes and testing. In Go and Java."
+description: "Know which clients the application serves and in what state, refuse a suspended client's requests at the edge, run your own code when a client arrives, is suspended, returns or leaves, and hand a leaving client its data and then delete it by the platform's date, with a proof. When to use it, how the platform and the application share the work, set-up, hooks, the export, the purge, the gate, common mistakes and testing. In Go, Java and Rust."
 sources:
   - "fw:docs/contracts/tenant-lifecycle.md"
   - "fw:go/clientlifecycle"
@@ -16,6 +16,13 @@ sources:
   - "fw:framework-data/src/test/java/io/flowcatalyst/framework/clientlifecycle/LifecycleTest.java"
   - "fw:framework-flowcatalyst/src/main/java/io/flowcatalyst/framework/flowcatalyst/ClientLifecycleReceiver.java"
   - "fw:framework-flowcatalyst/src/test/java/io/flowcatalyst/framework/flowcatalyst/ClientLifecycleReceiverTest.java"
+  - "fw:rust/crates/fw-client-lifecycle/src/lib.rs"
+  - "fw:rust/crates/fw-client-lifecycle/src/module.rs"
+  - "fw:rust/crates/fw-client-lifecycle/src/hooks.rs"
+  - "fw:rust/crates/fw-client-lifecycle/src/gate.rs"
+  - "fw:rust/crates/fw-client-lifecycle/src/receiver.rs"
+  - "fw:rust/crates/fw-client-lifecycle/src/http.rs"
+  - "fw:rust/crates/fw-client-lifecycle/src/testing.rs"
   - "go:internal/platform/clientlifecycle"
 ---
 
@@ -40,8 +47,9 @@ how to write hooks, what the offboarding does and in which order, and how to tes
 
 :::note[Released]
 Client lifecycle is built in Go (`go/clientlifecycle`, with `flowcatalyst.ServeClientLifecycle` in
-`go/flowcatalyst`, `go/v0.7.0`) and in Java (`ClientLifecycle` in `framework-data`, with
-`ClientLifecycleReceiver` in `framework-flowcatalyst`, `v0.4.3`).
+`go/flowcatalyst`, `go/v0.7.0`), in Java (`ClientLifecycle` in `framework-data`, with
+`ClientLifecycleReceiver` in `framework-flowcatalyst`, `v0.4.3`), and in Rust (`fw-client-lifecycle`,
+with `serve_client_lifecycle` / `serve_client_lifecycle_with_client`).
 :::
 
 ## When to use it, and when not to
@@ -56,7 +64,7 @@ data.
 | Store a per-client business parameter (a time zone, an SLA) | [Client settings](/framework/core/client-settings/) | The lifecycle is about whether a client is served, not how |
 | Turn a feature on for some clients | [Feature flags](/framework/core/feature-flags/) | A client's state is not a capability toggle |
 | Erase one person's data inside a client | Your own use case, with [data protection](/framework/core/data-protection/) | The purge removes a whole client |
-| Run a scheduled job for each client | `clientlifecycle.Each`, Java `registry.each` (below) | It takes the list from the registry, so a held client is left out |
+| Run a scheduled job for each client | `clientlifecycle.Each` (Go), `registry.each` (Java and Rust) | It takes the list from the registry, so a held client is left out |
 
 ## How it works
 
@@ -171,21 +179,63 @@ export permission is optional (without it only an operator fetches an export).
     auth.contextResolver().gateClients(cl.registry()::check);
     ```
   </TabItem>
+  <TabItem label="Rust">
+    Declare `ClientLifecycleModule` on `AppBuilder` (alongside `LongRunModule`), then build
+    `ClientRegistry` in your `build` function via `cl_decl.builder()`:
+
+    ```rust
+    use fw_client_lifecycle::{
+        ClientLifecycleModule, serve_client_lifecycle_with_client,
+    };
+
+    // declare:
+    let cl_decl = app.module(
+        ClientLifecycleModule::new().export_permission(export_perm),
+    );
+
+    // build(boot: &mut Boot):
+    let registry = cl_decl
+        .builder()
+        .db(db.clone())
+        .long_runs(runs.clone())
+        .with_protector(protector.clone())
+        .export_store(stores.clone(), "exports")
+        .purge_prefix("files", |c| format!("clients/{c}/"))
+        .build(boot)
+        .await?;
+    ```
+
+    Connect the platform receiver, mount the export and admin routes, and place the gate on both
+    edges (`router.client_gate` / `auth_service.gate_clients` for HTTP; `registry.on_dispatch_gated`
+    / `registry.gate_dispatch` for dispatch receivers):
+
+    ```rust
+    let defs = serve_client_lifecycle_with_client(&receivers, platform, &registry)?;
+    registry.mount(&mut router);
+    registry.register_admin_section(&admin);
+    registry.mount_admin_files(&mut router, &app_code);
+    router.client_gate(registry.gate());
+    ```
+
+    `serve_client_lifecycle(&receivers, app_code, source, &registry)` takes any custom
+    `Arc<dyn PlatformSource>` directly. Both return `LifecycleDefinitions` (the subscription and the
+    14 `{application}:lifecycle:client:*` event types) for platform sync.
+  </TabItem>
 </LangTabs>
 
-| Go option | Java builder | When |
-|---|---|---|
-| `clientlifecycle.WithProtector` | `.protector()` | the application has protected fields: the purge destroys the client's data key |
-| `clientlifecycle.ExportStore` | `.exportStore(name)` | you register an export hook: where the export files go |
-| `clientlifecycle.PurgePrefix` | `.purgePrefix(store, prefix)` | the application keeps a client's files in an object store: the prefix to delete |
-| `clientlifecycle.WithLocks` | `.locks()` | more than one replica: the reconcile runs on one |
-| `clientlifecycle.AdoptExisting` | `.adoptExisting()` | the first deploy of a service that already has clients: they are written `ACTIVE` at once and their onboarding hooks run behind them |
-| `clientlifecycle.Static` | `.staticClients(...)` | no platform (`flowcatalyst.enabled` false): the clients named in code are onboarded at start-up and never suspended or offboarded |
-| `clientlifecycle.WithAdmin` | `.admin(application)` | the operators-only admin operations under `/api/admin/clients` |
+| Go option | Java builder | Rust builder (`ClientRegistryBuilder`) | When |
+|---|---|---|---|
+| `clientlifecycle.WithProtector` | `.protector()` | `.with_protector(protector)` | the application has protected fields: the purge destroys the client's data key |
+| `clientlifecycle.ExportStore` | `.exportStore(name)` | `.export_store(stores, name)` | you register an export hook: where the export files go |
+| `clientlifecycle.PurgePrefix` | `.purgePrefix(store, prefix)` | `.purge_prefix(store, prefix)` | the application keeps a client's files in an object store: the prefix to delete (pass `.object_stores(stores)` if no export store is set) |
+| `clientlifecycle.WithLocks` | `.locks()` | `.with_locks(locks)` | more than one replica: the reconcile runs on one |
+| `clientlifecycle.AdoptExisting` | `.adoptExisting()` | `.adopt_existing()` | the first deploy of a service that already has clients: they are written `ACTIVE` at once and their onboarding hooks run behind them |
+| `clientlifecycle.Static` | `.staticClients(...)` | `.static_clients(clients)` | no platform (`flowcatalyst.enabled` false): the clients named in code are onboarded at start-up and never suspended or offboarded |
+| `clientlifecycle.WithAdmin` | `.admin(application)` | `registry.register_admin_section(&admin)` + `mount_admin_files(...)` | the operators-only admin operations under `/api/admin/clients` |
 
-A route a held client must still reach is marked with `httpfw.OpenToHeldClients()` (Java
-`RouteOptions.openToHeldClients()`). The export routes are marked already; mark nothing else unless
-a held client truly needs it.
+A route a held client must still reach is marked with `httpfw.OpenToHeldClients()` (Go),
+`RouteOptions.openToHeldClients()` (Java), or `RouteOptions::new().open_to_held_clients()` (Rust).
+The export routes are marked already; mark nothing else unless a held client truly needs it.
 
 ### Reading the registry
 
@@ -195,7 +245,9 @@ with an overdue ticket). For work over every client, `clientlifecycle.Each(ctx, 
 base, task)` is `Active` followed by `fw.EachClient`, so a scheduled job leaves out every held
 client without further code. In Java the same are `registry.state(client)`, `registry.active()`,
 `registry.onlyActive(clients)` and `registry.each(base, task)` (`active()` followed by
-`PerClient.each`).
+`PerClient.each`). In Rust the same are `registry.state(&client).await`, `registry.active().await`,
+`registry.only_active(&clients).await`, and `registry.each(&base, &stop, task).await` (or the free
+function `fw_client_lifecycle::each`, running `active()` followed by `fw_core::each_client`).
 
 ## Writing hooks
 
@@ -295,13 +347,69 @@ from the framework's tests:
     A step answers `s.continueWith(next)`, `s.done(count)` or `s.fail(code, message)`; an
     exception is retried with the long run's backoff.
   </TabItem>
+  <TabItem label="Rust">
+    Register hooks on `ClientRegistry` before start (`on_onboard`, `on_suspend`, `on_resume`,
+    `on_export`, `before_erase`, `on_purge`). Each hook is generic over its checkpoint type
+    (`C: Default + Serialize + DeserializeOwned + Send + Sync + 'static`, or `()` when stateless):
+
+    ```rust
+    use fw_client_lifecycle::{ExportStep, HookOutcome, HookStep};
+    use fw_protect::ProtectedValue;
+
+    let prot = protector.clone();
+    registry.on_onboard::<(), _>("welcome-ticket", move |s: HookStep<'_, ()>| {
+        let prot = prot.clone();
+        Box::pin(async move {
+            let sealed = prot
+                .seal(&s.cx, &note_field, &ProtectedValue::new("welcome"))
+                .await?;
+            sqlx::query(
+                "INSERT INTO tickets (client_id, id, note) VALUES ($1, 1, $2) ON CONFLICT DO NOTHING",
+            )
+            .bind(s.cx.client().as_str())
+            .bind(sealed)
+            .execute(s.tx.conn())
+            .await?;
+            Ok(HookOutcome::done(1))
+        })
+    })?;
+
+    registry.on_purge::<(), _>("tickets", |s: HookStep<'_, ()>| {
+        Box::pin(async move {
+            let res = sqlx::query("DELETE FROM tickets WHERE client_id = $1")
+                .bind(s.cx.client().as_str())
+                .execute(s.tx.conn())
+                .await?;
+            Ok(HookOutcome::done(res.rows_affected() as i64))
+        })
+    })?;
+    ```
+
+    An export hook receives an `ExportStep<'_, C>` (with `s.step` and `s.files`) and writes files
+    with `s.write(name, content_type, bytes).await`:
+
+    ```rust
+    registry.on_export::<(), _>("tickets", |s: ExportStep<'_, ()>| {
+        Box::pin(async move {
+            // ... count the client's tickets into n
+            let body = format!("tickets\n{n}\n");
+            s.write("tickets.csv", "text/csv", body.as_bytes()).await?;
+            Ok(HookOutcome::done(n))
+        })
+    })?;
+    ```
+
+    A step returns `HookOutcome::cont(next)`, `HookOutcome::done(count)`, or
+    `HookOutcome::fail(code, message)`; returning `Err(...)` (`HookError`) rolls back and retries
+    with the long run's backoff.
+  </TabItem>
 </LangTabs>
 
 **A hook must be safe to repeat.** A step can run twice (a delivery repeated after a commit), and a
 failed transition is started again from its first hook. The insert above uses `ON CONFLICT DO
 NOTHING` for that reason. A hook reads and deletes by the `Context`'s client and never by a client
 taken from its checkpoint; anything outside the transaction (an HTTP call, an object write) is
-keyed on `s.Run` and `s.Number`.
+keyed on the run id and step number (`s.Run` / `s.Number` in Go, `s.run_id` / `s.number` in Rust).
 
 **When a hook fails**, the client stays in the state it was in. The reconcile records the failure
 code on the row and starts the transition again, up to `client-lifecycle.transition-attempts`
@@ -309,9 +417,10 @@ times (5); after that an operator starts it again from the admin operations
 (`POST /api/admin/clients/{client}/retry`).
 
 **Rows the law says to keep.** A purge hook that must keep rows (an invoice) says so with
-`s.Done(n).Kept(count, basis, until)` (Java `s.done(n).kept(count, basis, until)`), and may report
-what is left with `Remaining(count)`. Both are
-recorded in the proof; a remainder above what was kept fails the run.
+`s.Done(n).Kept(count, basis, until)` (Go), `s.done(n).kept(count, basis, until)` (Java), or
+`HookOutcome::done(n).kept(count, basis, until)` / `.with_kept(Kept::new(...))` (Rust), and may
+report what is left with `Remaining(count)` / `.remaining(count)`. Both are recorded in the proof;
+a remainder above what was kept fails the run.
 
 ## The offboarding
 
@@ -396,8 +505,8 @@ the long-run module proposes, or under one of your purge prefixes.
 ## Common mistakes
 
 - **Keeping your own list of clients.** A table of tenants or a setting with client codes drifts
-  from the platform, and a suspended client stays in it. Use `registry.Active` or
-  `clientlifecycle.Each`.
+  from the platform, and a suspended client stays in it. Use `registry.Active` / `clientlifecycle.Each`
+  (Go) or `registry.active` / `registry.each` (Java and Rust).
 - **Checking the client's state in a handler.** The gate already refused the request or held the
   delivery; a second check disagrees with the first while the cache is fresh.
 - **Subscribing to the platform's `platform:admin:client:*` events.** They reach every subscriber
@@ -485,6 +594,43 @@ the reconcile; `Unreachable(true)` makes every call to the platform fail.
     `FakeClientLifecycle.announcementJob(jobId, clientId)` builds the announcement to deliver with
     `ReceiverTesting.deliver` to the endpoint `client-lifecycle`.
   </TabItem>
+  <TabItem label="Rust">
+    `fw_client_lifecycle::testing::ClientLifecycleTestPlatform::new(registry, runs, db, clock, application)`
+    is the in-process stand-in, with `serve`, `suspend`, `deactivate`, `disable`, `delete`,
+    `offboard`, `cancel_offboarding`, `drop_announcements`, `unreachable`, `announce`, `run`,
+    `claims`, and `reports`:
+
+    ```rust
+    use fw_client_lifecycle::ClientState;
+    use fw_client_lifecycle::testing::ClientLifecycleTestPlatform;
+    use jiff::SignedDuration;
+
+    let mut platform = ClientLifecycleTestPlatform::new(
+        registry.clone(),
+        runs.clone(),
+        db.clone(),
+        clock.clone(),
+        "orders",
+    )?;
+    platform.serve(&acme);
+    platform.run().await?;
+
+    let date = clock.now() + SignedDuration::from_hours(60 * 24);
+    let id = platform.offboard(&acme, date);
+    platform.run().await?;
+    let row = registry.state(&acme).await?.unwrap();
+    assert_eq!(row.state, ClientState::Offboarding);
+
+    clock.set(row.purge_at.unwrap());
+    platform.run().await?;
+    assert_eq!(registry.state(&acme).await?.unwrap().state, ClientState::Purged);
+    assert_eq!(platform.claims(), vec![id]);
+    let proofs = registry.proofs(&acme).await?;
+    ```
+
+    For receiver tests, `platform.source()` returns the `Arc<dyn PlatformSource>` to wire into
+    `serve_client_lifecycle`.
+  </TabItem>
 </LangTabs>
 
 A good test serves a client and asserts the onboarding hook's rows; suspends it and asserts
@@ -496,6 +642,6 @@ objects are gone, another client's are not, the proof exists and the platform ha
 - An admin page: the operators' operations exist under `/api/admin/clients`, with no screen.
 - Running against a real platform has not been verified; the tests run against the framework's fake
   of the platform's calls. A local service without the platform uses `clientlifecycle.Static`
-  (Java `staticClients`).
+  (Go), `staticClients` (Java), or `static_clients` (Rust).
 
 The specification is `docs/contracts/tenant-lifecycle.md` in the framework repository.

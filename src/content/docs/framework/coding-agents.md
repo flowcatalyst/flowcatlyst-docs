@@ -26,13 +26,14 @@ rest is the instruction: what to do first, the choices as a table, the rules wit
 each, and what "done" means.
 
 An agent reads only the descriptions when it starts. It loads a skill's body when the task matches
-the description, so thirteen skills cost almost nothing until one is needed. This is different from a
+the description, so seventeen skills cost almost nothing until one is needed. This is different from a
 rules file such as `AGENTS.md`, which is read in full on every task and therefore has to stay short.
 
 ## The skills
 
-Each skill is about one task a developer does, not about one package. Where a capability exists in
-Go only, the skill says so.
+Each skill is about one task a developer does, not about one package. All seventeen skills cover
+**Go, Java, and Rust** (each noting the real crate, package, or module APIs for all three peer
+implementations).
 
 | Skill | The agent loads it when the task is |
 |---|---|
@@ -43,14 +44,14 @@ Go only, the skill says so.
 | `flowcatalyst-object-store` | storing, serving, uploading or downloading a file |
 | `flowcatalyst-protected-field` | storing personal data that should be encrypted with a key per client |
 | `flowcatalyst-mcp-tool` | letting an AI agent call one of the application's operations as a tool |
-| `flowcatalyst-metering` | recording usage a client is billed or limited by, and checking a quota before expensive work (Go) |
-| `flowcatalyst-mail` | sending mail from a use case and handling its outcomes (Go; nothing is sent until the platform's half exists) |
-| `flowcatalyst-client-lifecycle` | what happens when a client arrives, is suspended or leaves: the registry, the gate, hooks, export and purge (Go) |
+| `flowcatalyst-metering` | recording usage a client is billed or limited by, and checking a quota before expensive work (pending platform release) |
+| `flowcatalyst-mail` | sending mail from a use case and handling its outcomes (pending platform release) |
+| `flowcatalyst-client-lifecycle` | what happens when a client arrives, is suspended or leaves: the registry, the gate, hooks, export and purge |
 | `flowcatalyst-schema` | changing the database: a migration, a query, a table that only grows |
 | `flowcatalyst-flags-and-settings` | adding a value that changes behaviour, and deciding whether it is configuration, a secret, a client setting or a feature flag |
 | `flowcatalyst-testing` | writing or fixing tests: which test kit, and what a test must assert |
 | `flowcatalyst-ui-theme` | the kit's look: the design tokens, the application's theme, a client's override |
-| `flowcatalyst-document-link` | a link in a mail that gives a document without a sign-in |
+| `flowcatalyst-document-link` | a link in a mail that gives a document without a sign-in (pending platform release) |
 | `flowcatalyst-application-layout` | where a change goes in a service made by [`fw new`](/framework/new-service/); a second aggregate |
 | `flowcatalyst-admin-pages` | the admin area of a server-rendered application: mounting the framework's admin pages, adding the application's own section |
 
@@ -94,6 +95,4 @@ a change to the skill that states it.
 
 ## Not built
 
-- An install and update command (planned with the application template).
-- Skills for the Rust implementation.
 - Skills for the platform's SDKs.

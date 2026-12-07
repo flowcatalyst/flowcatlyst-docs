@@ -10,6 +10,13 @@ sources:
   - "fw:framework-http/src/main/java/io/flowcatalyst/framework/http/ratelimit"
   - "fw:framework-http/src/main/java/io/flowcatalyst/framework/http/concurrency"
   - "fw:framework-data/src/main/java/io/flowcatalyst/framework/http/ratelimit/redis"
+  - "fw:rust/crates/fw-ratelimit/src/lib.rs"
+  - "fw:rust/crates/fw-ratelimit/src/memory.rs"
+  - "fw:rust/crates/fw-ratelimit/src/redis.rs"
+  - "fw:rust/crates/fw-ratelimit/src/middleware.rs"
+  - "fw:rust/crates/fw-ratelimit/src/keys.rs"
+  - "fw:rust/crates/fw-http/src/concurrency.rs"
+  - "fw:rust/conformance/tests/ratelimit.rs"
 ---
 
 import { TabItem } from '@astrojs/starlight/components';
@@ -72,10 +79,10 @@ reset at the end of a period. One number is cheap to keep in memory, a single Re
 update it atomically, and a Redis key can simply expire when the bucket is full again, so idle callers
 cost nothing.
 
-The algorithm, numbers, headers and Redis keys and script are identical in Java and Go, so a Java replica
-and a Go replica sharing one Redis server share one budget. You can move a service from one language to
-the other one replica at a time without callers getting a second budget. (A test checks that the Go
-script is an exact copy of the Java one.)
+The algorithm, numbers, headers and Redis keys and script are identical across Go, Java and Rust, so replicas
+in different languages sharing one Redis server share one budget. You can move a service from one language to
+another one replica at a time without callers getting a second budget. (Conformance tests verify the shared
+Lua script and HTTP behaviour across all three implementations.)
 
 ## Building limiters
 
@@ -115,12 +122,39 @@ RateLimiter login = RedisRateLimiter.create("login", app.get(RedisConnections.cl
   `redis.instances`). Building it loads the script, so build it inside `build(Boot)` once Redis is connected.
 
 </TabItem>
+<TabItem label="Rust">
+
+```rust
+use std::time::Duration;
+use fw_ratelimit::{DEFAULT_MAX_KEYS, MemoryRateLimiter, RateLimitPolicy};
+#[cfg(feature = "redis")]
+use fw_ratelimit::RedisRateLimiter;
+
+let api = MemoryRateLimiter::new(
+    "api",
+    RateLimitPolicy::new(100, Duration::from_secs(60), 20)?,
+    DEFAULT_MAX_KEYS,
+)?;
+
+let login = RedisRateLimiter::new(
+    "login",
+    RateLimitPolicy::of(5, Duration::from_secs(60))?,
+    redis_connection,
+    None, // default key prefix "fw:rl"
+)?;
+```
+
+- `MemoryRateLimiter::new(name, policy, max_keys)` bounds tracked keys (default `DEFAULT_MAX_KEYS = 100_000`, valid `1..=10_000_000`); `MemoryRateLimiter::with_clock(name, policy, max_keys, clock)` accepts a `NanoClock` for deterministic tests.
+- `RedisRateLimiter::new(name, policy, redis, prefix)` lives behind the `redis` feature on `fw-ratelimit` and takes a `fw_redis::RedisConnection` and an optional prefix (default `"fw:rl"`).
+- `RateLimiter::acquire(key, cost)` and `acquire_with(key, cost, policy)` return `Result<Decision, RateLimitError>`, where `Decision` is `Allowed { remaining, reset_after }` or `Limited { retry_after, reset_after }`. Both drivers implement `RateLimiter`.
+
+</TabItem>
 </LangTabs>
 
 - **The policy**: `limit` requests per `period`, with up to `burst` at once. The shorthand `of(limit, period)` sets
   the burst to the limit. Ranges: `limit` and `burst` 1 to 1 000 000; `period` 1 ms to 1 day; `period / limit` at
-  least 1 µs; `burst * period / limit` at most about 73 years. Out of range is `IllegalArgumentException` in Java
-  and an error wrapping `ratelimit.ErrInvalidPolicy` in Go (`MustPolicy` is for literals). The zero policy is
+  least 1 µs; `burst * period / limit` at most about 73 years. Out of range is `IllegalArgumentException` in Java,
+  an error wrapping `ratelimit.ErrInvalidPolicy` in Go (`MustPolicy` is for literals), and `RateLimitError::InvalidArgument` in Rust. The zero policy is
   invalid and refused everywhere.
 - **The name** (`[a-z][a-z0-9_-]*`, at most 63 characters) labels the metrics and, for Redis, namespaces the keys.
   Give each limiter its own, and use the same name and prefix in every replica.
@@ -179,6 +213,16 @@ RateLimiter api = MemoryRateLimiter.create(
 `ingest.rate-limit: 20` in `application.yaml` (or `INGEST_RATE_LIMIT=20`) then gives 20 per minute.
 
 </TabItem>
+<TabItem label="Rust">
+
+Read your declared settings from `Boot::config()` (see [config](/framework/core/config/)) and pass them to `RateLimitPolicy::of` or `RateLimitPolicy::new`:
+
+```rust
+let policy = RateLimitPolicy::of(limit, period)?;
+let api = MemoryRateLimiter::new("api", policy, DEFAULT_MAX_KEYS)?;
+```
+
+</TabItem>
 </LangTabs>
 
 ## Using the middleware
@@ -214,6 +258,36 @@ In an application the limiter is the one you built and the metrics come from `ap
 `.metrics(...)` the counters go to a registry that records nothing.
 
 </TabItem>
+<TabItem label="Rust">
+
+```rust
+use std::sync::Arc;
+use fw_http::RouteOptions;
+use fw_ratelimit::{
+    OnStoreFailure, RateLimitOptions, client_address, rate_limit_middleware,
+};
+
+let mw = rate_limit_middleware(
+    Arc::new(api),
+    client_address(),
+    RateLimitOptions {
+        on_store_failure: OnStoreFailure::Deny,
+        metrics: Some(boot.metrics().clone()),
+        ..RateLimitOptions::default()
+    },
+)?;
+
+router.route(
+    http::Method::POST,
+    "/login",
+    handler,
+    RouteOptions::default().with_middleware(mw),
+);
+```
+
+`RateLimitOptions` fields: `cost` (default `1`), `headers` (default `true`), `on_store_failure` (`OnStoreFailure::Allow` by default, or `OnStoreFailure::Deny`), `policy_fn`, and `metrics`. Without `metrics: Some(...)`, counters are not recorded.
+
+</TabItem>
 </LangTabs>
 
 - **Over the limit:** `429` with `{"error":"RATE_LIMITED","message":"too many requests"}` and `Retry-After` in whole
@@ -239,10 +313,9 @@ options; see [typed operations](/framework/web/typed-operations-and-openapi/).
 
 A Redis limiter can fail in two places, and they behave differently:
 
-- **At start-up.** Building the limiter loads its script into Redis. If Redis cannot be reached, building fails
+- **At start-up.** In Go and Java, building the limiter loads its script into Redis: if Redis cannot be reached, building fails
   (Go: an error wrapping `ratelimit.ErrStore` from the build function; Java: a `RateLimitStoreException` from
-  `boot` or the provider), and the application does not start. A misconfigured Redis connection is therefore
-  found at deploy time, not by the first caller.
+  `boot` or the provider), and the application does not start. In Rust, `RedisRateLimiter::new` constructs the script handle locally and loads/invokes it via `redis::Script::invoke_async` on acquisition, returning `RateLimitError::Store` when Redis cannot answer (connection reachability is checked when building `fw-redis`).
 - **While running.** If a decision cannot be made because Redis does not answer, the middleware follows its
   store-failure setting. The default, `ALLOW`, **fails open**: the request goes to the handler unlimited, the
   failure is counted in `fw_http_rate_limit_store_failures_total{limiter}`, and a warning is logged at most once a
@@ -289,6 +362,33 @@ RateLimit.by(limiter(1, Duration.ofMinutes(1), 1), KeyResolvers.header("X-Ingest
 limiter that does not override it is refused when the middleware is built.
 
 </TabItem>
+<TabItem label="Rust">
+
+Provide a `PolicyFn` (`Arc<dyn Fn(&Request) -> Result<Option<RateLimitPolicy>, String> + Send + Sync>`) in `RateLimitOptions::policy_fn`:
+
+```rust
+use std::sync::Arc;
+use fw_ratelimit::{PolicyFn, RateLimitOptions, RateLimitPolicy, header, rate_limit_middleware};
+
+let policy_fn: PolicyFn = Arc::new(move |req| {
+    let Some(ingestion) = req.headers.get("x-ingestion").and_then(|v| v.to_str().ok()) else {
+        return Ok(None); // use the limiter's default policy
+    };
+    Ok(plane.lookup(ingestion)) // Some(RateLimitPolicy::UNLIMITED) bypasses limiting
+});
+
+let mw = rate_limit_middleware(
+    Arc::new(limiter),
+    header("X-Ingestion"),
+    RateLimitOptions {
+        policy_fn: Some(policy_fn),
+        metrics: Some(boot.metrics().clone()),
+        ..RateLimitOptions::default()
+    },
+)?;
+```
+
+</TabItem>
 </LangTabs>
 
 - **A change applies from the key's next request.** The limiter stores one time per key, not the policy, so there is
@@ -296,8 +396,9 @@ limiter that does not override it is refused when the middleware is built.
 - **A lowered policy never makes a caller wait out the old one.** If the caller's usage is beyond what the new
   policy's bucket can hold, it counts as an empty bucket, and the next request is allowed after one interval
   (`period / limit`) of the new policy.
-- **Null means the default policy.** It is never "no limit".
-- **No limit is said out loud.** Return `RateLimitPolicy.UNLIMITED` (Java) or `ratelimit.Unlimited` (Go) for a
+- **Null (`None`) means the default policy.** It is never "no limit".
+- **No limit is said out loud.** Return `RateLimitPolicy.UNLIMITED` (Java), `ratelimit.Unlimited` (Go), or
+  `RateLimitPolicy::UNLIMITED` (Rust) for a
   caller that has none. The request goes straight to the handler. The bucket is not read or written (so a later real
   policy for that key starts full) and the answer carries no `RateLimit-*` headers. Only that constant counts: a
   policy with the same numbers is an ordinary policy, and a resolver that throws is still a policy failure. In Java
@@ -327,12 +428,12 @@ limit:
 - A caller with an API key you issued, before any context is resolved: the header that carries the key.
 - A signed-in client or user: the client or the principal from the route's context.
 
-| Resolver (Java / Go) | Key |
+| Resolver (Go / Java / Rust) | Key |
 |---|---|
-| `KeyResolvers.clientAddress()` / `ClientAddress()` | The connection's peer address, **never** a header. IPv6 addresses are grouped by /64 |
-| `KeyResolvers.forwardedFor(n)` / `ForwardedFor(n)` | Behind `n` proxies that each append to `X-Forwarded-For`: the entry `n` from the right, the address your outermost proxy saw. Entries further left are written by the caller and ignored. With fewer entries, or an entry that is not an IP literal, the peer address |
-| `KeyResolvers.header(name)` / `Header(name)` | The header's value, hashed (SHA-256), so an API key is never stored, logged or used as a label |
-| `KeyResolvers.client()`, `principal()` / `Client()`, `Principal()` | From the route's context |
+| `ClientAddress()` / `KeyResolvers.clientAddress()` / `client_address()` | The connection's peer address, **never** a header. IPv6 addresses are grouped by /64 |
+| `ForwardedFor(n)` / `KeyResolvers.forwardedFor(n)` / `forwarded_for(n)?` | Behind `n` proxies that each append to `X-Forwarded-For`: the entry `n` from the right, the address your outermost proxy saw. Entries further left are written by the caller and ignored. With fewer entries, or an entry that is not an IP literal, the peer address |
+| `Header(name)` / `KeyResolvers.header(name)` / `header(name)` | The header's value, hashed (SHA-256), so an API key is never stored, logged or used as a label |
+| `Client()`, `Principal()` / `KeyResolvers.client()`, `principal()` / `client()`, `principal()` | From the route's context |
 
 A request for which the resolver has no key (a missing header, no context) uses **one shared bucket**, never no
 limit, so a caller cannot escape the limit by leaving the key out. Keys longer than 200 characters are hashed.
@@ -384,6 +485,28 @@ r.use(ConcurrencyLimit.by(limiter).build());
 `.metrics(metrics)` to record the metrics below.
 
 </TabItem>
+<TabItem label="Rust">
+
+In `fw-http`:
+
+```rust
+use std::time::Duration;
+use fw_http::{ConcurrencyLimiter, ConcurrencyPolicy, PerKeyConcurrencyLimiter};
+
+let policy = ConcurrencyPolicy::new(10)?
+    .with_queue(20, Duration::from_secs(1))
+    .with_retry_after(1);
+
+let global = ConcurrencyLimiter::new("api", policy.clone(), Some(boot.metrics()));
+let _permit = global.acquire(false).await?; // 503 OVERLOADED when saturated; releases on drop
+
+let per_client = PerKeyConcurrencyLimiter::new("api-client", policy, Some(boot.metrics()));
+let _client_permit = per_client.acquire(client_key).await?; // 429 CONCURRENCY_LIMITED when saturated
+```
+
+`ConcurrencyPolicy::new(max_in_flight)` rejects immediately when full; `.with_queue(max_queue, max_wait)` enables bounded queueing. `ConcurrencyPermit` releases its slot and decrements `fw_http_concurrency_in_flight` automatically on drop.
+
+</TabItem>
 </LangTabs>
 
 - **Per key.** With a per-key cap, one key may hold at most `max` permits, running and queued together. Over it,
@@ -426,17 +549,14 @@ r.use(ConcurrencyLimit.by(limiter).build());
   smaller policy shrinks the shared usage. Build two limiters with different names.
 - **A rate limit as overload protection.** It does not cap work in progress; use a concurrency limit for that.
 
-## Differences between Java and Go
+## Differences across Go, Java and Rust
 
-- Go returns errors where Java throws (`Middleware` returns an error for a cost above the burst or a policy function
-  on a limiter that cannot take one).
-- Go parses the peer address from `RemoteAddr`, which always carries a port, with `net/netip`, so `203.0.113.5:80`
-  is the address `203.0.113.5` (Java is given the bare host, and answers the shared bucket for a value with a port).
-  Go refuses leading zeros (`010.001.001.001`), short forms (`1.2.3`) and a bare integer (`2130706433`), which
-  Java's `InetAddress.ofLiteral` reads, and answers the shared bucket for them: the stricter result. Any IPv6 zone
-  is dropped in Go, where Java refuses a named one such as `%eth0`. An IPv4-mapped IPv6 address is the IPv4 key.
-  `ForwardedFor` splits each header line as Java does, dropping trailing empty entries. The shared test file
-  `conformance/ratelimit/http.json` checks both.
+- Go and Rust return errors where Java throws (`Middleware` / `rate_limit_middleware` returns an error for a cost above the burst, and Go also checks that the limiter supports per-request policies).
+- Go (`net/netip`) and Rust (`std::net::IpAddr`) parse the peer address with any port stripped and refuse leading zeros (`010.001.001.001`), short forms (`1.2.3`) and a bare integer (`2130706433`), which
+  Java's `InetAddress.ofLiteral` reads, answering the shared bucket for them: the stricter result. Any IPv6 zone
+  is dropped in Go, whereas Java and Rust reject named zones such as `%eth0`. An IPv4-mapped IPv6 address is normalised to its IPv4 key in all three.
+  `ForwardedFor` / `forwarded_for` splits each header line the same way across all three, dropping trailing empty entries. The shared test file
+  `conformance/ratelimit/http.json` checks Go, Java and Rust (`rust/conformance/tests/ratelimit.rs`).
 
 ## Testing
 
@@ -444,7 +564,7 @@ In Java, `TestClient` calls come from `127.0.0.1` (`.remoteAddress("10.0.0.2")` 
 `MemoryRateLimiter.create(name, policy, maxKeys, clock)` takes a monotonic clock, so a test can move time instead of
 sleeping, including across a policy change (`RateLimitTest`). The Redis limiter is tested against a real Redis
 (`RedisRateLimiterTest`). In Go, `MemoryClock` does the same for the memory limiter, and `concurrency.WithClock` sets the clock a
-concurrency limiter's wait timer and once-a-minute warning read.
+concurrency limiter's wait timer and once-a-minute warning read. In Rust, `MemoryRateLimiter::with_clock(name, policy, max_keys, clock)` takes a `NanoClock` for deterministic tests, and `rust/conformance/tests/ratelimit.rs` runs the shared conformance suite.
 
 ## API at a glance
 
@@ -465,6 +585,15 @@ concurrency limiter's wait timer and once-a-minute warning read.
 | Policy & Limiters | `RateLimitPolicy.of(limit, period)`, `MemoryRateLimiter.create(...)` (`framework-http`), `RedisRateLimiter.create(...)` (`framework-data`) | Define limits over memory or Redis (`RateLimiter.acquire` is `@CheckReturnValue`) |
 | HTTP Middleware | `RateLimit.by(limiter, KeyResolvers.principal() \| client() \| ip()).build()` | Attach per-route rate limiting via `RouteOptions.none().with(...)` |
 | Concurrency | `ConcurrencyLimiter.create(name, ConcurrencyPolicy.of(max))` (`framework-http`) | Bound concurrent work with wait timer and metrics |
+
+</TabItem>
+<TabItem label="Rust">
+
+| Group | Symbol | Purpose |
+|---|---|---|
+| Policy & Limiters | `RateLimitPolicy::new` / `of`, `MemoryRateLimiter::new`, `RedisRateLimiter::new` (`fw-ratelimit`, `redis` feature) | Define GCRA limits over bounded memory or Redis |
+| HTTP Middleware | `rate_limit_middleware(limiter, keys, opts)` with `client_address()`, `forwarded_for(n)`, `header(name)`, `client()`, `principal()` | Attach route or global rate-limiting middleware with `RateLimitOptions` |
+| Concurrency | `ConcurrencyPolicy::new`, `ConcurrencyLimiter::new`, `PerKeyConcurrencyLimiter::new` (`fw-http`) | Bound global or per-key in-flight requests with RAII `ConcurrencyPermit` |
 
 </TabItem>
 </LangTabs>

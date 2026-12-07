@@ -5,6 +5,10 @@ sources:
   - "fw:go/ui/i18n"
   - "fw:framework-ui/src/main/java/io/flowcatalyst/framework/ui/i18n"
   - "fw:framework-ui/src/main/java/io/flowcatalyst/framework/ui/kit/Kit.java"
+  - "fw:rust/crates/fw-i18n/src/lib.rs"
+  - "fw:rust/crates/fw-i18n/src/resolve.rs"
+  - "fw:rust/crates/fw-ui/src/kit/time.rs"
+  - "fw:rust/conformance/tests/i18n.rs"
   - "fw:docs/contracts/i18n.md"
   - "fw:ui-kit/messages/en.json"
   - "fw:ui-kit/messages/af.json"
@@ -139,6 +143,44 @@ A plural message takes `count`: `messages.t("kit.list.rows", Map.of("count", n))
 request's messages from `Messages.current()`, a scoped value `Views` binds.
 
 </TabItem>
+<TabItem label="Rust">
+
+```rust
+use std::path::Path;
+use std::sync::Arc;
+use fw_i18n::{LocaleConfig, args, kit, load_dir};
+use fw_ui::{Views, ViewsConfig};
+
+let app_layer = load_dir(Path::new("i18n"))?; // loads i18n/<tag>.json
+let bundle = Arc::new(kit().with_layer(app_layer));
+
+let views = Views::new(
+    assets,
+    ViewsConfig {
+        locales: Some(LocaleConfig {
+            supported: vec!["en".to_owned(), "af".to_owned()],
+            bundle: Some(bundle),
+        }),
+        ..Default::default()
+    },
+)?;
+
+// Per request, resolve a RenderCtx (which wraps fw_i18n::Localizer):
+let ctx = views.render_ctx(&req.headers, user_locale, tenant_locale);
+let label = ctx.t_args(
+    "kit.paginator.showing",
+    &args([("from", "1"), ("to", "10"), ("total", "55"), ("noun", "rye")]),
+);
+// "Wys 1 tot 10 van 55 rye"
+```
+
+`fw-i18n` provides `Bundle`, `Catalog`, `Layer`, `Localizer`, `LocaleResolver`, `LocaleConfig`,
+`parse_catalog`, `load_dir`, `kit()`, `kit_catalogs()`, `args(...)`, `format_message`,
+`placeholders`, `plural_category`, `normalize_tag`, and `parse_accept_language`. `Bundle::on_missing`
+registers a callback invoked on any missing key; `RenderCtx` carries the resolved `Localizer` into
+every `fw-ui` component (and `MultiSelectProps::summary(&ctx)` uses it).
+
+</TabItem>
 </LangTabs>
 
 ## The kit's strings
@@ -152,10 +194,11 @@ A consequence worth knowing: setting a label prop pins that text in every langua
 the kit's own message is what you want, or pass the result of your own catalog lookup.
 
 Texts that end up inside a Datastar expression (the password toggle's labels, the strength words, the
-multi-select chips' remove label) are quoted for JavaScript (Java: `Kit.jsq` and `Kit.jsMessage`; Go: the
-unexported `jsq` and `jsMessage`). A text with markup in it (the secret-reference help, the permission line of
-the permission-denied dialog) is written by `Kit.htmlMessage` (Go: `htmlMessage`), which escapes the message and
-splices in only the markup the template passes for named placeholders.
+multi-select chips' remove label) are quoted for JavaScript (Go: the unexported `jsq` and `jsMessage`;
+Java: `Kit.jsq` and `Kit.jsMessage`; Rust: `fw_ui::jsq` and `RenderCtx::js_message`). A text with markup
+in it (the secret-reference help, the permission line of the permission-denied dialog) is written by
+`htmlMessage` (Go), `Kit.htmlMessage` (Java), or `RenderCtx::html_message` (Rust), which escapes the
+message and splices in only the markup the template passes for named placeholders.
 
 Two texts are not translated: the logo's `aria-label` (the brand) and the islands' own scripts (the diagram
 says "Rendering diagram..." and CodeMirror has its own phrases).
@@ -167,8 +210,9 @@ says "Rendering diagram..." and CodeMirror has its own phrases).
   did not carry. Every code has a key in `en` and `af`: `NOT_NULL`, `NOT_BLANK`, `TOO_SHORT`, `TOO_LONG`,
   `PATTERN`, `OUT_OF_RANGE`, `SIZE`, `NOT_ONE_OF`. Rule violations carry no parameters yet, so a parameterised
   text falls back to the English message until they do.
-- The helper is `messages.validation(code, params, message)` in Java and `i18n.Validation(ctx, code, params,
-  message)` in Go.
+- The helper is `i18n.Validation(ctx, code, params, message)` in Go, `messages.validation(code, params,
+  message)` in Java, and `localizer.validation(code, &params, fallback_message)` (or `bundle.validation`)
+  in Rust.
 - A flash registered with the views is shown from `flash.<key>` (its summary) and `flash.<key>.detail` (its
   detail) when the catalogs have them, otherwise as registered.
 
@@ -178,32 +222,33 @@ A date or an amount formatted on the server comes out in the server's convention
 getting every locale right on the server would mean shipping locale tables with every service. The server writes plain values and the **browser** formats them with `Intl`, in the language of the page.
 There is no server-side locale data.
 
-| Component (Go / Java) | Server text | Browser |
+| Component (Go / Java / Rust) | Server text | Browser |
 |---|---|---|
-| Local time (`kit.LocalTime` / `Kit.localTime`) | UTC instant | `toLocaleString(document.documentElement.lang)` |
-| Local number (`kit.LocalNumber` / `Kit.localNumber`) | the plain decimal | `Intl.NumberFormat`, keeping the value's fraction digits |
-| Local money (`kit.LocalMoney` / `Kit.localMoney`) | `3132.48 ZAR` | currency style, the currency's minor units unless `digits` is given |
-| Local quantity (`kit.LocalQuantity` / `Kit.localQuantity`) | `12.5 kg` | the number formatted, the unit symbol after it |
+| Local time (`kit.LocalTime` / `Kit.localTime` / `time::local_time`) | UTC instant | `toLocaleString(document.documentElement.lang)` |
+| Local number (`kit.LocalNumber` / `Kit.localNumber` / `time::local_number`) | the plain decimal | `Intl.NumberFormat`, keeping the value's fraction digits |
+| Local money (`kit.LocalMoney` / `Kit.localMoney` / `time::local_money`) | `3132.48 ZAR` | currency style, the currency's minor units unless `digits` is given |
+| Local quantity (`kit.LocalQuantity` / `Kit.localQuantity` / `time::local_quantity`) | `12.5 kg` | the number formatted, the unit symbol after it |
 
-The components take plain strings (`Props.LocalMoney` an amount and a currency code, `Props.LocalQuantity` a
-value and a unit symbol; in Go `kit.LocalMoney` also takes `Digits *int`), so they depend on no money or units
-type. A value that is not a plain decimal, or a currency that is not three capital
-letters, is refused at render time like every kit input. The plain value is also the element's text, so the
-page still reads correctly, unformatted, without JavaScript. See [money and units](/framework/core/money-and-units/)
-for the server-side types.
+The components take plain strings (`amount` and `currency` for local money, `value` and `unit` for
+local quantity; Go `kit.LocalMoney` takes `Digits *int`, Java `Props.LocalMoney` takes `Integer`, and
+Rust `LocalMoneyProps` takes `digits: Option<i32>`), so they depend on no money or units type. A value
+that is not a plain decimal, or a currency that is not three capital letters, is refused at render time
+like every kit input. The plain value is also the element's text, so the page still reads correctly,
+unformatted, without JavaScript. See [money and units](/framework/core/money-and-units/) for the
+server-side types.
 
 ## Checks
 
-Both implementations assert that every key of a translated catalog exists in `en` with the same placeholders
-and plural shape, that every kit fixture renders with no missing message in `en`, `af`, `af-ZA`, `zu` and an
-unknown language, that every key the sources use is in `en` and every English kit key is used, and that plural
-objects have `other`. The Java build writes a shared file of test cases (lookup, fallback, placeholders,
-plurals, resolution, validation) that the Go package's tests read and must agree with, so both languages
-resolve and format messages the same way. A report, printed by the tests, lists the English keys each catalog
-lacks; it is not a failure, so a language can ship partly translated and fall back to English for the rest.
+Go, Java, and Rust all assert that every key of a translated catalog exists in `en` with the same
+placeholders and plural shape, that every kit fixture renders with no missing message in `en`, `af`,
+`af-ZA`, `zu` and an unknown language, and that plural objects have `other`. A shared file of test cases
+(`conformance/i18n/cases.json`: lookup, fallback, placeholders, plurals, resolution, validation) is run by
+Go, Java, and Rust (`rust/conformance/tests/i18n.rs`), so all three resolve and format messages the same
+way. A report, printed by the tests, lists the English keys each catalog lacks; it is not a failure, so a
+language can ship partly translated and fall back to English for the rest.
 
-In Go, package `go/ui/i18n` uses only the standard library and embeds a copy of the shared catalogs; a
-conformance test checks that the copy matches `ui-kit/messages` exactly.
+In Go (`go/ui/i18n`) and Rust (`fw-i18n`), the crate embeds a copy of the shared catalogs (`en.json`,
+`af.json`); conformance tests verify that the embedded copy matches `ui-kit/messages/` exactly.
 
 ## Common mistakes
 

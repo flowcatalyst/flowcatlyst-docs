@@ -11,23 +11,26 @@ sources:
   - "fw:ui/packages/ui/src/theme/index.ts"
   - "fw:ui/packages/ui/src/vite.ts"
   - "fw:ui-kit/fixtures/README.md"
+  - "fw:rust/crates/fw-ui/src/kit/appshell.rs"
+  - "fw:rust/crates/fw-ui/src/theme.rs"
+  - "fw:rust/conformance/tests/ui_kit.rs"
   - "fw:docs/contracts/server-rendered-ui.md"
 ---
 
 import { TabItem } from '@astrojs/starlight/components';
 import LangTabs from '../../../../components/LangTabs.astro';
 
-The framework renders server-side screens from two languages, Go and Java, and a page should look and behave
-the same whichever language renders it: the orders demos in both languages share their pages, URLs, element
-ids and signals, so one browser check runs against both. That only works if the components are written down
-once, independently of either language, and both implementations are checked against the same text. The UI
-kit is that text.
+The framework renders server-side screens from Go, Java, and Rust, and a page should look and behave
+the same whichever language renders it: shared pages share their URLs, element ids and signals, so
+the same browser checks and fixture suites run across all three. That only works if the components are
+written down once, independently of any language, and every implementation is checked against the same
+text. The UI kit is that text.
 
 The **UI kit** (`ui-kit/` in the framework repository) is a language-neutral set of components in plain
 **HTML, Tailwind CSS and Datastar**: no Node at run time, no JavaScript files, behaviour carried by
-attributes. Server templates in any language are written from its specs. Today there are two
-implementations, [templ in Go and JTE in Java](/framework/ui/server-rendered/), and both must render every
-fixture identically.
+attributes. Server renderers in any language are written from its specs. There are three
+implementations — [templ in Go, JTE in Java, and `fw-ui` in Rust](/framework/ui/server-rendered/) —
+and all three must render every fixture identically.
 
 For the Nuxt UI package the kit is a **checklist of behaviours** rather than a markup contract: the specs'
 purpose, variants, states, behaviour and accessibility sections and the colour tokens apply, the golden HTML
@@ -125,6 +128,28 @@ templates apply: the logo URL passes `Markup.url`, the SVG becomes a base64 `dat
 and a height of 0 is 32.
 
 </TabItem>
+<TabItem label="Rust">
+
+```rust
+use fw_ui::kit::appshell::{AppShellProps, Brand};
+
+let props = AppShellProps {
+    logo_href: "/ui/".to_owned(),
+    brand: Brand {
+        name: "Acme".to_owned(),
+        logo_url: "https://cdn.example.com/acme.png".to_owned(),
+        logo_svg: String::new(),
+        logo_height: 40,
+    },
+    ..Default::default()
+};
+```
+
+`Brand` enforces the same rules: `logo_url` passes `check_url`, `logo_svg` is base64-encoded into a
+`data:image/svg+xml;base64,...` `<img>` when `logo_url` is empty, and `logo_height <= 0` defaults to
+32 px.
+
+</TabItem>
 </LangTabs>
 
 **Colours.** The sidebar and top bar colours are CSS custom properties with the navy look as fallbacks. A
@@ -176,7 +201,7 @@ A **fixture** is one test case for a component: the props as JSON and the HTML t
 them (the golden HTML). The golden HTML is written by hand from the spec, never generated from a renderer, so a
 renderer cannot pass by agreeing with itself.
 
-Each fixture directory holds props JSON and the expected HTML. Both implementations decode the props
+Each fixture directory holds props JSON and the expected HTML. Go, Java, and Rust decode the props
 strictly (an unknown property fails the case), fill only slots the component has, and compare with the golden
 HTML after a normaliser. They check both directions: a fixture without a renderer fails, and a renderer
 without a fixture fails. A new component therefore arrives as a spec, fixtures, and a renderer in each

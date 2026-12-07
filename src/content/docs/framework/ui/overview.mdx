@@ -1,6 +1,6 @@
 ---
 title: "UI overview"
-description: "The two UI options of the framework: server-rendered pages with templ or JTE plus Datastar, which are the default, and the shared Nuxt UI package as the second option."
+description: "The two UI options of the framework: server-rendered pages with Go templ, Java JTE, or Rust fw-ui plus Datastar, which are the default, and the shared Nuxt UI package as the second option."
 sources:
   - "fw:ui/README.md"
   - "fw:ui-kit/README.md"
@@ -10,6 +10,8 @@ sources:
   - "fw:docs/implementation-plan.md"
   - "fw:go/ui/fwui/live.go"
   - "fw:framework-ui/src/main/java/io/flowcatalyst/framework/ui/PushLive.java"
+  - "fw:rust/crates/fw-ui/src/lib.rs"
+  - "fw:rust/crates/fw-ui/src/live.rs"
   - "fw:CLAUDE.md"
 ---
 
@@ -26,8 +28,8 @@ previews. This page helps you pick between the two UI paths.
 
 | | **Nuxt UI package** (second option) | **Server-rendered pages** (default) |
 |---|---|---|
-| What you write | Vue 3 single-file components | Go templ components or Java JTE templates |
-| Build | Node 24, pnpm, Vite | None beyond the language's own build (templ generates Go; JTE compiles during the Maven build) |
+| What you write | Vue 3 single-file components | Go templ components, Java JTE templates, or Rust `fw-ui` render functions |
+| Build | Node 24, pnpm, Vite | None beyond the language's own build (templ generates Go; JTE compiles during Maven; `fw-ui` compiles with Cargo) |
 | Served by | The application's server as static files (the SPA) | The application's server as HTML |
 | Interactivity | Client-side Vue | Plain HTML links and forms, plus [Datastar](https://data-star.dev) for drawers, dialogs and live patches |
 | Content policy | Strict: no `'unsafe-eval'`, no inline styles | Weaker: `script-src` adds `'unsafe-eval'` because Datastar compiles expressions |
@@ -39,8 +41,8 @@ To see the server-rendered components before reading further, open the
 [component gallery](/ui-kit-gallery/index.html): every component in every variant, light and dark, with
 the two steps that add the kit to an application.
 
-**Server-rendered pages are the framework's default UI.** New UI work lands there first, in Go and
-then in Java, and new pages are specified for the server-rendered kit first. The Nuxt UI package
+**Server-rendered pages are the framework's default UI.** New UI work lands there first across Go,
+Java, and Rust, and new pages are specified for the server-rendered kit first. The Nuxt UI package
 stays supported as the second option, together with the shared admin pages built on it. The
 [component catalogue](/framework/ui/components/) lists every component and the forms it has:
 server-rendered, web component, and Vue.
@@ -66,17 +68,18 @@ the team wants a Node toolchain, and the pages can live with the weaker script p
 without JavaScript: links, GET and POST forms, post/redirect/get. Datastar then adds the drawer, dialogs
 and live patches on top.
 
-Server-rendered pages are available in both languages: the Go module `go/ui` (templ) and the Java module
-`framework-ui` (JTE). They render the same kit markup, so a page behaves the same in either.
+Server-rendered pages are available in Go (`go/ui` with templ), Java (`framework-ui` with JTE), and
+Rust (`fw-ui`). All three render the same kit markup and pass the same conformance fixtures, so a page
+behaves the same in any of them.
 
 The same choice, question by question:
 
 | Question | Points to server-rendered pages | Points to the Nuxt UI package |
 |---|---|---|
 | Who uses the pages? | Staff and operators working through lists, forms and records | Users who need a richer client: long-lived client-side state, many controls on one screen |
-| How interactive between round trips? | Open a drawer, filter a list, submit a form: each step can be a server patch | Work that must happen in the browser without asking the server, or components the kit lacks (charts, date pickers, rich tables) |
-| What does the team know? | Go or Java, HTML and a little Datastar; no front-end build to learn | Vue 3, TypeScript and Vite |
-| What must the build carry? | Only the language's build: templ output is committed Go, JTE compiles in Maven, and the kit's stylesheet is committed | Node 24 and pnpm in CI, and the generated client kept in step with the OpenAPI document |
+| How interactive between round trips? | Open a drawer, filter a list, submit a form: each step can be a server patch | Work that must happen in the browser without asking the server, or components the kit lacks (rich interactive charts, rich tables) |
+| What does the team know? | Go, Java, or Rust, HTML and a little Datastar; no front-end build to learn | Vue 3, TypeScript and Vite |
+| What must the build carry? | Only the language's build: templ output is committed Go, JTE compiles in Maven, `fw-ui` compiles in Cargo, and the kit's stylesheet is committed | Node 24 and pnpm in CI, and the generated client kept in step with the OpenAPI document |
 | Whose content does a page show? | The application's own data, and Markdown, which the kit sanitises on the server | Markup or rich text written by users, where the stricter script policy matters |
 | Do you want the standard admin pages? | Not available here; you write your own | Included ([admin](/framework/web/admin/)) |
 
@@ -93,8 +96,8 @@ There are two ways to step outside the two options, with different costs.
   fonts or spacing, link one more stylesheet after the kit's. When you want different component markup,
   a different shell or different flash messages, keep your own copy of the kit and render through it;
   the document, the page policy, the flash cookie and the patches stay the module's. You then merge the
-  module's kit fixes by hand, and the shared fixtures no longer describe your copy. The Java module has
-  no such options. See [pages with your own kit](/framework/ui/server-rendered/#go-pages-with-your-own-kit).
+  module's kit fixes by hand, and the shared fixtures no longer describe your copy. The Java and Rust
+  modules have no such swap-the-kit option. See [pages with your own kit](/framework/ui/server-rendered/#go-pages-with-your-own-kit).
 - **A different single-page application.** The framework serves one built Vite application (an
   `index.html` and its hashed files) as the router's fallback, under the strict policy by default. It does
   not have to be built on the Nuxt UI package, but then you give up the `Fw*` parts, the standard admin
@@ -119,7 +122,7 @@ flowchart LR
     V[Vue app<br/>@flowcatalyst/ui] --> C[Generated client<br/>@flowcatalyst/api-runtime]
   end
   subgraph ssr [Server-rendered route]
-    T[Browser<br/>HTML + Datastar] --> H[Page handlers<br/>templ / JTE + kit]
+    T[Browser<br/>HTML + Datastar] --> H[Page handlers<br/>templ / JTE / fw-ui + kit]
   end
   C --> API[Typed operations<br/>JSON API]
   API --> Domain[Application server<br/>use cases & queries]
@@ -148,7 +151,8 @@ only the pages watching that topic refresh.
 - **Nuxt UI package:** `useLiveList` and `useLiveRecord` keep a list or a record current from a push
   stream. See [reading pushes in a Vue app](/framework/web/push/#reading-pushes-in-a-vue-app).
 - **Server-rendered pages:** a bridge watches push topics on the server and sends Datastar patches down
-  one open stream, re-rendering only the fragment you name (Go `fwui.Live`, Java `PushLive.stream`). See
+  one open stream, re-rendering only the fragment you name (Go `fwui.Live`, Java `PushLive.stream`,
+  Rust `fw_ui::live_stream`). See
   [live updates from push](/framework/ui/server-rendered/#live-updates-from-push).
 
 Write a fixed-interval refresh only where no push exists for the data. The server-rendered bridge falls
@@ -169,10 +173,10 @@ covered on the [UI kit](/framework/ui/ui-kit/#brand-and-theming) page.
 - **Expecting the standard admin pages on a server-rendered application.** They are Vue pages in
   `@flowcatalyst/ui` only.
 - **Polling for live data.** Use push, as above.
-- **Expecting Java to take your own copy of the kit.** Only the Go module renders through another kit;
-  `framework-ui` renders with its own templates.
+- **Expecting Java or Rust to take your own copy of the kit.** Only the Go module renders through another kit;
+  `framework-ui` and `fw-ui` render with their own kit implementations.
 - **Writing a component the kit already has.** Check the [component catalogue](/framework/ui/components/)
-  first; a kit component is already escaped, accessible, translated and tested in both languages.
+  first; a kit component is already escaped, accessible, translated and tested in Go, Java, and Rust.
 
 ## Specifications
 

@@ -11,6 +11,14 @@ sources:
   - "fw:go/fw/app.go"
   - "fw:go/config/keyrules.go"
   - "fw:docs/contracts/flags.md"
+  - "fw:rust/crates/fw-core/src/config/mod.rs"
+  - "fw:rust/crates/fw-core/src/config/setting.rs"
+  - "fw:rust/crates/fw-core/src/config/types.rs"
+  - "fw:rust/crates/fw-core/src/config/key.rs"
+  - "fw:rust/crates/fw-core/src/config/keyrules.rs"
+  - "fw:rust/crates/fw-core/src/config/instances.rs"
+  - "fw:rust/crates/fw-core/src/secret.rs"
+  - "fw:rust/crates/fw-core/src/app.rs"
 ---
 
 import { TabItem } from '@astrojs/starlight/components';
@@ -28,10 +36,10 @@ from files and the environment; there is no object binding and no reflection. At
 declared setting is read and checked, and every problem is reported at once, before anything connects.
 Values then stay fixed while the application runs.
 
-Java and Go implement the same rules. Both pass a shared set of test cases
+Go, Java and Rust implement the same rules. All three pass a shared set of test cases
 (`conformance/config/config.json`), so the same files and environment give the same values, the same
-errors and the same error texts in both, and you can move a service from one language to the other
-without changing its configuration.
+errors and the same error texts in each language, and you can move a service from one language to
+another without changing its configuration.
 
 This page covers what belongs in configuration (and what does not), declaring and reading a setting,
 where values come from, named connection instances, the checks that catch typos and leftover keys,
@@ -134,9 +142,69 @@ Settings are values, not annotations: `Setting.string`, `integer`, `longValue`, 
   overrides a setting.
 
 </TabItem>
+<TabItem label="Rust">
+
+Define `const` settings with `fw_core::config::{Key, Optional, Present, Setting}`, declare them in
+`Module::declare` (which returns typed `SettingHandle<T, P>` proofs), and read them in `build` from
+`boot.config()`:
+
+```rust
+use std::time::Duration;
+use fw_core::{Boot, Declarations, Module, ModuleId, Secret};
+use fw_core::config::{Key, Optional, Present, Setting, SettingHandle};
+
+const HOST: Setting<String, Present> =
+    Setting::new(Key::of("export.host"), "Export host.").required();
+const TIMEOUT: Setting<Duration, Present> =
+    Setting::new(Key::of("export.timeout"), "Export timeout.")
+        .default(Duration::from_secs(10));
+const API_KEY: Setting<Secret, Optional> =
+    Setting::new(Key::of("export.api-key"), "Export API key.");
+
+struct ExportDeclared {
+    host: SettingHandle<String, Present>,
+    timeout: SettingHandle<Duration, Present>,
+    api_key: SettingHandle<Secret, Optional>,
+}
+
+impl Module for ExportModule {
+    type Declared = ExportDeclared;
+    fn id(&self) -> ModuleId { ModuleId::of("export") }
+    fn declare(self, d: &mut Declarations<'_>) -> ExportDeclared {
+        d.claim_component("export");
+        ExportDeclared {
+            host: d.setting(HOST),
+            timeout: d.setting(TIMEOUT),
+            api_key: d.setting(API_KEY),
+        }
+    }
+}
+
+// inside build(boot: &mut Boot):
+let cfg = boot.config();
+let host: String = cfg.get(decl.host);               // Present: infallible
+let timeout: Duration = cfg.get(decl.timeout);       // Present: infallible
+let api_key: Option<Secret> = cfg.find(decl.api_key); // Optional: Option<T>
+```
+
+- `Key::of(...)` validates the key grammar during constant evaluation, so a malformed key in a `const`
+  is a compile error (`Key::parse` validates runtime keys).
+- Supported `SettingType` types: `String`, `ConfigUri`, `i32`, `i64`, `u16`, `u32`, `u64`, `bool`,
+  `std::time::Duration`, `Vec<String>` (with `.default_list(&[...])`), `Secret`, and any enum
+  implementing `ConfigEnum`.
+- Type-state presence: `Setting::new` starts as `Optional` (read with `cfg.find(handle)` -> `Option<T>`);
+  `.default(v)` or `.required()` changes it to `Present` (read with `cfg.get(handle)` -> `T`, which
+  cannot fail). A `Secret` has `type Const = NoDefault`, so giving a secret a default does not compile.
+- Because `AppBuilder::configure` transitions to a separate `Configured` type before `build`, it is
+  impossible to read a setting during declaration or declare one after configuration.
+- `key.env_name()` (or `fw_core::config::env_name(dotted)`) returns the overriding environment variable
+  name. Range checks are validated in your module's `build` function, collecting `Problem`s into a
+  `StartupError`.
+
+</TabItem>
 </LangTabs>
 
-Rules shared by both:
+Rules shared across Go, Java and Rust:
 
 - The key is dotted lowercase, `[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)*`. A key declared twice fails
   start-up.
@@ -184,16 +252,16 @@ The diagram reads left to right: each source overrides the ones before it, key b
 4. Environment variables.
 
 `env` is the environment variable `APP_ENV`, default `local`. The config directory is `config/` under
-the working directory unless you change it (`builder.configDirectory(path)` in Java,
-`fw.WithConfigDir(dir)` in Go). A later source wins over an earlier one, key by key. There are no
+the working directory unless you change it (`fw.WithConfigDir(dir)` in Go, `builder.configDirectory(path)`
+in Java, `app.config_dir(dir)` in Rust). A later source wins over an earlier one, key by key. There are no
 external stores yet.
 
 ### Environment variable names
 
 The key uppercased, with `.` and `-` replaced by `_`: `mail.host` is `MAIL_HOST`, `http.port` is
 `HTTP_PORT`, `flowcatalyst.client-secret` is `FLOWCATALYST_CLIENT_SECRET`. The environment is **never scanned**: only names derived from declared keys and instance
-sections are looked up. Tests pass their own map (`builder.environment(Map)` in Java,
-`fw.WithEnvironment` in Go) so they never touch the real one.
+sections are looked up. Tests pass their own map (`fw.WithEnvironment` in Go, `builder.environment(Map)`
+in Java, `app.environment(Environment::from_pairs([...]))` in Rust) so they never touch the real one.
 
 **Two keys, one variable.** A key may contain `_`, and both `.` and `-` become `_`, so `a.b-c`,
 `a.b_c` and `a.b.c` all read `A_B_C`, so setting that variable would configure all of them. Start-up
@@ -285,13 +353,15 @@ ServiceClients clients = ServiceClients.builder(boot)
     .build();
 ```
 
-In Go the build function reads the handle and passes the value in. A value out of range, or a setting
-nobody declared, fails start-up as a problem of the module that resolved it.
+In Go and Rust the build function reads the handle (`handle.Get(b)` in Go, `boot.config().get(handle)`
+in Rust) and passes the value in. A value out of range, or a setting nobody declared, fails start-up as
+a problem of the module that resolved it.
 
 ## Removed keys and claimed components
 
-**Removed keys.** The framework keeps one list of keys whose behaviour moved to code (Java
-`KeyRules.frameworkRemovedKeys()`, Go `config.FrameworkRemovedKeys()`). Start-up fails when one is in
+**Removed keys.** The framework keeps one list of keys whose behaviour moved to code (Go
+`config.FrameworkRemovedKeys()`, Java `KeyRules.frameworkRemovedKeys()`, Rust
+`fw_core::config::framework_removed_keys()`). Start-up fails when one is in
 a file (the key or anything under it; `locks` covers every `locks.*`), or in the environment (the
 variable named after the key; a `*` is replaced by each instance name your files have there). Patterns
 of one segment (`locks`) are not looked up in the environment. The problem says where the thing is defined now, for example:
@@ -307,11 +377,11 @@ stands for any instance name. The full table of removed keys is section 8 of the
 
 **Claimed components.** A module claims a component (the first key segment) so that a typo does not
 pass silently: every key under it in your files must be declared by some module, or start-up fails
-naming the keys the component has. Java: `app.module("mail").claim("mail")`; Go:
-`Declarer.ClaimComponent`. In both languages the framework claims `app`, `http`, `http-client`,
-`locks`, `secrets`, `flowcatalyst`, `auth`, `object-stores`, `push`, `flags` and `tracing`; Java also
-claims `idempotency`. Two claims of one component fail start-up. Environment variables are not checked
-for unknown keys, because they are never listed.
+naming the keys the component has. Go: `Declarer.ClaimComponent`; Java: `app.module("mail").claim("mail")`;
+Rust: `d.claim_component("mail")` in `Module::declare`. The framework's modules claim their own
+components (`app`, `http`, `http-client`, `locks`, `secrets`, `flowcatalyst`, `auth`, `object-stores`,
+`push`, `flags`, `tracing`, `client-lifecycle`, and in Java `idempotency`). Two claims of one component
+fail start-up. Environment variables are not checked for unknown keys, because they are never listed.
 
 A key under a component that **nobody** claims is not checked at all: if your files say `mail.hots`
 and no module claimed `mail`, the misspelt key is ignored and `mail.host` keeps its default. Claim the
@@ -405,10 +475,13 @@ Passwords, tokens and keys are settings like any other, with one difference: the
 end up in a log line, an error message, a JSON response or a committed file. The framework makes that
 the default rather than something each call site has to remember.
 
-`Secret` is its own type. It prints `Secret[****]` through every formatting path, cannot be
-serialised, and gives its value only through `reveal()` (Java) or `Reveal` (Go). `matches(candidate)`
-compares a presented value in constant time. A secret declaration never has a default: in Java
-declaring one throws `IllegalArgumentException`, in Go it is reported as a start-up problem.
+`Secret` is its own type. It prints `Secret[****]` through every formatting path (in Rust, `Debug`
+prints `Secret[****]`, there is no `Display` or `Serialize`, and the backing string is zeroized on
+drop), cannot be serialised, and gives its value only through `Reveal` (Go) or `reveal()` (Java and
+Rust). `matches(candidate)` compares a presented value in constant time (over SHA-256 digests in Rust).
+A secret declaration never has a default: in Go it is reported as a start-up problem, in Java declaring
+one throws `IllegalArgumentException`, and in Rust `Secret`'s default type is the uninhabited `NoDefault`
+so a default does not compile.
 
 - **Local and tests:** put it in `config/secrets.local.yaml` (add the file to your `.gitignore`) or set
   the environment variable.
@@ -421,25 +494,27 @@ to a client rather than the application are [per-client secrets](/framework/core
 
 ## Errors
 
-Configuration problems are collected and reported together from start-up (`StartupException` in Java,
-`*fw.StartupError` in Go): an unparseable value, a missing required setting, an unknown key in an
-instance section, a duplicate declaration, two keys reading one environment variable, an invalid YAML
-file, a removed key, an unknown key under a claimed component. Each names the key and the source, for
-example the file or `environment variable MAIL_HOST`.
+Configuration problems are collected and reported together from start-up (`*fw.StartupError` in Go,
+`StartupException` in Java, `fw_core::StartupError` in Rust): an unparseable value, a missing required
+setting, an unknown key in an instance section, a duplicate declaration, two keys reading one environment
+variable, an invalid YAML file, a removed key, an unknown key under a claimed component. Each names the
+key and the source, for example the file or `environment variable MAIL_HOST`.
 
 **One known difference between the languages.** A YAML file with a duplicate key is refused by Go
 (`invalid YAML: ... mapping key "k" already defined`), where the Java reader keeps the last value. The
 shared test cases contain no duplicate key, so this is a recorded, accepted difference rather than a
-bug. Keep each key once per file and both behave the same.
+bug. Keep each key once per file so every language behaves the same.
 
 ## Common mistakes
 
 - **A misspelt key under your own component.** Unless some module claims the component, the typo is
-  ignored and the default applies. Claim your component (`app.module("mail").claim("mail")`,
-  `Declarer.ClaimComponent`) so the typo fails start-up instead.
+  ignored and the default applies. Claim your component (Go `Declarer.ClaimComponent`, Java
+  `app.module("mail").claim("mail")`, Rust `d.claim_component("mail")`) so the typo fails start-up
+  instead.
 - **Reading an optional setting with `get` (Java).** `config.get(setting)` throws
   `IllegalStateException` when an optional setting without a default has no value. Use
-  `config.find(setting)`, or give the setting a default. In Go, use `Lookup` for the same case.
+  `config.find(setting)`, or give the setting a default. In Go, use `Lookup` for the same case; in Rust,
+  `Config::get` only accepts a `Present` handle and `Optional` handles require `Config::find`.
 - **Reading settings during declaration (Java).** Settings are loaded only after declaration; read
   them from `boot.config()` inside `build(Boot)` or later.
 - **Creating a connection from the environment alone.** `DATABASE_INSTANCES_REPORTING_URL` does nothing
@@ -460,9 +535,11 @@ bug. Keep each key once per file and both behave the same.
 ## Testing
 
 Give the application its own environment map so a test never reads, or depends on, the real
-environment: `builder.environment(Map)` in Java, `fw.WithEnvironment` in Go. Put `APP_ENV` in that map
+environment: `fw.WithEnvironment` in Go, `builder.environment(Map)` in Java,
+`app.environment(Environment::from_pairs([...]))` in Rust. Put `APP_ENV` in that map
 (`test` also lets `config/secrets.local.yaml` be read), and point the configuration directory at test
-files with `builder.configDirectory(path)` or `fw.WithConfigDir(dir)` when a test needs its own YAML.
+files with `fw.WithConfigDir(dir)` (Go), `builder.configDirectory(path)` (Java), or `app.config_dir(dir)`
+(Rust) when a test needs its own YAML.
 
 The specifications are [Core](/framework/specs/core/), [Config and code](/framework/specs/config-and-code/)
 and [Database and Redis](/framework/specs/database-and-redis/).

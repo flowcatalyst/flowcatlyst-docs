@@ -9,6 +9,7 @@ sources:
   - "fw:docs/contracts/write-path.md"
   - "fw:framework-data/src/test/java/io/flowcatalyst/framework/settings/ClientSettingsTest.java"
   - "fw:go/clientsettings/clientsettings_test.go"
+  - "fw:rust/crates/fw-client-settings/src/lib.rs"
 ---
 
 import { TabItem } from '@astrojs/starlight/components';
@@ -86,11 +87,11 @@ What can go wrong, and what happens:
   an error naming the key and the client. It is never replaced by the default silently, because a
   silent default would hide a defect and could quietly change how that client is served.
 
-The table, the migration and the JSON are shared by Java and Go: module id `client-settings`, table
+The table, the migration and the JSON are shared by Go, Java and Rust: module id `client-settings`, table
 `fw_client_settings` (`client_id`, `version`, `settings` JSONB), one row per client. The stored JSON is
 an object from key to value, `{"tickets.sla": {...}}`. The migration file is one shared file, checked
-byte for byte in both languages, and the history row Go writes equals Java's. A Go service can take
-over a Java service's database.
+byte for byte across all three languages, and the history rows match, so a service in any of the three
+languages can take over another's database.
 
 ## Define a setting
 
@@ -134,6 +135,43 @@ public static final ClientSetting<SlaMinutes> SLA =
 The rule returns `Optional<String>`.
 
 </TabItem>
+<TabItem label="Rust">
+
+Define a `ClientSetting<T>` (`fw-client-settings`) for any `T` implementing `Clone + Serialize + DeserializeOwned`:
+
+```rust
+use fw_client_settings::ClientSetting;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SlaMinutes {
+    pub low: i32,
+    pub normal: i32,
+    pub high: i32,
+    pub urgent: i32,
+}
+
+pub fn sla_setting() -> ClientSetting<SlaMinutes> {
+    ClientSetting::new(
+        "tickets.sla",
+        SlaMinutes { low: 2880, normal: 1440, high: 480, urgent: 60 },
+    )
+    .expect("valid setting key")
+    .with_rule(|m| {
+        if m.urgent <= 0 {
+            Some("urgent SLA must be positive".to_owned())
+        } else {
+            None
+        }
+    })
+}
+```
+
+`ClientSetting::new(key, default)` validates the key (`[a-z][a-z0-9._-]{0,99}`) and returns
+`Result<ClientSetting<T>, ClientSettingsError>`. `.with_rule(|v| Option<String>)` attaches a rule
+(`None` accepts, `Some(message)` refuses), which `.check(&value)` and `ClientSettings::with` both run.
+
+</TabItem>
 </LangTabs>
 
 ## Wire it
@@ -170,6 +208,21 @@ ClientSettingsRepository repo = new ClientSettingsRepository();
 ```
 
 </TabItem>
+<TabItem label="Rust">
+
+Contribute `fw_client_settings::migration_set()` (module id `client-settings`) from a module's
+`declare`, then construct `ClientSettingsStore::new(db)` and `ClientSettingsRepository`:
+
+```rust
+// inside your module's Module::declare:
+d.migrations(fw_client_settings::migration_set());
+
+// in build(boot):
+let store = ClientSettingsStore::new(db.clone());
+let repo = ClientSettingsRepository;
+```
+
+</TabItem>
 </LangTabs>
 
 ## Read
@@ -198,6 +251,17 @@ int minutes = settings.forClient(database, client).get(TicketSettings.SLA).minut
 
 A stored value that no longer decodes as the setting's type is an `IllegalStateException` naming the
 key and the client.
+
+</TabItem>
+<TabItem label="Rust">
+
+```rust
+let sla = store.get(ctx.client(), &sla_setting).await?; // the client's value, or the default
+```
+
+`store.load(client).await?` loads the full `ClientSettings` aggregate (empty when no row exists), and
+`all.get(&setting)?` reads one setting from it. A stored value that cannot decode as `T` returns
+`ClientSettingsError::Decode { key, client, reason }`. A stored JSON `null` reads as the default.
 
 </TabItem>
 </LangTabs>
@@ -261,6 +325,37 @@ From `TicketUseCases`:
 `without(setting)` removes the client's value and the default applies again.
 
 </TabItem>
+<TabItem label="Rust">
+
+Inside a use case, load the client's row via `ClientSettingsRepository`, derive the updated aggregate
+with `.with(&setting, &value)` (or `.without(&setting)`), and return `Plan::save`:
+
+```rust
+use fw_client_settings::{ClientSettings, ClientSettingsRepository};
+use fw_usecase::{Fresh, Plan, Repository, Write};
+
+let id = ctx.client().as_str().to_owned();
+let write = match self.repo.find(&self.db, ctx.client(), &id).await? {
+    Some(loaded) => {
+        let updated = loaded.get().with(&self.sla, &new_sla)?;
+        Write::Update(loaded.map(|_| updated))
+    }
+    None => {
+        let created = ClientSettings::empty(ctx.client().clone()).with(&self.sla, &new_sla)?;
+        Write::Insert(Fresh::new(ctx, created))
+    }
+};
+Ok(Plan::save(write, &self.repo, event))
+```
+
+`with(&setting, &value)` runs the rule and returns `ClientSettingsError::RuleRefused { key, message }`
+when refused; call `setting.check(&value)` in your use case's `validate` step to turn a refusal into a
+`VALIDATION` error. `without(&setting)` removes the client's value so the default applies again, and
+`is_set(&setting)` reports whether an explicit value is stored. `ClientSettingsRepository` implements
+`fw_usecase::Repository<ClientSettings>` (scoped to `ctx.client()`; a find of another client's id
+returns `Ok(None)`).
+
+</TabItem>
 </LangTabs>
 
 The settings, the event and the audit row commit in one transaction; a failed run writes nothing.
@@ -278,36 +373,38 @@ several settings and cost a read per key.
 
 ## Language differences
 
-Java and Go read and write the same rows, so a Go service can take over a Java service's database. The
-differences are at the edges, in how unusual stored JSON is read:
+Go, Java and Rust read and write the same rows, so a service in any of the three languages can take
+over another's database. The differences are at the edges, in how unusual stored JSON is read:
 
-- Integers: Go reads a JSON number with a zero fraction (`12.0`) as an integer, as Jackson does, for
-  `int`, `int32` and `int64`; a real fraction is an error (Jackson truncates it) and a JSON string
-  `"12"` for a number is an error (Jackson coerces it). Unknown members of a stored record are ignored
-  and missing ones are zero, as in Java.
-- A stored JSON `null` is the default in Go's `Read` and `Get`; Java's `ClientSettings.get` returns
-  `null` for it.
-- The text Go sends to PostgreSQL has sorted keys, and Java's key order is unspecified. This makes no
-  difference to what is stored: the column is `jsonb`, which keeps neither key order nor number
-  spelling, and the shared test cases compare the stored `jsonb`.
+- Integers: Go and Rust both normalize a JSON number with a zero fraction (`12.0`) to an integer, as
+  Jackson does; a real fraction is an error (Jackson truncates it) and a JSON string `"12"` for a
+  number is an error (Jackson coerces it). Unknown members of a stored record are ignored; in Rust,
+  mark fields added later with `#[serde(default)]` if existing stored rows omit them.
+- A stored JSON `null` returns the default in Go (`Read` and `Get`) and Rust (`ClientSettingsStore::get`
+  and `ClientSettings::get`); Java's `ClientSettings.get` on a loaded aggregate returns `null`.
+- Go and Rust serialize stored maps with sorted keys (`BTreeMap` in Rust), while Java's key order is
+  unspecified. This makes no difference to what is stored: the column is `jsonb`, which keeps neither
+  key order nor number spelling, and the shared test cases compare the stored `jsonb`.
 
 ## Common mistakes
 
-- **Calling `with` without validating first.** `with` throws (`IllegalArgumentException` in Java, an
-  error in Go) when the rule refuses. In Java the runner turns an exception from `execute` into an
-  `INTERNAL` error whose message is not the rule's, so the person sees a failure, not the reason. Run `setting.check(value)` (Go `Setting.Check`) in the use case's validate step, so a person gets a
-  `VALIDATION` error with the rule's message.
+- **Calling `with` without validating first.** `with` refuses when the rule fails (`IllegalArgumentException`
+  in Java, an error in Go, `ClientSettingsError::RuleRefused` in Rust). In Java the runner turns an
+  exception from `execute` into an `INTERNAL` error whose message is not the rule's, so the person sees
+  a failure, not the reason. Run `setting.check(value)` (Go `Setting.Check`, Rust `setting.check(&value)`)
+  in the use case's validate step, so a person gets a `VALIDATION` error with the rule's message.
 - **Defining one key in two places.** Both definitions read and write the same stored value. If their
   types differ, one of them fails to decode it. Keep each key in one place.
 - **Changing a setting's type incompatibly.** Every client with a stored value then fails to read it,
   with an error rather than the default. Keep the JSON shape compatible, or move the stored values
   forward yourself before the new code reads them.
 - **Adding a field and expecting the default to fill it.** Existing stored values read the new field
-  as zero or null. Treat zero as "not set" in the type, or update the stored values.
+  as zero or null (in Rust, decoding fails unless the field has `#[serde(default)]`). Treat zero as
+  "not set" in the type, or update the stored values.
 - **Reading on a hot path.** There is no cache, so every read is a query. Read once per unit of work
   (a request, a job) or cache it yourself.
 - **Relying on a stored JSON `null` (Java).** `ClientSettingsStore.get` gives the default for it, but
-  `ClientSettings.get` on a loaded aggregate returns `null`. Go returns the default in both.
+  `ClientSettings.get` on a loaded aggregate returns `null`. Go and Rust return the default in both.
 - **Putting a secret in a setting.** Settings are stored as plain JSON. Store a secret's reference
   instead ([Per-client secrets](/framework/core/secrets/)).
 - **Expecting the framework to provide the endpoint or page.** It provides the aggregate, the
@@ -321,8 +418,8 @@ what is worth covering: Java's `ClientSettingsTest` (14 tests on PostgreSQL) che
 read-back, client isolation, the rule, `without`, an undecodable value, a value type that changes shape,
 the key rules, the version check, two first writes, the refusal of another client's settings, one
 transaction and rollback, and that a find is scoped to the client. Removing the `client_id` filter or
-the version check makes tests fail. Go's `clientsettings_test.go` covers the same ground and checks the
-stored rows against the shared test cases that Java's rows are checked against. The tickets example's
+the version check makes tests fail. Go's `clientsettings_test.go` and the Rust `fw-client-settings`
+tests cover the same ground and verify stored rows against the shared test cases. The tickets example's
 use-case, API and browser tests exercise the same through its SLA page.
 
 ## What it does not do
@@ -352,6 +449,14 @@ filled.
 |---|---|---|
 | Declare & Build | `ClientSettingsStore.declare(app)`, `ClientSettingsStore.create(db)`, `ClientSetting.of(key, Type.class, defaultVal)` (`framework-data`) | Declare migrations, build the store, and define typed per-client setting keys |
 | Read & Write | `store.get(cx, setting)`, `ClientSettingsRepository` / `settings.with(setting, value)` inside a use case | Read effective setting or mutate transactionally inside a use case |
+
+</TabItem>
+<TabItem label="Rust">
+
+| Group | Symbol | Purpose |
+|---|---|---|
+| Declare & Build | `fw_client_settings::migration_set()`, `ClientSetting::new(key, default).with_rule(...)`, `ClientSettingsStore::new(db)` | Contribute migrations, define typed setting keys, and build the store |
+| Read & Write | `store.get(client, &setting)`, `ClientSettingsRepository` / `settings.with(&setting, &value)` / `settings.without(&setting)` inside a use case | Read effective setting (falling back to default) or mutate transactionally inside a use case |
 
 </TabItem>
 </LangTabs>

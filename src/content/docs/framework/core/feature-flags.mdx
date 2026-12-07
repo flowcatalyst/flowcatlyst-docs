@@ -16,6 +16,11 @@ sources:
   - "fw:framework-data/src/main/java/io/flowcatalyst/framework/flags/redis/"
   - "fw:framework-http/src/main/java/io/flowcatalyst/framework/flags/admin/FlagsAdmin.java"
   - "fw:framework-flowcatalyst/src/test/java/io/flowcatalyst/framework/flowcatalyst/PlatformFlagsTest.java"
+  - "fw:rust/crates/fw-flags/src/lib.rs"
+  - "fw:rust/crates/fw-flags/src/flag.rs"
+  - "fw:rust/crates/fw-flags/src/eval.rs"
+  - "fw:rust/crates/fw-flags/src/store.rs"
+  - "fw:rust/crates/fw-admin/src/flags.rs"
 ---
 
 import { TabItem } from '@astrojs/starlight/components';
@@ -23,9 +28,11 @@ import LangTabs from '../../../../components/LangTabs.astro';
 
 :::note[Released, except the platform's side]
 The flags module, its `memory`, `database` and `redis` drivers and the admin section are released: in Go
-in `go/v0.5.0` and later, in Java in `v0.4.0` and later. The `platform` driver is released with them
-(Go `go/flowcatalyst/v0.4.0`, Java `v0.4.0`), but the platform API it calls is not in a released
-platform version yet (checked 2026-12-07). Until it is, run flags on the `database` or `redis` driver.
+in `go/v0.5.0` and later, in Java in `v0.4.0` and later, and in Rust via `fw-flags` (`MemoryFlagStore`,
+`PostgresFlagStore`, `RedisFlagStore`) and `fw-admin` (`register_flags_section`). The `platform` driver is
+released in Go (`go/flowcatalyst/v0.4.0`) and Java (`v0.4.0`), but the platform API it calls is not in a
+released platform version yet (checked 2026-12-07), and the Rust `platform` driver is not yet built. Until
+it is, run flags on the database or Redis driver.
 :::
 
 A new routing engine is ready, but you want to switch it on for one pilot client first, then for a
@@ -38,9 +45,9 @@ change while the service runs.
 A **feature flag** is a switch the application reads while it runs, whose value an operator (or, where
 allowed, a client's administrator) changes at run time, and which can differ per client, per user or
 per attribute of the request. The framework provides one strictly typed flags capability, built on the
-same specification in Go and Java. Flags carry **`BOOL`** or closed **`ENUM`** values only, evaluate
-purely in memory against an immutable snapshot, and plug into four interchangeable drivers: `memory`,
-`database`, `redis`, and `platform` (documented on [Platform flags](/framework/flowcatalyst/platform-flags/)).
+same specification across Go, Java, and Rust. Flags carry **`BOOL`** or closed **`ENUM`** values only, evaluate
+purely in memory against an immutable snapshot, and plug into interchangeable drivers: `memory`,
+`database` (`postgres` in Rust), `redis`, and (in Go and Java) `platform` (documented on [Platform flags](/framework/flowcatalyst/platform-flags/)).
 
 This page covers when a flag is the right tool, how evaluation works and what happens when the store is
 unreachable, and how to declare, wire, evaluate, administer and test flags. The normative specification
@@ -104,7 +111,7 @@ deterministic percentage rollout. Two properties matter when you write code:
   operator returns false, `neq` and `not_in` included. A rule on `attr.site` never matches a context
   without a `site` attribute.
 - **Rollouts are stable.** A client (or the attribute you bucket by) lands in the same bucket on every
-  replica and every evaluation, in Go and Java alike, and raising the percentage keeps everyone who
+  replica and every evaluation, in Go, Java, and Rust alike, and raising the percentage keeps everyone who
   already had the feature.
 
 The full semantics, with a diagram, are in [Feature flags](/concepts/feature-flags/#deterministic-in-memory-evaluation).
@@ -127,17 +134,18 @@ Flags are designed to keep the service running when their store is not.
 
 ## Modules and drivers
 
-| Driver | Go package | Java module | Backing & invalidation |
-|---|---|---|---|
-| `memory` | `go/flags` (`Fake`) | `framework-core` (`FakeFlags`) | In-process mutable state for unit tests |
-| `database` | `go/flags/flagsdb` | `framework-data` (`DatabaseFlagStores`) | Shared Postgres tables `fw_feature_flags*` + `LISTEN`/`NOTIFY` + poll fallback (`pollInterval`, default 30 s) |
-| `redis` | `go/flags/flagsredis` | `framework-data` (`RedisFlagStores`) | Redis hash + revision counter + Pub/Sub + poll fallback (`pollInterval`, default 30 s) |
-| `platform` | `go/flowcatalyst` (`PlatformFlags`) | `framework-flowcatalyst` (`PlatformFlags`) | Platform control plane: sync, ETag/304 snapshot, SSE watch + 30 s poll fallback |
-| Admin (headless) | `go/flags/flagsadmin` | `framework-http` (`FlagsAdmin`) | Operations under `/api/admin/flags`, permissions, nav item, direct Go/Java service |
+| Driver | Go package | Java module | Rust crate | Backing & invalidation |
+|---|---|---|---|---|
+| `memory` | `go/flags` (`Fake`) | `framework-core` (`FakeFlags`) | `fw-flags` (`MemoryFlagStore`) | In-process mutable state for unit tests |
+| `database` | `go/flags/flagsdb` | `framework-data` (`DatabaseFlagStores`) | `fw-flags` (`postgres` feature, `PostgresFlagStore`) | Shared Postgres tables `fw_feature_flags*` + `LISTEN`/`NOTIFY` + poll fallback in Go/Java (`pollInterval`, default 30 s); JSONB snapshot table `fw_feature_flags` (`PostgresFlagStore::SCHEMA_SQL`) with `Flags::refresh` in Rust |
+| `redis` | `go/flags/flagsredis` | `framework-data` (`RedisFlagStores`) | `fw-flags` (`redis` feature, `RedisFlagStore`) | Redis hash + revision counter + Pub/Sub + poll fallback in Go/Java (`pollInterval`, default 30 s); snapshot JSON at `<prefix>:<application>` (default prefix `fw:flags`) in Rust |
+| `platform` | `go/flowcatalyst` (`PlatformFlags`) | `framework-flowcatalyst` (`PlatformFlags`) | — | Platform control plane: sync, ETag/304 snapshot, SSE watch + 30 s poll fallback |
+| Admin (headless) | `go/flags/flagsadmin` | `framework-http` (`FlagsAdmin`) | `fw-admin` (`register_flags_section`) | Operations under `/api/admin/flags`, permissions, nav item (read-only `listAdminFlags` in Rust; full CRUD + simulator in Go and Java) |
 
-The database driver shares a single migration (`V0001__create_feature_flags.sql`, module id
-`flags`) between Go and Java; the conformance tests check that the two files are identical, so a Go
-service and a Java service can use the same tables.
+The Go and Java database drivers share a single migration (`V0001__create_feature_flags.sql`, module id
+`flags`); the conformance tests check that the two files are identical, so a Go service and a Java
+service can use the same tables. Rust's `PostgresFlagStore` stores one JSONB `Snapshot` per application
+in `fw_feature_flags` (`PostgresFlagStore::SCHEMA_SQL`).
 
 ### Choosing a driver
 
@@ -156,7 +164,8 @@ service and a Java service can use the same tables.
 
 Declare each flag once as a package-level or class-level constant, so that every evaluation refers to the
 same typed value and a typo is a compile error rather than a missing flag. Duplicate keys fail start-up
-(Go: `flags.Build` returns an error; Java: the module builder throws `IllegalArgumentException`).
+(Go: `flags.Build` returns an error; Java: the module builder throws `IllegalArgumentException`; Rust:
+`Flags::new` returns `Err(FlagError)`).
 
 <LangTabs>
   <TabItem label="Go">
@@ -214,6 +223,40 @@ same typed value and a typo is a compile error rather than a missing flag. Dupli
     ```
     `EnumFlag.ofEnum` takes the function that gives each constant its stored name; `EnumFlag.ofStrings`
     declares an enum flag over plain strings.
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    use fw_flags::{FlagDefinition, FlagError, Governance, Lifecycle};
+
+    pub const EXPRESS_CHECKOUT: &str = "checkout.express";
+    pub const ROUTING_MODE: &str = "routing.mode";
+
+    pub fn order_flag_definitions() -> Result<Vec<FlagDefinition>, FlagError> {
+        let express = FlagDefinition::bool_flag(
+            EXPRESS_CHECKOUT,
+            false,
+            "Enable express checkout",
+            Lifecycle::Release,
+        )?
+        .governance(Governance::ClientManaged)
+        .expose_to_client(true);
+
+        let routing = FlagDefinition::enum_flag(
+            ROUTING_MODE,
+            vec!["standard".to_owned(), "fast".to_owned()],
+            "standard",
+            "Route calculation engine",
+            Lifecycle::Experiment,
+        )?
+        .governance(Governance::OperatorsOnly);
+
+        Ok(vec![express, routing])
+    }
+    ```
+    `FlagDefinition::bool_flag` and `FlagDefinition::enum_flag` validate the key, description length
+    (at most `MAX_DESCRIPTION_LENGTH` = 500 chars), enum variants, and default value. Include
+    `fw_flags::tracing_capture()` (key `fw_flags::TRACING_CAPTURE_KEY`, `"tracing-capture"`) when
+    wiring per-client trace capture with `fw-trace`.
   </TabItem>
 </LangTabs>
 
@@ -281,6 +324,23 @@ platform control plane, use the `database` or `redis` driver. The examples use t
     `RedisFlagStores.store(conn)` and `store(conn, prefix)` provide the Redis driver (prefix default
     `fw:flags:`, at most 100 characters).
   </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    use fw_flags::{Flags, PostgresFlagStore}; // requires feature "postgres" on fw-flags
+
+    let app_flags = Flags::new(order_flag_definitions()?)?;
+    let store = PostgresFlagStore::new(db, "orders");
+    app_flags.refresh(&store).await?;
+    ```
+    `Flags` is cheaply cloneable (`Arc`-backed) and swaps its internal `IndexedSnapshot` atomically
+    on `app_flags.refresh(&store).await` or `app_flags.apply_snapshot(snapshot)`.
+
+    Enable the `postgres` feature on `fw-flags` for `PostgresFlagStore` (create its table with
+    `PostgresFlagStore::SCHEMA_SQL`), or the `redis` feature for `RedisFlagStore::new(redis_conn, "orders", None)`
+    (default prefix `"fw:flags"`, storing the snapshot under `<prefix>:<application>`). Use
+    `MemoryFlagStore::new()` in tests or single-process development. Refresh periodically from a
+    background loop when serving live traffic.
+  </TabItem>
 </LangTabs>
 
 By default (`OnBootError = UseDefaultsAndRetry`; Java `BootErrorPolicy.USE_DEFAULTS_AND_RETRY`),
@@ -326,6 +386,26 @@ receiver or a loop, and a test controls it fully.
     from the `Context` alone, without roles or attributes. `EvalResult` has `value()`, `reason()` and
     `ruleId()`.
   </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    use fw_flags::{EvalContext, FlagValue};
+
+    let eval_ctx = EvalContext::from_context(&cx).with_attr("site", &cmd.site_code);
+
+    if app_flags.is_enabled(EXPRESS_CHECKOUT, &cx) {
+        // ...
+    }
+    let res = app_flags.evaluate(ROUTING_MODE, &eval_ctx);
+    let mode = match res.as_ref().map(|r| &r.value) {
+        Some(FlagValue::Enum(v)) => v.as_str(),
+        _ => "standard",
+    };
+    ```
+    `is_enabled(key, &cx)` is the short form for boolean flags without roles or custom attributes.
+    `evaluate(key, &eval_ctx)` returns `Option<EvalResult>` (`None` only when `key` was not declared),
+    with fields `value: FlagValue`, `reason: EvalReason`, and `rule_id: String`. Attach roles with
+    `EvalContext::with_roles`.
+  </TabItem>
 </LangTabs>
 
 Use the short forms when the flag's rules target only the client, principal or tier. When an operator
@@ -333,8 +413,8 @@ may target a role or an attribute, build the `EvalContext` with them, or those r
 (a missing attribute fails closed).
 
 To bootstrap a browser or mobile app, call `EvaluateClientExposed(evalCtx)` (Java
-`evaluateClientExposed`): it evaluates only flags declared with `ExposeToClient()` and returns a flat
-`key -> value` map plus the snapshot `revision`. Raw targeting rules and other clients' overrides never
+`evaluateClientExposed`; Rust `app_flags.evaluate_client_exposed(&eval_ctx)`): it evaluates only flags declared with `ExposeToClient()` / `expose_to_client(true)` and returns a flat
+`key -> value` map (plus the snapshot `revision` in Go and Java). Raw targeting rules and other clients' overrides never
 leave the server.
 
 ### Long-running work: evaluate once and pin the result
@@ -365,7 +445,8 @@ still pin a client on or off during an incident.
 | `{app}:admin:flags:manage` | **Operators only (`ANCHOR`)** | Kill switches, global defaults and rules, any client's override, locks, delete orphaned flag, and simulator |
 
 `{app}:admin:flags:manage` is registered as an **operators-only** permission. Both start-up
-validation (Go `admin.OperatorsOnlyPermissions`, Java `Admin.operatorsOnlyPermissions`) and platform
+validation (Go `admin.OperatorsOnlyPermissions`, Java `Admin.operatorsOnlyPermissions`, Rust
+`fw_admin::operators_only_permissions`) and platform
 definition sync refuse any `clientManaged` role that grants `{app}:admin:flags:manage` directly or via
 wildcard (`{app}:admin:*:*`, `{app}:admin:flags:*`). A role that clients manage themselves can therefore
 never hand out the kill switch.
@@ -412,6 +493,22 @@ Besides the codes above, an unknown key is `404 FLAG_NOT_FOUND`, a non-operator 
     start-up problem. `flagsAdmin.mount(routes, appFlags)` returns `FlagsAdminService` for server-rendered pages;
     `FlagsAdmin.view(app)`, `manageClient(app)` and `manage(app)` give the permission names.
   </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    use std::sync::Arc;
+    use fw_admin::{
+        AdminRegistry, flags_manage_permission, flags_view_permission, register_flags_section,
+    };
+    use fw_flags::FlagStore;
+
+    let store: Arc<dyn FlagStore> = Arc::new(store);
+    register_flags_section(&registry, store);
+    ```
+    `register_flags_section` in `fw-admin` registers the operators-only `flags` section at `/admin/flags`
+    serving `GET /api/admin/flags` (`listAdminFlags`, returning `AdminFlagList` with `revision` and sorted
+    `AdminFlagSummary` entries). `flags_view_permission(&app)` and `flags_manage_permission(&app)` give
+    the permission strings; mutation and simulator admin operations are not yet wired in `fw-admin`.
+  </TabItem>
 </LangTabs>
 
 When code stops declaring a flag, the store keeps its state and marks it **orphaned** instead of
@@ -454,12 +551,62 @@ holds the stored state, and the evaluator reads only its snapshot.
     The fake also has `setBool` and `setEnum`. In an application test, pass `Flags.memory(fake)` to
     `Flags.build(boot, flagsDecl, Flags.memory(fake))`.
   </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    use std::collections::BTreeMap;
+    use fw_flags::{
+        ClientOverride, FlagState, FlagStore, Flags, MemoryFlagStore, Snapshot, ValueType,
+    };
+    use serde_json::Value;
+
+    let app_flags = Flags::new(order_flag_definitions()?)?;
+    let store = MemoryFlagStore::new();
+    let mut overrides = BTreeMap::new();
+    overrides.insert(
+        "acme".to_owned(),
+        ClientOverride {
+            value: Some(Value::Bool(true)),
+            ..ClientOverride::default()
+        },
+    );
+    store
+        .save(&Snapshot {
+            application: "orders".to_owned(),
+            revision: "1".to_owned(),
+            flags: vec![
+                FlagState {
+                    key: EXPRESS_CHECKOUT.to_owned(),
+                    value_type: ValueType::Bool,
+                    killed: false,
+                    default_value: Some(Value::Bool(false)),
+                    salt: String::new(),
+                    rules: Vec::new(),
+                    client_overrides: overrides,
+                },
+                FlagState {
+                    key: ROUTING_MODE.to_owned(),
+                    value_type: ValueType::Enum,
+                    killed: true,
+                    default_value: None,
+                    salt: String::new(),
+                    rules: Vec::new(),
+                    client_overrides: BTreeMap::new(),
+                },
+            ],
+        })
+        .await?;
+    app_flags.refresh(&store).await?;
+    ```
+    For single-flag unit tests you can also call `app_flags.apply_snapshot(snap)` or
+    `app_flags.set_state(state)` directly without a store.
+  </TabItem>
 </LangTabs>
 
 `Kill` changes only a flag the fake already holds, so declare (sync) the definitions first, as
 `NewFakeFlags` does. The evaluation rules themselves are pinned by a shared set of test cases
-(`conformance/flags/evaluation.json`: precedence, every operator, rollout buckets, fallbacks) that both
-languages run, so a Go replica and a Java replica give the same answer for the same flag and context.
+(`conformance/flags/evaluation.json`: precedence, every operator, rollout buckets, fallbacks) that Go,
+Java, and Rust all run, so replicas in any of the three languages give the same answer for the same flag
+and context.
 
 ## Metrics and health
 
@@ -476,9 +623,9 @@ The `reason` label tells you how flags are actually being decided: a flag whose 
 
 ## Common mistakes
 
-- **Naming no driver.** Both languages fall back to the in-memory store, which is not shared between
-  replicas and forgets every change at restart. Name the `platform`, `database` or `redis` driver in
-  production.
+- **Naming no driver.** Go and Java fall back to the in-memory store (and Rust serves only code defaults
+  until a store snapshot is applied), which is not shared between replicas and forgets every change at
+  restart. Wire the `platform`, `database` / `postgres`, or `redis` driver in production.
 - **A flag for a value.** Flags are `BOOL` or closed `ENUM`. URLs, limits and credentials are
   configuration; SLAs, timezones and retention periods are per-client settings.
 - **A flag instead of a permission.** Turning a flag on for a client must never let a user do something
@@ -486,7 +633,7 @@ The `reason` label tells you how flags are actually being decided: a flag whose 
   whether the capability is active.
 - **Evaluating from somewhere other than the Context.** Build the `EvalContext` from the `Context` you
   were given, in requests, receivers and loops alike. A loop that works per client evaluates per client.
-- **Short forms with attribute rules.** `Enabled(cx, ...)` / `enabled(ctx, ...)` carry no roles or
+- **Short forms with attribute rules.** `Enabled(cx, ...)` / `enabled(ctx, ...)` / `is_enabled(key, &cx)` carry no roles or
   attributes, so a rule on `role` or `attr.<name>` never matches through them. Build the `EvalContext`
   with what the rules need.
 - **Re-evaluating mid-workflow.** Evaluate once at the start of a long-running process and store the
@@ -501,7 +648,7 @@ The `reason` label tells you how flags are actually being decided: a flag whose 
   from its default.
 - **A clientManaged role with the manage permission.** Start-up and sync refuse it, wildcards included;
   give client administrators `view` and `manage-client` only.
-- **Forgetting to refresh in tests.** Changes to the fake show only after `Refresh` / `refresh()`.
+- **Forgetting to refresh in tests.** Changes to the fake or store show only after `Refresh` / `refresh()` / `refresh(&store).await`.
 
 ## API at a glance
 
@@ -520,6 +667,15 @@ The `reason` label tells you how flags are actually being decided: a flag whose 
 |---|---|---|
 | Declare & Build | `Flags.declare(app).flag(...)`, `Flags.build(boot, decl, driver)`, `DatabaseFlagStores`, `RedisFlagStores`, `BoolFlag.of(...)`, `EnumFlag.of(...)` (`framework-core` / `framework-data`) | Declare typed flags and configure database/Redis/platform/memory stores |
 | Evaluate | `flags.isEnabled(cx, flag)`, `flags.variant(cx, flag)`, `flags.evaluate(cx, flag)` | Evaluate a flag for a `Context` with safe default fallback |
+
+</TabItem>
+<TabItem label="Rust">
+
+| Group | Symbol | Purpose |
+|---|---|---|
+| Declare & Build | `fw_flags::{FlagDefinition, Flags, MemoryFlagStore, PostgresFlagStore, RedisFlagStore, TRACING_CAPTURE_KEY, tracing_capture}` | Declare `BOOL` / closed `ENUM` flags, build `Flags`, and refresh snapshots from memory, PostgreSQL (`postgres` feature), or Redis (`redis` feature) |
+| Evaluate | `flags.is_enabled(key, &cx)`, `flags.evaluate(key, &eval_ctx)`, `flags.evaluate_client_exposed(&eval_ctx)`, `EvalContext::from_context(&cx)` | Evaluate flags in memory against the indexed snapshot with `EvalResult` (`value`, `reason`, `rule_id`) |
+| Admin | `fw_admin::{register_flags_section, flags_view_permission, flags_manage_permission}` | Register the operators-only `/api/admin/flags` read section |
 
 </TabItem>
 </LangTabs>

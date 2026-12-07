@@ -1,6 +1,6 @@
 ---
 title: "Checked SQL"
-description: "Queries written as SQL and checked against the real migrated schema at build time: the Maven plugin for Java, sqlc and go-jet for Go, typed parameters and results, nullability, and dynamic queries."
+description: "Queries written as SQL and checked against the real migrated schema at build time: sqlc and go-jet for Go, the Maven plugin for Java, sqlx offline macros and cargo fw sql for Rust, typed parameters and results, nullability, and dynamic queries."
 sources:
   - "fw:docs/contracts/checked-sql.md"
   - "fw:framework-sql"
@@ -9,6 +9,13 @@ sources:
   - "fw:go/internal/pgembed/pgembed.go"
   - "fw:examples/orders-demo"
   - "fw:go/examples/orders-demo"
+  - "fw:rust/fw-sql.toml"
+  - "fw:rust/.cargo/config.toml"
+  - "fw:rust/tools/cargo-fw/src/main.rs"
+  - "fw:rust/crates/fw-db/src/time.rs"
+  - "fw:rust/crates/fw-core/src/ids.rs"
+  - "fw:rust/examples/orders-demo/src/repository.rs"
+  - "fw:rust/examples/orders-demo/src/domain.rs"
 ---
 
 import { TabItem } from '@astrojs/starlight/components';
@@ -19,18 +26,20 @@ migration, a typo in a table name or a parameter of the wrong type compiles with
 in production, on the one screen that uses the query. The usual cure, an ORM, makes a different
 trade-off: it hides the SQL that actually runs and tends to load more than a screen needs.
 
-**Checked SQL** keeps the SQL and moves the check to the build. You write queries as SQL. A generator
-checks each one **against the real, migrated schema** and writes typed code: a function per query and a
-row type per result. The generated code is committed, so ordinary builds need no database; a check step
-fails the build when the committed code is stale. It is the approach of sqlc and of sqlx's offline mode.
+**Checked SQL** keeps the SQL and moves the check to the build. You write queries as SQL. A build tool
+checks each one **against the real, migrated schema** and produces typed bindings (generated code in Go
+and Java; offline query metadata read by `sqlx` compile-time macros in Rust). The checked output is
+committed, so ordinary builds need no database; a check step fails the build when the committed output
+is stale.
 
 You get: a misspelled column or a wrong type is a build error, parameters and results are typed, and
 the SQL you read is the SQL that runs.
 
-The Java and Go toolchains differ (a Maven plugin and its own generator for Java; sqlc and go-jet,
-driven by a small framework tool, for Go) but keep the same promise. The normative rules are in the
-[checked SQL specification](/framework/specs/checked-sql/). Queries that cannot be static (optional
-filters, variable `IN` lists) are written by hand, see [Dynamic queries](#dynamic-queries).
+The Go, Java, and Rust toolchains differ (sqlc and go-jet, driven by a small framework tool, for Go; a
+Maven plugin and its own generator for Java; `sqlx` compile-time macros and `cargo fw sql` for Rust)
+but keep the same promise. The normative rules are in the [checked SQL
+specification](/framework/specs/checked-sql/). Queries that cannot be static (optional filters, variable
+`IN` lists) are written by hand, see [Dynamic queries](#dynamic-queries).
 
 ## When to use checked SQL, and when not
 
@@ -42,18 +51,21 @@ checked SQL.
 
 | You want to | Use instead | Why |
 |---|---|---|
-| Filter a list by whichever of several optional fields the user filled in | [Dynamic queries](#dynamic-queries): go-jet or `database.Filter` in Go, the `Jdbc` helper in Java | The text of the query changes with the input, so there is no single statement to check |
+| Filter a list by whichever of several optional fields the user filled in | [Dynamic queries](#dynamic-queries): go-jet or `database.Filter` in Go, the `Jdbc` helper in Java, `sqlx::QueryBuilder` / `sqlx::query` in Rust | The text of the query changes with the input, so there is no single statement to check |
 | Create or change tables | A [migration](/framework/core/database-and-redis/#migrations) | Migrations are plain SQL files the framework applies at start-up; checked SQL reads the schema they produce |
 | Decide whether a change is allowed and save it | The [write path](/framework/core/write-path/) | A use case loads, decides and saves inside a transaction the framework owns. Its repository may use checked SQL for the statements |
 | Run several statements in one call, or `COPY` | Hand-written code on the connection | Out of scope: a query is exactly one statement |
 
 ## How it fits together
 
-The generator needs the same schema your application will have, so it builds one from your migration
+The tool needs the same schema your application will have, so it builds one from your migration
 sets, applied in the order the application applies them, with the framework's own migration runner. In
 Java it applies them to an empty scratch PostgreSQL and asks the database to describe each query without
 running it. In Go, sqlc reads the migration files as the schema, and `check` also prepares every query
-against a scratch PostgreSQL migrated the same way. Then it writes the code:
+against a scratch PostgreSQL migrated the same way. In Rust, `cargo fw sql` applies the migration sets
+to a scratch PostgreSQL and runs `cargo sqlx prepare --workspace` so PostgreSQL describes every
+`sqlx::query!` / `sqlx::query_as!` invocation into `.sqlx/` JSON files. Then the checked output is
+committed:
 
 ```mermaid
 flowchart LR
@@ -90,6 +102,19 @@ needs a database.
 2. Run the generator (uses Zonky embedded PostgreSQL 18 automatically — no Docker required — or an empty database given by `FW_SQL_DATABASE_URL`).
 3. Commit `src/main/java-generated/`.
 4. `./mvnw verify` runs `check` and fails, naming the files, if the committed code is stale.
+
+</TabItem>
+<TabItem label="Rust">
+
+1. Write checked queries directly in your repositories and read models using `sqlx::query!` and
+   `sqlx::query_as!` (`rust/examples/orders-demo/src/repository.rs`).
+2. List your workspace migration sets in `fw-sql.toml` at the workspace root.
+3. Run `cargo fw sql prepare` (or `cargo run -p cargo-fw -- sql prepare`) to migrate a scratch
+   PostgreSQL 18 and regenerate the offline `.sqlx/` query cache.
+4. Commit `.sqlx/`. With `SQLX_OFFLINE = "true"` in `.cargo/config.toml`, ordinary `cargo build` and
+   `cargo test` runs check every query against `.sqlx/` with no database.
+5. CI runs `cargo fw sql check` (or `cargo run -p cargo-fw -- sql check`), which fails if `.sqlx/` is
+   missing or stale.
 
 </TabItem>
 </LangTabs>
@@ -265,6 +290,43 @@ or bind `generate` in a profile, as the example does:
 Commit the result.
 
 </TabItem>
+<TabItem label="Rust">
+
+Create `fw-sql.toml` at your workspace root listing every migration set in the order the application
+applies them (from `rust/fw-sql.toml`):
+
+```toml
+[[migrations]]
+module = "outbox"
+dir = "crates/fw-usecase/migrations/outbox"
+
+[[migrations]]
+module = "orders"
+dir = "examples/orders-demo/migrations/orders"
+```
+
+Set `SQLX_OFFLINE = "true"` in `.cargo/config.toml` so ordinary builds read the committed `.sqlx/`
+cache instead of connecting to a database:
+
+```toml
+[env]
+SQLX_OFFLINE = "true"
+```
+
+Enable the `sqlx` feature on `fw-core` (`fw-core = { ..., features = ["sqlx"] }`) so `Id<K>`,
+`ClientId` and the other core id types implement `sqlx::Type`, `Encode`, and `Decode`.
+
+| Command | What it does |
+|---|---|
+| `cargo fw sql prepare` (`cargo run -p cargo-fw -- sql prepare`) | Applies every `[[migrations]]` entry in `fw-sql.toml` with `fw_db::migrations::apply` to an empty PostgreSQL 18, then runs `cargo sqlx prepare --workspace -- --all-targets --all-features` with `SQLX_OFFLINE=false` to write `.sqlx/` |
+| `cargo fw sql check` (`cargo run -p cargo-fw -- sql check`) | Applies the same migration sets and runs `cargo sqlx prepare --workspace --check -- --all-targets --all-features`; fails if any query fails to prepare or `.sqlx/` is stale |
+
+The database is `FW_SQL_DATABASE_URL` when set (it must be empty); otherwise `cargo-fw` creates a
+fresh database on the test PostgreSQL server (`FW_TEST_DATABASE_URL`, or a Testcontainers
+`postgres:18-alpine` container). `sqlx-cli` matching the workspace `sqlx` version (`0.8.6`) must be
+installed.
+
+</TabItem>
 </LangTabs>
 
 ## A query file
@@ -328,6 +390,64 @@ UPDATE orders
   second statement; one trailing `;` is dropped.
 - Comment lines between the `-- name:` line and the SQL are the generated method's Javadoc, except
   `-- param:` and `-- column:` lines, which are declarations.
+
+</TabItem>
+<TabItem label="Rust">
+
+In Rust, checked queries live directly in repository or read-model code using `sqlx::query!` and
+`sqlx::query_as!` with PostgreSQL `$1, $2, ...` parameters (from `rust/examples/orders-demo/src/repository.rs`):
+
+```rust
+let Some(row) = sqlx::query!(
+    r#"SELECT client_id AS "client_id: ClientId", version,
+              customer AS "customer: CustomerName",
+              status AS "status: OrderStatus"
+         FROM orders
+        WHERE id = $1 AND client_id = $2"#,
+    id as &OrderId,
+    client as &ClientId,
+)
+.fetch_optional(db.pool())
+.await?
+else {
+    return Ok(None);
+};
+
+let lines = sqlx::query_as!(
+    OrderLine,
+    r#"SELECT line_id AS "id: LineId", sku AS "sku: Sku",
+              quantity AS "quantity: Quantity",
+              unit_price_cents AS "unit_price: Cents"
+         FROM order_lines WHERE order_id = $1 ORDER BY position"#,
+    id as &OrderId,
+)
+.fetch_all(db.pool())
+.await?;
+```
+
+And an optimistic-locking update inside a `Tx`:
+
+```rust
+let rows = sqlx::query!(
+    "UPDATE orders SET version = $1, customer = $2, status = $3
+      WHERE id = $4 AND client_id = $5 AND version = $6",
+    v.next.get(),
+    order.customer() as &CustomerName,
+    order.status() as OrderStatus,
+    order.id() as &OrderId,
+    client as &ClientId,
+    v.expected.get(),
+)
+.execute(tx.conn())
+.await?
+.rows_affected();
+```
+
+- `sqlx::query!` generates an anonymous row struct; `sqlx::query_as!` maps directly into a named
+  struct (`OrderLine`, `OrderSummary`) whose fields match the selected column names.
+- Execute against `db.pool()` for reads or `tx.conn()` inside a use case's transaction (`fw_db::Tx`).
+- Use `.fetch_optional(...)`, `.fetch_one(...)`, `.fetch_all(...)`, or `.execute(...)` (returning
+  `.rows_affected()`).
 
 </TabItem>
 </LangTabs>
@@ -397,6 +517,70 @@ place only. The generator refuses an alias of 63 bytes or more that contains a `
 calls when the project compiles.
 
 </TabItem>
+<TabItem label="Rust">
+
+Types come from `sqlx` (`String`, `i16`, `i32`, `i64`, `bool`, `f32`, `f64`, `Vec<u8>`,
+`serde_json::Value` with `sqlx`'s `json` feature, `Vec<T>` for one-dimensional arrays).
+
+**Time columns (`jiff` wrappers).** The Rust framework uses `jiff` (`jiff::Timestamp`,
+`jiff::civil::DateTime`, `jiff::civil::Date`) for wall time and civil dates everywhere in domain code.
+Because `sqlx` 0.8 does not ship `jiff` trait implementations, `fw-db` provides three thin newtypes
+that cross the SQL boundary only:
+
+| PostgreSQL | `fw_db` SQL wrapper | Domain type |
+|---|---|---|
+| `timestamptz` | `fw_db::PgTimestamptz` | `jiff::Timestamp` |
+| `timestamp` | `fw_db::PgTimestamp` | `jiff::civil::DateTime` |
+| `date` | `fw_db::PgDate` | `jiff::civil::Date` |
+
+All three implement `From` both ways and `PgHasArrayType` (for `timestamptz[]`, `timestamp[]`,
+`date[]`), and return a decode error rather than panicking on PostgreSQL `infinity` / `-infinity` or
+years outside `-9999..=9999`. Wrap values only at the query boundary:
+
+```rust
+sqlx::query!(
+    "UPDATE orders SET placed_at = $1 WHERE id = $2",
+    PgTimestamptz(order.placed_at) as PgTimestamptz,
+    order.id() as &OrderId,
+)
+// In query_as! into a struct with `placed_at: jiff::Timestamp`, sqlx converts via `Into`:
+// SELECT placed_at AS "placed_at: PgTimestamptz" FROM orders ...
+```
+
+**Typed ids, newtypes, and enums.**
+
+- With `fw-core`'s `sqlx` feature enabled, `Id<K>`, `ClientId`, and the other core id types implement
+  `sqlx::Type`, `Encode`, and `Decode` over `text` (`id as &OrderId`, `client_id AS "client_id: ClientId"`).
+- Single-field domain newtypes derive `#[derive(sqlx::Type)]` with `#[sqlx(transparent)]`
+  (`CustomerName(String)`, `Quantity(i32)`, `Cents(i64)`).
+- Text-backed domain enums implement `sqlx::Type`, `Encode`, and `Decode` against PostgreSQL `text`
+  (as `OrderStatus` does in `rust/examples/orders-demo/src/domain.rs`).
+
+**Nullability.** `sqlx` treats `NOT NULL` table columns as non-null and nullable columns, expressions,
+aggregates, and `LEFT`/`RIGHT`/`FULL JOIN` columns as `Option<T>`. Override with `AS "col!"` (non-null,
+checked at run time), `AS "col?"` (nullable), or combine with a type override (`AS "id!: OrderId"`):
+
+```rust
+sqlx::query_as!(
+    OrderSummary,
+    r#"SELECT o.id AS "id!: OrderId",
+              o.customer AS "customer!: CustomerName",
+              o.status AS "status!: OrderStatus",
+              o.version AS "version!",
+              count(l.position) AS "line_count!",
+              coalesce(sum(l.quantity * l.unit_price_cents), 0)::bigint AS "total_cents!",
+              min(l.sku) AS first_sku
+         FROM orders o LEFT JOIN order_lines l ON l.order_id = o.id
+        WHERE o.client_id = $1
+        GROUP BY o.id
+        ORDER BY o.id"#,
+    client as &ClientId,
+)
+.fetch_all(db.pool())
+.await
+```
+
+</TabItem>
 </LangTabs>
 
 ## The generated code
@@ -429,6 +613,17 @@ try (Connection c = db.dataSource().getConnection()) {
 
 Output is deterministic: same input, same bytes. Do not edit it; it carries a
 `// Generated from <file>. Do not edit.` header.
+
+</TabItem>
+<TabItem label="Rust">
+
+Rust has no generated source tree to commit. Instead, `cargo fw sql prepare` writes one JSON metadata
+file per checked query into `.sqlx/` at the workspace root, recording the query text, parameter types,
+and result columns as PostgreSQL described them.
+
+With `SQLX_OFFLINE = "true"` in `.cargo/config.toml`, `sqlx::query!` and `sqlx::query_as!` expand
+against `.sqlx/` during normal `cargo build` and `cargo test` with no database running. Commit `.sqlx/`
+and do not edit its files by hand; `cargo fw sql check` fails if any file is missing or out of date.
 
 </TabItem>
 </LangTabs>
@@ -510,34 +705,65 @@ position and class):
 or pass `LocalDate.toString()` to `?::date`.
 
 </TabItem>
+<TabItem label="Rust">
+
+For queries with optional filters or variable `IN` lists, use `sqlx::QueryBuilder<sqlx::Postgres>` (or
+`sqlx::query` / `sqlx::query_as` for hand-assembled SQL) against `db.pool()` or `tx.conn()`. Always
+bind user values with `.push_bind(...)` / `.bind(...)` and keep column names and SQL fragments as
+compile-time constants:
+
+```rust
+use sqlx::{Postgres, QueryBuilder};
+
+let mut qb: QueryBuilder<'_, Postgres> =
+    QueryBuilder::new("SELECT id, customer, status FROM orders WHERE client_id = ");
+qb.push_bind(client);
+if let Some(status) = filter.status {
+    qb.push(" AND status = ").push_bind(status);
+}
+qb.push(" ORDER BY id DESC LIMIT ").push_bind(filter.limit);
+
+let rows = qb.build().fetch_all(db.pool()).await?;
+```
+
+Because `sqlx::QueryBuilder` is not checked at compile time by `sqlx::query!`, write an integration
+test that exercises every filter combination against a migrated test database.
+
+</TabItem>
 </LangTabs>
 
-Multi-statement queries, `COPY` and non-PostgreSQL databases are out of scope in both languages.
+Multi-statement queries, `COPY` and non-PostgreSQL databases are out of scope in all three languages.
 
 ## Errors
 
 In Java, errors name the file and the line of the query's `-- name:` header (SQL syntax, unknown
 column, unsupported type, parameter used with two types, or wrong override); all queries are
 described first and every failure is reported together. In Go, `go run ./tools/fwsql check` reports
-stale schema/generated files and every `sqlc vet` failure.
+stale schema/generated files and every `sqlc vet` failure. In Rust, `sqlx::query!` / `sqlx::query_as!`
+report column, type, and nullability mismatches as compiler errors pointing at the macro call, and
+`cargo fw sql check` fails when `.sqlx/` is stale or a query does not prepare against the migrated
+schema.
 
 ## Common mistakes
 
-- **Editing the generated code.** The next `check` fails because the file no longer matches. Change the
-  query file and regenerate.
+- **Editing the generated code or `.sqlx/` cache.** The next `check` fails because the committed
+  output no longer matches. Change the query and regenerate (`generate` in Go/Java, `cargo fw sql prepare`
+  in Rust).
 - **Forgetting to commit the output.** Commit the generated sources (and, in Go, the `.fw/schema`
-  directory); CI's `check` fails on anything missing or stale.
+  directory; in Rust, the `.sqlx/` directory); CI's `check` fails on anything missing or stale.
 - **Listing migration sets in a different order from the application.** The scratch schema then differs
   from the real one. List them in the order the application applies them (its module registration order),
   such as the outbox set before your own sets.
-- **Pointing `FW_SQL_DATABASE_URL` at a database that already has tables.** It must be empty; the generator
+- **Pointing `FW_SQL_DATABASE_URL` at a database that already has tables.** It must be empty; the tool
   applies every migration set to it.
 - **Skipping the plugin with `-Dfw.sql.skip=true` in Java.** That also skips `add-source`, so the committed
   generated sources leave the compile path and the build does not compile. Bind `check` in a profile
   instead.
-- **Claiming non-null with `!` when the query cannot promise it.** The first null read throws
-  `IllegalStateException` naming the query and column. Use `!` only after `COALESCE`, `count(*)` or a
-  `RETURNING` of a `NOT NULL` column.
+- **Forgetting `SQLX_OFFLINE = "true"` in Rust.** Without it (in `.cargo/config.toml` or the environment),
+  `cargo build` tries to connect to `DATABASE_URL` instead of reading the committed `.sqlx/` cache.
+- **Claiming non-null with `!` when the query cannot promise it.** The first null read fails at run
+  time (`IllegalStateException` in Java, decode error in Rust). Use `!` only after `COALESCE`,
+  `count(*)` or a `RETURNING` of a `NOT NULL` column.
 - **Trusting sqlc's nullability around outer joins in Go.** A column with a type override, or a cast
   expression, can still arrive as NULL and fail to scan. Write it with `coalesce`, as the demo does.
 - **Writing the jsonb `?` operator in a Java query.** A literal `?` is an error; use `jsonb_exists()`.

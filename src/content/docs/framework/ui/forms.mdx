@@ -24,6 +24,10 @@ sources:
   - "fw:ui-kit/components/calendar.md"
   - "fw:go/ui/fwui/failure.go"
   - "fw:framework-ui/src/main/java/io/flowcatalyst/framework/ui/kit/Props.java"
+  - "fw:rust/crates/fw-ui/src/kit/overlay.rs"
+  - "fw:rust/crates/fw-ui/src/kit/searchselect.rs"
+  - "fw:rust/crates/fw-ui/src/kit/dateinput.rs"
+  - "fw:rust/crates/fw-ui/src/kit/calendar.rs"
 ---
 
 import { TabItem } from '@astrojs/starlight/components';
@@ -41,7 +45,7 @@ the [use cases](/framework/core/write-path/); the form only adds the browser's o
 belong to.
 
 The page has two parts. [Server-rendered forms](#server-rendered-forms) covers the kit (templ in Go, JTE in
-Java). The rest covers forms built on [`@flowcatalyst/ui`](/framework/ui/ui-package/) and a generated API
+Java, and `fw-ui` in Rust). The rest covers forms built on [`@flowcatalyst/ui`](/framework/ui/ui-package/) and a generated API
 client, where strict TypeScript, Nuxt UI inputs and generated types disagree in a few places.
 
 ## Server-rendered forms
@@ -50,7 +54,9 @@ The kit has one pattern for every create and edit form, the **form dialog**: a m
 `<form>` that the server validates. It is built from the dialog, the dirty-form behaviour, the field
 components and the confirm dialog's look for the "discard your changes?" question. In Go the props are
 `kit.FormDialogProps` (`ID`, `Title`, `Description`, `Width`, `Action`, `SubmitLabel`, `Signal`,
-`RequireChange`, `Open`, `Error`, `Hidden`); Java has the matching record in `Props`.
+`RequireChange`, `Open`, `Error`, `Hidden`); Java has the matching record in `Props`, and Rust has
+`fw_ui::kit::overlay::FormDialogProps` rendered by `form_dialog` (with `form_dialog_error` for the
+error region).
 
 How a submit is answered:
 
@@ -99,10 +105,12 @@ A destructive or irreversible action does not use this pattern; it uses the conf
 
 The kit's plain select suits a short list, the multi-select several values. The **search select** is for one
 value from a list long enough to need a search box: a closed control that opens into a searchable list. This
-applies to the server-rendered kit (`github.com/flowcatalyst/framework/go/ui` in Go, `framework-ui` in Java, see
-[The server-rendered UI kit](/framework/ui/ui-kit/)), not to the Vue package below. From `go/ui` v0.6.0 the
-search select has two modes. The Java record `Props.SearchSelect` has the same props (`name`, `required`,
-`disabled`, `invalid`, `describedBy`, `embedded` and the rest), rendered by `Kit.searchSelect`.
+applies to the server-rendered kit (`github.com/flowcatalyst/framework/go/ui` in Go, `framework-ui` in Java,
+and `fw-ui` in Rust; see [The server-rendered UI kit](/framework/ui/ui-kit/)), not to the Vue package below.
+The search select has two modes across all three languages: `kit.SearchSelectProps` / `kit.SearchSelect` in
+Go (from `go/ui` v0.6.0), `Props.SearchSelect` / `Kit.searchSelect` in Java, and
+`fw_ui::kit::searchselect::SearchSelectProps` / `search_select` in Rust (all carrying `name`, `required`,
+`disabled`, `invalid`, `described_by`, `embedded`, and the rest).
 
 - **Link mode** (no `Name`): each option is a link built from its value by `Href`, so choosing navigates, or with
   `OptionAttrs` such as `{"data-on:click__prevent": "@get(el.href)"}` fetches the link live. Nothing is submitted.
@@ -194,6 +202,50 @@ The records are positional. `Props.DateInput` is `id`, `name`, `value`, `min`, `
 `Props.NumberInput` adds `step` and `placeholder` after `max`.
 
 </TabItem>
+<TabItem label="Rust">
+
+```rust
+use fw_ui::kit::dateinput::{
+    DateInputProps, NumberInputProps, TimeInputProps, date_input, number_input, time_input,
+};
+
+let due = date_input(
+    &ctx,
+    &DateInputProps {
+        id: "due".to_owned(),
+        name: "due".to_owned(),
+        value: f.due.clone(),
+        min: f.today.clone(),
+        required: true,
+        ..Default::default()
+    },
+);
+let start = time_input(
+    &ctx,
+    &TimeInputProps {
+        id: "start".to_owned(),
+        name: "start".to_owned(),
+        value: f.start.clone(),
+        min: "08:00".to_owned(),
+        max: "17:00".to_owned(),
+        step: "900".to_owned(),
+        ..Default::default()
+    },
+);
+let qty = number_input(
+    &ctx,
+    &NumberInputProps {
+        id: "qty".to_owned(),
+        name: "qty".to_owned(),
+        value: f.qty.clone(),
+        min: "1".to_owned(),
+        max: "99".to_owned(),
+        ..Default::default()
+    },
+);
+```
+
+</TabItem>
 </LangTabs>
 
 **The calendar** is for a date field whose days carry something the browser's picker cannot show: days
@@ -240,6 +292,34 @@ The components are `id`, `month`, `selected`, `today`, `min`, `max`, `disabledDa
 `required`, `disabled` and `cls`.
 
 </TabItem>
+<TabItem label="Rust">
+
+`fw_ui::kit::calendar::valid_month` checks a `YYYY-MM` string and `shift_month` returns
+`Option<String>` for the month before or after it (`None` if invalid or out of years `0001`–`9999`).
+
+```rust
+use fw_ui::Attrs;
+use fw_ui::kit::calendar::{CalendarProps, calendar, shift_month};
+
+let cal = calendar(
+    &ctx,
+    &CalendarProps {
+        id: "pickup".to_owned(),
+        month: month.to_owned(),
+        name: "pickupDate".to_owned(),
+        selected: f.pickup_date.clone(),
+        min: f.today.clone(),
+        disabled_dates: full_days,
+        prev_href: shift_month(month, -1).map(|m| format!("/book?month={m}")).unwrap_or_default(),
+        next_href: shift_month(month, 1).map(|m| format!("/book?month={m}")).unwrap_or_default(),
+        nav_attrs: Attrs::new().set("data-on:click__prevent", "@get(el.href)"),
+        required: true,
+        ..Default::default()
+    },
+);
+```
+
+</TabItem>
 </LangTabs>
 
 Without a `name` the calendar is in link mode: each day is a link whose address your function builds from
@@ -279,6 +359,29 @@ List<String> labels = Kit.tagValues(posted);
 ```
 
 </TabItem>
+<TabItem label="Rust">
+
+```rust
+use fw_ui::kit::dateinput::{TagInputProps, tag_input, tag_values};
+
+let field = tag_input(
+    &ctx,
+    &TagInputProps {
+        id: "labels".to_owned(),
+        name: "labels".to_owned(),
+        values: f.labels.clone(),
+        placeholder: "Add a label".to_owned(),
+        max: 5,
+        max_length: 24,
+        ..Default::default()
+    },
+);
+
+// In the handler, `posted` is every value the form sent for `labels`:
+let labels: Vec<String> = tag_values(&posted);
+```
+
+</TabItem>
 </LangTabs>
 
 `max` and `maxLength` only stop the page from adding more; the use case enforces the real limits and
@@ -306,6 +409,26 @@ Kit.fileUpload(new Props.FileUpload("doc", "doc", null, "PDF, up to 10 MB", ".pd
 
 The components are `id`, `name`, `title`, `hint`, `accept`, `multiple`, `required`, `disabled`,
 `invalid`, `describedBy`, `maxBytes`, `cls` and `attrs`.
+
+</TabItem>
+<TabItem label="Rust">
+
+```rust
+use fw_ui::kit::dateinput::{FileUploadProps, file_upload};
+
+let upload = file_upload(
+    &ctx,
+    &FileUploadProps {
+        id: "doc".to_owned(),
+        name: "doc".to_owned(),
+        accept: ".pdf,application/pdf".to_owned(),
+        hint: "PDF, up to 10 MB".to_owned(),
+        max_bytes: 10 << 20,
+        required: true,
+        ..Default::default()
+    },
+);
+```
 
 </TabItem>
 </LangTabs>

@@ -1,6 +1,6 @@
 ---
 title: "Long-running operations"
-description: "The framework's one standard way to run multi-minute work (exports, imports, bulk changes) outside an HTTP request in short, checkpointed steps — predictable, low-resource, and identical across Go and Java."
+description: "The framework's one standard way to run multi-minute work (exports, imports, bulk changes) outside an HTTP request in short, checkpointed steps — predictable, low-resource, and identical across Go, Java, and Rust."
 sources:
   - "fw:docs/contracts/long-running-operations.md"
   - "fw:go/longrun"
@@ -23,6 +23,18 @@ sources:
   - "fw:framework-ui/src/main/java/io/flowcatalyst/framework/ui/LongRunViews.java"
   - "fw:framework-ui/src/test/java/io/flowcatalyst/framework/ui/LongRunViewsTest.java"
   - "fw:ui/packages/ui/src/push/useLongRun.ts"
+  - "fw:rust/crates/fw-longrun/src/lib.rs"
+  - "fw:rust/crates/fw-longrun/src/kind.rs"
+  - "fw:rust/crates/fw-longrun/src/module.rs"
+  - "fw:rust/crates/fw-longrun/src/start.rs"
+  - "fw:rust/crates/fw-longrun/src/http.rs"
+  - "fw:rust/crates/fw-longrun/src/receiver.rs"
+  - "fw:rust/crates/fw-longrun/src/event.rs"
+  - "fw:rust/crates/fw-longrun/src/push.rs"
+  - "fw:rust/crates/fw-longrun/src/repair.rs"
+  - "fw:rust/crates/fw-longrun/src/testing.rs"
+  - "fw:rust/crates/fw-longrun/migrations/V0001__create_long_runs.sql"
+  - "fw:rust/crates/fw-ui/src/kit/longrun.rs"
 ---
 
 import { TabItem } from '@astrojs/starlight/components';
@@ -30,23 +42,24 @@ import LangTabs from '../../../../components/LangTabs.astro';
 
 ## What it is
 
-A **run** (`longrun.Run`, Java `Run`) is the framework's one standard way to execute work that takes longer than an HTTP request should — an export, a file import, a bulk update, or a report. Instead of holding a request open or building ad-hoc background workers, a use case starts a durable run record and FlowCatalyst drives it in short, checkpointed **steps** over dispatch jobs.
+A **run** (`longrun.Run`, Java `Run`, Rust `fw_longrun::Run`) is the framework's one standard way to execute work that takes longer than an HTTP request should — an export, a file import, a bulk update, or a report. Instead of holding a request open or building ad-hoc background workers, a use case starts a durable run record and FlowCatalyst drives it in short, checkpointed **steps** over dispatch jobs.
 
 *(In code the type is named `Run` rather than "operation" or "job", because "operation" means a [typed HTTP operation](/framework/web/typed-operations-and-openapi/) and "job" means a dispatch or scheduled job.)*
 
 ## Why one standard way
 
-- **Standardisation.** Every service — in Go and Java — shares the same table, JSON shape, `202` + read/list/cancel routes, live progress UI component, and terminal `ended` event. No service invents its own status table, poller, or retry loop.
+- **Standardisation.** Every service — in Go, Java, and Rust — shares the same table, JSON shape, `202` + read/list/cancel routes, live progress UI component, and terminal `ended` event. No service invents its own status table, poller, or retry loop.
 - **Lower resource use.** No idle worker pools, no long-lived threads or goroutines pinned for minutes, no polling loops hitting PostgreSQL, and no held HTTP connections. Work only holds CPU and database connections during short (1–2 s) steps.
 - **Simplicity.** You write one typed step function. Atomic start, locking, checkpointing, backoff retries, cancellation, deadlines, progress pushes, and end events are built in.
 - **Predictability.** Each step commits its database writes and checkpoint in one transaction, so a crash or rolling deploy loses at most one short step and resumes where it stopped. Per-client concurrency caps (`MaxActive`), dispatch pools, and durable deadlines keep load and failure modes bounded.
 
 :::note[Released]
 Long-running operations are built in Go (`go/longrun`, with `flowcatalyst.ServeLongRuns` in
-`go/flowcatalyst` and `fwui.NewLongRuns` in `go/ui/fwui`) and in Java (`LongRuns` in
+`go/flowcatalyst` and `fwui.NewLongRuns` in `go/ui/fwui`), in Java (`LongRuns` in
 `framework-data`, `LongRunReceiver` in `framework-flowcatalyst`, and `LongRunViews` in
-`framework-ui`). Both languages use the same table and write the same JSON in jobs, pushes and
-events.
+`framework-ui`), and in Rust (`fw-longrun`, with `serve_long_runs`, `LongRunTestPlatform`, and
+`fw_ui::kit::longrun::long_run` in `fw-ui`). All three languages share the same `fw_long_runs`
+migration and write the same JSON in jobs, pushes and events.
 :::
 
 ## How it works
@@ -178,6 +191,40 @@ small value a finished run returns). All three are stored as JSON. The options a
     A kind is a record: the three classes are the types Jackson reads the stored JSON into, and the
     limits are withers. A record is the natural shape for all three types.
   </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    use std::time::Duration;
+    use fw_longrun::Kind;
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    struct ExportParams {
+        pages: i64,
+    }
+
+    #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+    struct ExportCheckpoint {
+        page: i64,
+        rows: i64,
+    }
+
+    #[derive(Debug, Clone, Serialize)]
+    struct ExportResult {
+        rows: i64,
+    }
+
+    /// At most two exports per client at once, half an hour each, three attempts a step.
+    fn orders_export() -> Kind<ExportParams, ExportCheckpoint, ExportResult> {
+        Kind::new("orders-export")
+            .max_active(2)
+            .time_limit(Duration::from_secs(30 * 60))
+            .step_attempts(3)
+    }
+    ```
+    `Kind<P, C, R>` requires `C: Default` (the initial checkpoint before step 0), plus serde bounds
+    when registered with `LongRuns::handle`. Limits are validated at registration time; optional
+    `.max_steps(n)` caps total committed steps (`MAX_STEPS_EXCEEDED`).
+  </TabItem>
 </LangTabs>
 
 The work is a **step function**. It is given the parameters, the checkpoint the step before left, and
@@ -185,10 +232,10 @@ the step's open transaction, and it returns one of four outcomes:
 
 | The step returns | The step's transaction | The run |
 |---|---|---|
-| `s.Continue(next, progress)` | commits, with `next` as the checkpoint | stays `RUNNING`; another step follows |
-| `s.Done(result)` or `s.DoneWithObject(result, object)` | commits | `SUCCEEDED` |
-| `s.Fail(code, message)` | commits | `FAILED` for good, with your code and a message written for the reader |
-| an error (or a panic; in Java an exception) | rolls back | the step is tried again after a wait |
+| `s.Continue(next, progress)` / `s.continueWith` / `StepOutcome::cont` | commits, with `next` as the checkpoint | stays `RUNNING`; another step follows |
+| `s.Done(result)` or `s.DoneWithObject(result, object)` / `StepOutcome::done` / `done_with_object` | commits | `SUCCEEDED` |
+| `s.Fail(code, message)` / `StepOutcome::fail` | commits | `FAILED` for good, with your code and a message written for the reader |
+| an error (or a panic; in Java an exception; in Rust `Err(StepError)`) | rolls back | the step is tried again after a wait |
 
 <LangTabs>
   <TabItem label="Go">
@@ -237,6 +284,35 @@ the step's open transaction, and it returns one of four outcomes:
     `StepOutcome`); a thrown exception is the failure that may pass. Before the first step there is no
     checkpoint, so `s.checkpointOr(first)` says where the work starts.
   </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    use fw_longrun::{Progress, StepContext, StepError, StepOutcome};
+
+    async fn export_page(
+        s: StepContext<'_, ExportParams, ExportCheckpoint>,
+    ) -> Result<StepOutcome<ExportCheckpoint, ExportResult>, StepError> {
+        let page = s.checkpoint.page;
+        sqlx::query("INSERT INTO exported_pages (run, client_id, page) VALUES ($1, $2, $3)")
+            .bind(&s.run_id)
+            .bind(s.cx.client().as_str())
+            .bind(page)
+            .execute(s.tx.conn())
+            .await?;
+
+        let next = ExportCheckpoint {
+            page: page + 1,
+            rows: s.checkpoint.rows + ROWS_PER_PAGE,
+        };
+        if next.page >= s.params.pages {
+            return Ok(StepOutcome::done(ExportResult { rows: next.rows }));
+        }
+        Ok(StepOutcome::cont(next.clone(), Progress::new(next.page, s.params.pages)))
+    }
+    ```
+    `StepOutcome` provides `cont`, `cont_after` (schedules a delayed follow-up), `done`,
+    `done_with_object`, and `fail`. Returning `Err(err)` rolls back `s.tx` and retries with backoff.
+    `s.checkpoint` starts at `C::default()` before step 0, and `s.started_by` holds `Option<PrincipalId>`.
+  </TabItem>
 </LangTabs>
 
 The SQL in that step is the application's own table, not a framework API. Three things about a step
@@ -273,7 +349,7 @@ cannot record, such as the database being down.
 
 Declare the module with the others, register its table with the
 [partition manager](/framework/core/partitions/), build it, give each kind its step function, and
-call `flowcatalyst.ServeLongRuns` (in Java, `LongRunReceiver.mount(...)`), which registers the
+call `flowcatalyst.ServeLongRuns` (Java `LongRunReceiver.mount(...)`; Rust `fw_longrun::serve_long_runs(...)`), which registers the
 dispatch endpoint and tells the module where its jobs are delivered. The table of runs grows without bound, so the module **refuses to start**
 unless the partition manager has it; you choose how long a finished run stays readable.
 
@@ -350,15 +426,58 @@ unless the partition manager has it; you choose how long a finished run stays re
     `LongRuns.declare(app)` declares the read, list and cancel operations so they are in your OpenAPI
     document, and `runs.mount(routes)` binds them.
   </TabItem>
+  <TabItem label="Rust">
+    Register `LongRunModule` on `AppBuilder` (which claims `"longrun"`, contributes
+    `fw_longrun::migration_set()`, and declares the `longrun.*` settings), include
+    `fw_longrun::table(retention)` in `PartitionManager`, build `LongRuns`, register step handlers,
+    wire `serve_long_runs`, and mount the HTTP routes:
+
+    ```rust
+    use fw_longrun::{LongRunModule, LongRunPushes, serve_long_runs, table};
+    use fw_partitions::PartitionManager;
+    use jiff::SignedDuration;
+
+    // Declare on AppBuilder:
+    let runs_decl = app.module(
+        LongRunModule::new()
+            .read_all(read_all_perm)
+            .cancel_all(cancel_all_perm),
+    );
+
+    // Inside build(boot):
+    let parts = PartitionManager::new(
+        db.clone(),
+        vec![table(SignedDuration::from_hours(90 * 24))],
+        boot.clock(),
+    )?;
+    let runs = runs_decl
+        .builder()
+        .db(db)
+        .partitions(&parts)
+        .with_pushes(LongRunPushes::postgres("orders", push_log))
+        .with_object_stores(stores)
+        .with_signed_results()
+        .with_locks(locks)
+        .build(boot)?;
+
+    runs.handle(orders_export(), |s| Box::pin(export_page(s)))?;
+    let lr_defs = serve_long_runs(&receivers, "orders", &runs)?;
+    runs.mount(&mut router);
+    ```
+    `runs.mount(&mut router)` registers `getLongRun`, `listLongRuns`, `cancelLongRun` (and
+    `GET {base}/long-runs/{id}/result` when object stores are configured) with OpenAPI schemas.
+    `serve_long_runs` returns `LongRunDefinitions` containing the `{application}:long-run:run:ended`
+    event type definition for platform sync.
+  </TabItem>
 </LangTabs>
 
-`ServeLongRuns` (and `LongRunReceiverModule`) needs `flowcatalyst.subscription-target-base-url` (the public address the platform
+`ServeLongRuns` (Java `LongRunReceiverModule`, Rust `serve_long_runs`) needs `flowcatalyst.subscription-target-base-url` (the public address the platform
 reaches this service at) and the receivers enabled; either missing is a start-up problem that names
 the setting. Call it before `Platform.Routes()`. It also adds the event type of a run that ended to
 the definitions your `sync` sends ([reacting when a run ends](#reacting-when-a-run-ends)).
 
 If the service runs as more than one replica and has the [locks](/framework/core/locks/) module, give
-it to the build with `longrun.WithLocks` (Java `locks()`), so that one replica at a time runs the repair loop
+it to the build with `longrun.WithLocks` (Java `locks()`, Rust `with_locks`), so that one replica at a time runs the repair loop
 described under [the time limit](#when-the-platform-loses-a-runs-jobs):
 
 <LangTabs>
@@ -382,11 +501,23 @@ described under [the time limit](#when-the-platform-loses-a-runs-jobs):
 
     `runsBuilder` is `LongRuns.Builder`. The loop then runs behind the supplied `LockStore`.
   </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    let runs = runs_decl
+        .builder()
+        .db(db)
+        .partitions(&parts)
+        .with_locks(locks)
+        .build(boot)?;
+    ```
+
+    `locks` is `fw_locks::Locks`. The repair loop then runs behind service lock `fw-long-runs-repair`.
+  </TabItem>
 </LangTabs>
 
 ## Starting a run
 
-Start a run inside a use case. `longrun.Start` (Java `runs.start`) checks the parameters, makes the run's id and returns
+Start a run inside a use case. `longrun.Start` (Java `runs.start`, Rust `runs.start(&cx, &kind, &params)`) checks the parameters, makes the run's id and returns
 a value with **one plan step**; it writes nothing itself. Put the step in the plan, and put the id in
 the use case's event so that the caller can say where the run is.
 
@@ -428,6 +559,25 @@ the use case's event so that the caller can say where the run is.
     parameters are larger than `longrun.max-checkpoint-bytes`. (`Authorize.PUBLIC` is the test's; your
     use case names its permission.)
   </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    let started = self
+        .runs
+        .start(cx, &orders_export(), &ExportParams { pages: cmd.pages })?;
+    let run_id = started.id().to_owned();
+    let meta = EventMetadata::for_context(
+        &self.ids,
+        ExportRequested::TYPE,
+        &run_id,
+        self.clock.now(),
+        cx,
+    );
+    Ok(Plan::emit(ExportRequested { run_id, meta }).and_step(started.step()))
+    ```
+    `StartError` converts directly into `fw_usecase::UseCaseError` via `?`. `started.step()`
+    returns a `ModuleStep<'static>` that enforces `max_active` (`LONG_RUN_LIMIT`), inserts the
+    `QUEUED` run, and writes both dispatch jobs in the use case's transaction.
+  </TabItem>
 </LangTabs>
 
 When the client already has the kind's `MaxActive` runs queued or running, the step refuses and the
@@ -435,7 +585,7 @@ use case fails with `BUSINESS_RULE` / `LONG_RUN_LIMIT` (HTTP 409). The limit is 
 kind, whoever starts the run.
 
 The HTTP answer is your own route: a typed operation with the success status `202` whose handler runs
-the use case and then calls `runs.Accepted` (Java `runs.accepted`), which sets the `Location` header to the run's read route
+the use case and then calls `runs.Accepted` (Java `runs.accepted`, Rust `runs.accepted(&cx, &id).await`), which sets the `Location` header to the run's read route
 and returns the run's view.
 
 <LangTabs>
@@ -486,6 +636,28 @@ and returns the run's view.
           };
         };
     ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    use fw_http::{OperationBuilder, RouteOptions};
+    use fw_longrun::{CODE_LIMIT, RunView};
+
+    let spec = OperationBuilder::new("POST", "/api/orders/exports", "startOrdersExport")
+        .summary("Export the client's orders")
+        .tag("orders")
+        .query_required::<i64>("pages")
+        .response::<RunView>(202)
+        .require_context()
+        .error(409, CODE_LIMIT, "too many exports are already in progress")
+        .build();
+
+    // Inside the handler:
+    let ev = use_cases.run(&export_uc, &cx, RequestExport { pages }).await?;
+    runs.accepted(&cx, &ev.run_id).await
+    ```
+    `runs.accepted(&cx, &id)` returns a `202 Accepted` HTTP response with `Location: {base}/long-runs/{id}`
+    and the JSON `RunView` body. `runs.accepted_view(&cx, &id)` returns `(location, RunView)` when you
+    build the response yourself.
   </TabItem>
 </LangTabs>
 
@@ -596,6 +768,19 @@ patterns the module gives you:
     and `.pushes(pushes)` on `LongRuns.Builder`. In Java the pushes go through `Pushes` (in `framework-data`), as every
     push of a Java service does.
   </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    use fw_longrun::{LongRunPushes, any_topic_pattern, own_topic_pattern};
+    use fw_push::TopicRule;
+
+    let rules = vec![
+        TopicRule::new(&own_topic_pattern("orders"), &[])?,
+        TopicRule::new(&any_topic_pattern("orders"), &["orders:admin:long-runs:read"])?,
+    ];
+    // On LongRunBuilder: .with_pushes(LongRunPushes::postgres("orders", push_log))
+    // or LongRunPushes::hub("orders", hub) / LongRunPushes::platform("orders")
+    ```
+  </TabItem>
 </LangTabs>
 
 The first lets every signed-in principal follow the runs it started and nobody else's. The second
@@ -671,6 +856,33 @@ handler. `Show` reads the run as the page's reader, so a run the reader may not 
     `runViews.show(context, id)` answers an `Outcome` with the component or the read's failure, and
     `runViews.component(view)` renders a view you hold. `prefix(...)` moves the routes.
   </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    use fw_ui::kit::longrun::{LongRunProps, long_run};
+
+    let html = long_run(
+        &render_ctx,
+        &LongRunProps {
+            id: format!("run-{}", view.id),
+            title: "Orders export".to_owned(),
+            state: view.state.as_str().to_owned(),
+            done: view.progress.done,
+            total: view.progress.total,
+            retrying: view.step_failures.is_some(),
+            cancel_requested: view.cancel_requested,
+            error_message: view.error.as_ref().map(|e| e.message.clone()).unwrap_or_default(),
+            result_href: view.result_object.as_ref().and_then(|o| o.href.clone()).unwrap_or_default(),
+            result_name: view.result_object.as_ref().and_then(|o| o.file_name.clone()).unwrap_or_default(),
+            cancel_action: if view.can_cancel { format!("/ui/long-runs/{}/cancel", view.id) } else { String::new() },
+            live: format!("/ui/long-runs/{}/live", view.id),
+            class: String::new(),
+        },
+    );
+    ```
+    `fw_ui::kit::longrun::long_run` renders the same HTML structure, Datastar live-stream attributes,
+    and `kit.long_run.*` catalog keys as Go and Java; wire the live SSE and cancel routes with
+    `fw_ui::live` and `runs.view` / `runs.cancel`.
+  </TabItem>
 </LangTabs>
 
 The title names the run for the reader by its kind, in the reader's language; when it answers an
@@ -727,16 +939,36 @@ in the last step and end the run with a reference to it:
     The expiry is `LongRuns.RESULT_LINK_EXPIRY`; a large result is written with
     `ObjectStoreCapabilities.write`. Start-up refuses `signedResults()` without `objectStores()`.
   </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    use fw_longrun::{ResultObject, StepOutcome, object_key};
+
+    let content = b"order,total\n1,10.00\n2,12.50\n";
+    let key = object_key(s.cx.client(), &s.run_id, "orders.csv");
+    store.put_object(&key, content, "text/csv").await?;
+    Ok(StepOutcome::done_with_object(
+        ReportResult { lines: 2 },
+        ResultObject::new("reports", key, content.len() as i64)
+            .with_content_type("text/csv")
+            .with_filename("orders.csv"),
+    ))
+    ```
+    Pass `.with_object_stores(stores)` and `.with_signed_results()` on `LongRunBuilder` (start-up
+    refuses `with_signed_results()` without `with_object_stores(...)`). The redirect expiry is
+    `fw_longrun::RESULT_LINK_EXPIRY` (1 minute), and `fw_longrun::object_prefix(client)` builds
+    `long-runs/{client}/` for client-lifecycle purge. Write large results with
+    `fw_objectstore::write_stream`.
+  </TabItem>
 </LangTabs>
 
-`longrun.ObjectKey` builds `long-runs/{client}/{run id}/{file name}` using the run's client. Because
+`longrun.ObjectKey` (Java `ResultObject.key`, Rust `fw_longrun::object_key`) builds `long-runs/{client}/{run id}/{file name}` using the run's client. Because
 the key is deterministic per run, retrying the step simply overwrites the same object. The client
 prefix lets [client lifecycle](/framework/core/client-lifecycle/) purge all result objects under
-`long-runs/{client}/` (`longrun.ObjectPrefix`, Java `ResultObject.prefix`) even after old run
+`long-runs/{client}/` (`longrun.ObjectPrefix`, Java `ResultObject.prefix`, Rust `fw_longrun::object_prefix`) even after old run
 partitions are dropped (older records storing keys without the client segment remain readable because
 the record stores its full key). If you pick a custom key, include the client segment under a purge
 prefix. The view exposes `resultObject` (content type, file name, size, `href`) without leaking store
-or key names; with `longrun.WithObjectStores`, `GET {base}/long-runs/{id}/result` downloads the file
+or key names; with `longrun.WithObjectStores` / `.objectStores(...)` / `.with_object_stores(...)`, `GET {base}/long-runs/{id}/result` downloads the file
 under the run's read rule.
 
 By default that route reads the whole object into the service's memory and writes it out, so it
@@ -766,7 +998,7 @@ and writes nothing. No event is written when a run starts, takes a step, waits f
 asked to cancel.
 
 The event's type is `{application}:long-run:run:ended`, which `longrun.EndedType` (Java
-`Ended.type`) returns for your application's code. Its data is small on purpose:
+`Ended.type`, Rust `fw_longrun::ended_type`) returns for your application's code. Its data is small on purpose:
 
 <LangTabs>
   <TabItem label="Go">
@@ -811,17 +1043,36 @@ The event's type is `{application}:long-run:run:ended`, which `longrun.EndedType
     `Ended.type(application)` is the type. The JSON is the same as Go's, so a subscriber in either
     language reads the event of a service in the other.
   </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct Ended {
+        pub id: String,
+        pub kind: String,
+        pub state: State,
+        pub error_code: Option<String>,
+        pub started_by: Option<String>,
+        pub created_at: Timestamp,
+        pub started_at: Option<Timestamp>,
+        pub finished_at: Timestamp,
+    }
+    ```
+    `fw_longrun::ended_type(application)` returns `"{application}:long-run:run:ended"`. The JSON
+    matches Go and Java, so services in any of the three languages interoperate seamlessly.
+  </TabItem>
 </LangTabs>
 
 `state` is `SUCCEEDED`, `FAILED` or `CANCELLED`. A run stopped at its time limit is `FAILED` with
 the `errorCode` `TIMED_OUT`; there is no separate state for it. The event **never** carries the
 parameters, the checkpoint, the result or the error message. Those can hold your customers' data,
 and an event is copied to every subscriber. A handler that needs more reads the run with
-`runs.Read` for the event's client.
+`runs.Read` (`runs.read` in Rust) for the event's client.
 
 You subscribe to it like any event type of your own: declare a subscription that names the type,
 and handle it on a [named dispatch endpoint](/framework/flowcatalyst/receivers/) of its own. You do
-not declare the event type: `flowcatalyst.ServeLongRuns` (Java `LongRunReceiverModule`) adds it to
+not declare the event type: `flowcatalyst.ServeLongRuns` (Java `LongRunReceiverModule`, Rust
+`fw_longrun::serve_long_runs` / `long_runs_definitions`) adds it to
 the definitions that `sync` sends.
 
 <LangTabs>
@@ -877,6 +1128,31 @@ the definitions that `sync` sends.
 
     `LongRunReceiverModule` adds the event type to the definitions, so you do not declare it.
   </TabItem>
+  <TabItem label="Rust">
+    Include the event type returned by `serve_long_runs` (`LongRunDefinitions`) in your synced
+    definitions, and register the handler on a dedicated named dispatch endpoint:
+
+    ```rust
+    use std::sync::Arc;
+    use fw_flowcatalyst::DispatchResult;
+    use fw_longrun::{Ended, ended_type};
+
+    receivers.on_dispatch_named(
+        "export-ended",
+        &ended_type("orders"),
+        Arc::new(move |cx, delivery| {
+            Box::pin(async move {
+                let ended: Ended = serde_json::from_value(delivery.data.unwrap_or_default())
+                    .map_err(|e| e.to_string())?;
+                if ended.kind == "orders-export" {
+                    // inspect ended.state / call runs.read(&cx, &ended.id).await
+                }
+                Ok(DispatchResult::Ack)
+            })
+        }),
+    )?;
+    ```
+  </TabItem>
 </LangTabs>
 
 The event is written for every kind of the application, so a handler checks `d.Data.Kind` first and
@@ -889,7 +1165,7 @@ start and the end of a run can be found together in the logs.
 In production the platform delivers a run's dispatch jobs. A developer who starts the service alone,
 with `flowcatalyst.enabled` false, has nothing that delivers them, so `longrun.Start` fails. For that
 case, and for tests that want a run to complete by itself, the module has a **local driver**: built
-with `longrun.WithLocalDelivery()` (Java `localDelivery()`), it delivers the runs' jobs itself, inside the same process.
+with `longrun.WithLocalDelivery()` (Java `localDelivery()`, Rust `.with_local_delivery()`), it delivers the runs' jobs itself, inside the same process.
 
 <LangTabs>
   <TabItem label="Go">
@@ -916,6 +1192,17 @@ with `longrun.WithLocalDelivery()` (Java `localDelivery()`), it delivers the run
     `runsBuilder` is `LongRuns.Builder`. Decide `o.local()` from your own start-up: for example when
     `APP_ENV` is `local` or `test` and FlowCatalyst is disabled. The application's code in the jobs is
     the application's name (`App.create(...)`).
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    let mut builder = runs_decl.builder().db(db).partitions(&parts);
+    if local {
+        builder = builder.with_local_delivery();
+    }
+    let runs = builder.build(boot)?;
+    ```
+    Allowed only when `APP_ENV` is `local` or `test` and refused if combined with
+    `serve_long_runs` / `deliver_to`.
   </TabItem>
 </LangTabs>
 
@@ -1024,7 +1311,7 @@ loop also has the health check `background:long-runs-repair`, and the local driv
 
 ## Testing
 
-`longrun/longruntest` (Java `LongRunTestPlatform`, in `framework-data`) stands in for the platform in a test: it reads the runs' dispatch jobs from
+`longrun/longruntest` (Java `LongRunTestPlatform` in `framework-data`; Rust `fw_longrun::testing::LongRunTestPlatform`) stands in for the platform in a test: it reads the runs' dispatch jobs from
 the outbox and delivers them to the module in process. A job that is scheduled for later (a retry
 after its backoff, the deadline timer) is delivered once the application's clock has reached its
 time, so a test moves the clock instead of waiting.
@@ -1084,6 +1371,24 @@ time, so a test moves the clock instead of waiting.
     `LongRunTestPlatform` reads the module's own database and runs its deliveries as the service
     principal `svc_longruntest`; `jobs()` and `deliver(job)` give a test the order.
   </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    use fw_longrun::testing::LongRunTestPlatform;
+    use jiff::SignedDuration;
+
+    let mut platform = LongRunTestPlatform::new(runs.clone(), db.clone(), clock.clone());
+    let deliveries = platform.run().await?;
+
+    // Advance clock past backoff and retry:
+    clock.advance(SignedDuration::from_secs(5));
+    platform.run().await?;
+    let run = runs.read(&acme_ann, &id).await?.unwrap();
+    assert_eq!(run.step_failures, 2);
+    assert_eq!(run.steps, 1);
+    ```
+    `LongRunTestPlatform` delivers as service principal `svc_longruntest`; `platform.jobs().await?`
+    and `platform.deliver(&job).await?` give fine-grained control over delivery order and duplicates.
+  </TabItem>
 </LangTabs>
 
 `Platform.Jobs` lists the jobs not yet acknowledged and `Platform.Deliver` delivers one, for a test
@@ -1092,10 +1397,11 @@ between two deliveries. The module's own tests (`go/longrun/longrun_test.go`) co
 dies in the middle of a step, and `go/flowcatalyst/longruns_test.go` delivers signed jobs to the real
 endpoint across a restart of the application. In Java the same tests are in `framework-data`
 (`LongRunTest`, `EndEventTest`, `RepairTest`, `LocalDriverTest`) and `LongRunReceiverTest` in
-`framework-flowcatalyst`.
+`framework-flowcatalyst`. In Rust, `fw-longrun/tests/integration.rs` covers lifecycle, retries,
+cancellations, object results, signed redirects, end events, repair, and local delivery.
 
 To test what happens to a run that nothing delivers, move the clock past its deadline and the grace
-and call `runs.Repair` (Java `runs.repair()`), which runs one pass of the repair loop now and returns how many runs it
+and call `runs.Repair` (Java `runs.repair()`, Rust `runs.repair().await`), which runs one pass of the repair loop now and returns how many runs it
 ended:
 
 <LangTabs>
@@ -1124,6 +1430,12 @@ ended:
     assertThat(r.runs.repair()).as("a pass inside the grace").isZero();
     ```
   </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    clock.advance(SignedDuration::from_mins(35));
+    assert_eq!(runs.repair().await?, 0);
+    ```
+  </TabItem>
 </LangTabs>
 
 `longruntest` and the local driver both stand in for the platform, in different ways. Use
@@ -1142,6 +1454,12 @@ as in an end-to-end test of a page; the test then waits for the state it expects
     ```java
     String id = r.startExport(ACME_ANN, 3);
     Rig.eventually("the run to succeed", () -> stateOf(r, id) == State.SUCCEEDED);
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    let id = start_export(&acme_ann, 3).await?;
+    // Poll runs.view(&acme_ann, &id) until view.state == fw_longrun::State::Succeeded
     ```
   </TabItem>
 </LangTabs>
@@ -1191,6 +1509,17 @@ development binary beside the service.
 | Step outcomes | `step.continueWith(next, progress)`, `step.done(result)`, `step.doneWithObject(result, obj)`, `step.fail(code, msg)` | Advance checkpoint, finish with result/object, or fail permanently |
 | Read, Cancel & UI | `runs.accepted(cx, id)`, `runs.view`, `runs.list`, `runs.cancel`, `LongRunViews.builder(views, runs)` (`framework-ui`) | Answer `202`, inspect/cancel runs, and render live progress |
 | Testing | `LongRunTestPlatform.of(runs, clock)` (`run()`, `deliver(...)`) | Drive steps and retries deterministically in tests |
+
+</TabItem>
+<TabItem label="Rust">
+
+| Group | Symbol | Purpose |
+|---|---|---|
+| Declare & Build | `fw_longrun::{Kind, LongRunModule, LongRunBuilder, LongRuns, table, migration_set, serve_long_runs, long_runs_definitions}` | Define a typed kind, wire `fw_long_runs` partitions/migrations, build `LongRuns`, and mount the `long-runs` receiver |
+| Start & Step | `runs.start(&cx, &kind, &params)` (`started.step()`), `runs.handle(kind, step_fn)`, `StepContext` | Start a run atomically inside a use case and register its bounded step handler |
+| Step outcomes | `StepOutcome::{cont, cont_after, done, done_with_object, fail}`, `Progress`, `ResultObject`, `object_key`, `object_prefix` | Advance checkpoint, finish with result/object, or fail permanently |
+| Read, Cancel & UI | `runs.accepted`, `runs.view`, `runs.list`, `runs.cancel`, `runs.read`, `runs.mount(&mut router)`, `fw_ui::kit::longrun::long_run` | Answer `202`, serve read/list/cancel/result routes, render live progress component |
+| Testing | `fw_longrun::testing::LongRunTestPlatform::new(runs, db, clock)` (`run`, `jobs`, `deliver`), `runs.repair()` | Drive steps, retries, and overdue repair deterministically in tests |
 
 </TabItem>
 </LangTabs>

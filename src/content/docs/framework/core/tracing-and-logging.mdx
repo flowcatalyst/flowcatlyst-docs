@@ -1,6 +1,6 @@
 ---
 title: "Tracing and logging"
-description: "Follow one request, delivery or run through every service it touches: the spans the framework makes, your own spans, what is kept and exported, log lines that carry the trace and the client, error fields, capture for one client, profiling, static guardrails and testing across Go and Java."
+description: "Follow one request, delivery or run through every service it touches: the spans the framework makes, your own spans, what is kept and exported, log lines that carry the trace and the client, error fields, capture for one client, profiling, static guardrails and testing across Go, Java, and Rust."
 sources:
   - "fw:docs/contracts/tracing.md"
   - "fw:go/trace"
@@ -32,6 +32,16 @@ sources:
   - "fw:framework-core/src/main/java/io/flowcatalyst/framework/core/ErrorLog.java"
   - "fw:framework-core/src/main/java/io/flowcatalyst/framework/trace"
   - "fw:framework-core/src/test/java/io/flowcatalyst/framework/trace/TraceTest.java"
+  - "fw:rust/crates/fw-trace/src/lib.rs"
+  - "fw:rust/crates/fw-trace/src/config.rs"
+  - "fw:rust/crates/fw-trace/src/tracer.rs"
+  - "fw:rust/crates/fw-trace/src/span.rs"
+  - "fw:rust/crates/fw-trace/src/exporter.rs"
+  - "fw:rust/crates/fw-trace/src/wire.rs"
+  - "fw:rust/crates/fw-trace/src/log.rs"
+  - "fw:rust/crates/fw-trace/src/sql.rs"
+  - "fw:rust/crates/fw-flags/src/flag.rs"
+  - "fw:rust/conformance/tests/trace.rs"
 ---
 
 import { TabItem } from '@astrojs/starlight/components';
@@ -55,11 +65,11 @@ This page explains what the framework traces for you, what is kept and sent to a
 lines get their fields, when to add a span of your own, and what goes wrong. The rules are in the
 tracing specification, linked at the end.
 
-:::note[Go and Java]
-Tracing is built in Go and in Java. The page describes Go; what is the
-same and what differs in Java is in [Tracing in Java](#tracing-in-java). In short, Java has the same
-spans, settings, keep rules and exporter, except that its log level and layout are those of its
-SLF4J backend.
+:::note[Go, Java, and Rust]
+Tracing is built in Go, Java, and Rust (`fw-trace`). The sections below walk through the shared model
+using Go examples, followed by [Tracing in Java](#tracing-in-java) and [Tracing in Rust](#tracing-in-rust).
+All three implement the same W3C `traceparent`/`tracestate` wire format, keep rules, `tracing.*` settings,
+and OTLP/HTTP JSON exporter.
 :::
 
 ## When to use it, and when not to
@@ -550,6 +560,100 @@ What differs from Go:
 | `app.log.level`, `app.log.format` | Go only: a Java application's level and layout are its SLF4J backend's |
 | Profiling endpoints, the `logctx` vet rule | Go only |
 
+## Tracing in Rust
+
+The `fw-trace` crate implements the same model: W3C `traceparent`/`tracestate` parsing and injection,
+local-part buffering with all six keep rules, bounded `ExportQueue` batching, `OtlpHttpExporter`
+(OTLP/HTTP JSON), `LogExporter` (`local`/`test` only), `tracing-capture` flag integration, SQL
+statement naming, and structured log correlation.
+
+**Declaring and building.** Register `TracingModule` on `AppBuilder` (which claims `"tracing"` and
+declares the `tracing.*` settings) and call `build_tracing`:
+
+```rust
+use fw_trace::{BuildOptions, TracingModule, build_tracing};
+
+// Declare on AppBuilder:
+let trace_handles = app.module(TracingModule);
+
+// Inside build(boot):
+let tracing = build_tracing(
+    boot,
+    &trace_handles,
+    BuildOptions {
+        flags: Some(app_flags.clone()),
+        service_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
+        ..BuildOptions::default()
+    },
+)?;
+let tracer = tracing.tracer();
+```
+
+`build_tracing` registers `fw_tracing_spans_total`, `fw_tracing_parts_total`,
+`fw_tracing_export_duration_seconds`, the informational `tracing` health check (down after
+`FAILING_AFTER` = 3 consecutive failed export batches), and the `on_started`/`on_shutdown` queue hooks.
+Pass a custom `Arc<dyn SpanExporter>` in `BuildOptions.exporter` (for example `MemoryExporter::new()`
+in tests) to replace the configured exporter.
+
+**Spans and task-local propagation.** The active span travels in a `tokio::task_local!` (`scope`,
+`current`, `current_span`), never in a global tracer. Start a root span with `tracer.in_root` /
+`tracer.in_root_with` (using `RootOptions::from_incoming` to continue an incoming `parse_traceparent` /
+`extract_headers` context or link late deliveries older than `LATE_AFTER` = 1 hour), and create child
+spans with `traced`, `traced_with`, `start`, or the RAII `start_guarded`:
+
+```rust
+use fw_trace::{SpanKind, attr_str, traced_with};
+
+let total = traced_with(
+    "price order",
+    SpanKind::Internal,
+    [attr_str("orders.channel", channel)],
+    |span| async move {
+        match compute_price().await {
+            Ok(amount) => Ok(amount),
+            Err(err) => {
+                span.fail_with_type("pricing failed", "PricingError");
+                Err(err)
+            }
+        }
+    },
+)
+.await?;
+```
+
+Attribute helpers are `attr_str`, `attr_i64`, `attr_f64`, and `attr_bool`; record instant events with
+`span.add_event(name, attrs)`. A task spawned with `tokio::spawn` does not inherit `ACTIVE_SPAN`
+automatically — capture `let parent = fw_trace::current_span();` before spawning and wrap the child
+future with `fw_trace::scope(parent, fut)` when present.
+
+**SQL span naming, log correlation, and per-client capture.**
+
+- `sql_span_name(sql)` and `sql_query_name(sql)` return `db <name>` for checked-SQL headers
+  (`-- name: GetOrder :one`) or `db <FIRST_KEYWORD>` (`db OTHER` otherwise), matching Go and Java.
+- `log_fields(Some(&cx))` returns a `BTreeMap<&'static str, String>` carrying `trace_id`, `span_id`,
+  `client`, `subject`, `correlation_id` (plus `principal_kind`, `application`, `causation_id`, and
+  `execution_id` when present), never secrets or `subject_name`.
+- `outbox_headers(&sc)` builds the JSONB `headers` object (`traceparent` and `tracestate` with the
+  write timestamp) written alongside outbox rows.
+- Per-client capture uses `fw_flags::tracing_capture()` (key `fw_flags::TRACING_CAPTURE_KEY`,
+  `"tracing-capture"`). Passing `flags` in `BuildOptions` (or calling `tracer.attach_flags(flags, Some(boot.metrics()))`)
+  wires `tracer.apply_context(&span, &cx)` and registers `fw_tracing_capture_clients` and
+  `fw_tracing_capture_all` (`register_capture_gauges`). `apply_trace_keep(&span, &headers, &cx, Some("orders"))`
+  applies the `X-Trace-Keep: 1` header check for `capture_permission("orders")`.
+
+**Testing.** Use `fw_trace::MemoryExporter` (aliased as `Recorder`) either via `BuildOptions.exporter`
+or directly via `TracerOptions::new(clock).with_sink(recorder.sink())` for synchronous unit tests
+(`recorder.spans()`, `recorder.find("price order")`). `rust/conformance/tests/trace.rs` verifies the
+shared W3C parsing, keep-rule, SQL naming, and OTLP encoding rules.
+
+What differs from Go and Java:
+
+| | Rust |
+|---|---|
+| Active span propagation | Tokio task-local (`fw_trace::scope`, `current`, `current_span`); `tokio::spawn` requires re-binding `current_span()` |
+| Logging & profiling | Uses the application's `tracing` subscriber; no `app.log.level`/`app.log.format` settings and no `/debug/pprof/` endpoints |
+| Automatic client spans | `fw-longrun` and `fw-client-lifecycle` emit spans and outbox trace headers; other database/Redis/object-store calls are instrumented explicitly with `traced` / `start_guarded` and `sql_span_name` |
+
 ## Common mistakes
 
 - **Logging without the context.** `log.Info("placed order")` inside a handler has no trace id and no
@@ -614,7 +718,7 @@ See [Testing](/framework/testing/testing/).
 
 ## Not built
 
-- **In Java:** trace context on a push, the log level and format settings, the profiling endpoints.
+- **In Java and Rust:** trace context on a push, the `app.log.level`/`app.log.format` settings, and the `/debug/pprof/` profiling endpoints.
 - **The platform's pass-through.** The platform does not read the outbox rows' `headers` column or send
   `traceparent` on deliveries, so a delivery starts a new trace. The platform makes no spans of its own.
 - Spans for push publishing and template rendering; a log level changed at run time or per module; keep
@@ -641,6 +745,16 @@ See [Testing](/framework/testing/testing/).
 | Record | `span.attr(...)`, `span.event(name, attrs...)`, `span.fail(throwable)`, `span.end()` | Attach attributes, events, and scrubbed errors |
 | Logging | `ErrorLog.add(logger.atError(), err)` / `SpanLogEventAppender` (`framework-logging-logback`) | Emit safe `error_code`/`error_type`/`error_origin` fields and attach safe `"log"` span events |
 | Capture & Export | `AppOptions.builder().traceExporter(exp)`, `Flags.TRACING_CAPTURE`, `TracingSettings.*` | Configure OTLP/log export, `OTEL_EXPORTER_OTLP_*` fallback, and per-client capture |
+
+</TabItem>
+<TabItem label="Rust">
+
+| Group | Symbol | Purpose |
+|---|---|---|
+| Module & Export | `fw_trace::{TracingModule, build_tracing, BuildOptions, TracingRuntime, OtlpHttpExporter, OtlpOptions, LogExporter, MemoryExporter, ExportQueue}` | Declare `tracing.*` settings, wire OTLP/log/memory exporters, health check, metrics, and shutdown flush |
+| Start & Scope | `tracer.in_root` / `in_root_with`, `fw_trace::{start, start_guarded, traced, traced_with, scope, current, current_span}` | Start root and child spans with Tokio task-local propagation and RAII `SpanGuard` |
+| Record & Wire | `span.{set_attr, add_event, fail, fail_with_type, end}`, `attr_str`/`attr_i64`/`attr_f64`/`attr_bool`, `parse_traceparent`, `extract_headers`, `inject_http_headers`, `outbox_headers` | Record attributes/events/errors and propagate W3C Trace Context over HTTP and the outbox |
+| SQL, Logs & Capture | `fw_trace::{sql_span_name, sql_query_name, log_fields, apply_trace_keep, capture_permission, register_capture_gauges}`, `fw_flags::{TRACING_CAPTURE_KEY, tracing_capture}` | Low-cardinality SQL span names, safe structured log correlation fields, and per-client capture via `tracing-capture` |
 
 </TabItem>
 </LangTabs>
