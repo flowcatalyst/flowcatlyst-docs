@@ -187,17 +187,31 @@ It is on in two independent steps, each safe to stop after:
 `FC_PAYLOAD_CACHE_BYTES` (64 MiB) sizes an in-process cache of resolved payloads, and
 `FC_INGEST_BATCH_MAX_BYTES` (16 MiB) caps the batch routes' request bodies. Keep the outbox processor's
 `FC_OUTBOX_MAX_REQUEST_BYTES` at or below half of that, and raise the platform's cap before the processor's.
+Concurrent ingest requests for the same client automatically coalesce their offloaded payloads into shared
+segments over `FC_PAYLOAD_COALESCE_WINDOW_MS` (default 10 ms, flushing early at
+`FC_PAYLOAD_COALESCE_MAX_BYTES` = 2 MiB compressed or `FC_PAYLOAD_COALESCE_MAX_ITEMS` = 256; watch
+`fc_payload_segment_items` to verify packing). When Valkey or Redis is configured (`FC_PAYLOAD_REDIS_URL`,
+or `FC_REDIS_URL` / `REDIS_URL`), compressed offloaded payloads up to
+`FC_PAYLOAD_REDIS_CACHE_MAX_ENTRY_BYTES` (64 KiB compressed) are also cached write-through for
+`FC_PAYLOAD_REDIS_CACHE_TTL_SECONDS` (120 s by default), absorbing delivery-time `GetObject` calls across
+replicas and falling back transparently to S3 on any miss or error (`fc_payload_shared_cache_hits_total`).
 Every variable is in the [environment reference](/reference/environment/).
 
-**For S3**, the platform's role needs `s3:PutObject` and `s3:GetObject` on `arn:aws:s3:::<bucket>/<prefix>/*`
-and `s3:ListBucket` on the bucket, limited to that prefix, and nothing that deletes or reconfigures. Without
-`s3:ListBucket`, S3 answers a missing key with `403` instead of `404`, and the platform treats an object that
-is gone as an unreadable store and retries the job instead of failing it. Keep the bucket private and
-encrypted. **The platform never deletes objects from S3.** Set a lifecycle rule on the prefix that expires
-objects after the partition retention plus 35 days (a monthly partition keeps a row up to 31 days past the
-retention), which is 125 days at the default 90-day retention, and change it whenever you change the
-retention. The platform neither creates the rule nor checks for it: a bucket without one keeps every payload
-for ever.
+**For S3**, configure four things in your infrastructure code:
+
+1. **IAM permissions.** Grant the platform's role `s3:PutObject` and `s3:GetObject` on
+   `arn:aws:s3:::<bucket>/<prefix>/*` and `s3:ListBucket` on the bucket, limited to that prefix, and
+   nothing that deletes or reconfigures. Without `s3:ListBucket`, S3 answers a missing key with `403`
+   instead of `404`, and the platform treats an object that is gone as an unreadable store and retries the
+   job instead of failing it with `PAYLOAD_MISSING`.
+2. **Bucket encryption, privacy and no versioning.** Keep the bucket private (Block Public Access enabled)
+   and encrypted at rest (SSE-S3 or KMS). Leave **bucket versioning off**: every segment is written once
+   under a unique key and never overwritten, and noncurrent versions would survive the expiration rule.
+3. **Lifecycle expiration rule.** **The platform never deletes objects from S3.** Set a lifecycle rule on
+   the prefix that expires objects after the partition retention plus 35 days (a monthly partition keeps a
+   row up to 31 days past the retention), which is 125 days at the default 90-day retention, and update it
+   whenever you change `FC_STREAM_PARTITION_RETENTION_DAYS`. The platform neither creates the rule nor
+   checks for it: a bucket without one keeps every payload for ever.
 
 ```json
 {
@@ -207,6 +221,22 @@ for ever.
   "Expiration": { "Days": 125 }
 }
 ```
+
+   Do not transition small segments to S3 Standard-IA or Glacier: their 128 KiB minimum billable object
+   size and per-object transition fee usually cost more than keeping segments in S3 Standard until
+   expiration.
+4. **S3 Gateway VPC Endpoint on every task route table.** On AWS, create a free **S3 Gateway VPC
+   Endpoint** (`com.amazonaws.<region>.s3`) and attach it to **every route table** used by subnets that
+   run platform or worker instances—especially **private subnets** whose default route is a NAT Gateway.
+   If a private subnet's route table is missing from the gateway endpoint, every payload `PUT` and `GET`
+   traverses the NAT Gateway and incurs per-GB NAT data-processing charges.
+
+:::tip[Tuning the offload threshold]
+Once `FC_PAYLOAD_TABLE_WRITES=true` is on, payloads are already stored once as text instead of copied into
+`msg_events_read` and every dispatch job. At high volume, raising `FC_PAYLOAD_OFFLOAD_MIN_BYTES` above the
+5 KiB default (for example to 32 KiB or 64 KiB) keeps frequent small-to-medium payloads in PostgreSQL with
+zero S3 requests while still offloading large documents to S3.
+:::
 
 A `file://` store is cleaned by the partition manager's daily pass, after the same period, and the process that
 runs the partition manager must see the same directory as the processes that write payloads.
@@ -254,14 +284,19 @@ cannot carry `pool_max_conns`, so the default applies; prefer a full URL where p
 
 Storage is dominated by the partitioned tables. Per event, roughly:
 
-- the event row and its read-projection row, each with the payload;
-- per matching subscription, one dispatch job (with its own copy of the payload), one projection row
-  (without it), and one attempt row per delivery attempt, each holding up to 64 KiB of the
-  consumer's response body.
+- **Without `FC_PAYLOAD_TABLE_WRITES`:** the event row (`msg_events.data`), its read-projection row
+  (`msg_events_read.data`), and one copy per matching subscription on `msg_dispatch_jobs.payload` —
+  `(2 + N)` copies of the payload, plus non-payload columns, indexes, and one `msg_dispatch_job_attempts`
+  row per delivery attempt (holding up to 64 KiB of consumer response body).
+- **With `FC_PAYLOAD_TABLE_WRITES=true`:** one copy of the payload in `msg_payloads` (PostgreSQL `pglz`/LZ4
+  compressed inline when ≤ `FC_PAYLOAD_OFFLOAD_MIN_BYTES`, or ~200 bytes for the row and primary key when
+  offloaded to S3), plus roughly **4–6 KiB** of non-payload rows and indexes per event with one
+  subscription (`msg_events`, `msg_events_read`, `msg_dispatch_jobs`, `msg_dispatch_jobs_read`,
+  `msg_dispatch_job_attempts` and their indexes).
 
-Multiply by daily volume and by the retention plus a month, then add indexes (budget at least as much
-again for the busy tables) and headroom for autovacuum. Measure on real traffic early: payload sizes
-and consumer response bodies vary more than anything else.
+Multiply by daily volume and by the retention plus up to a month (up to 120 days at the default 90-day
+monthly retention), then leave headroom for autovacuum and WAL. Measure on real traffic early: payload
+sizes, subscription fan-out, and consumer response bodies vary more than anything else.
 
 The write load is mostly inserts plus a few status updates per job. Dispatch-job status changes and
 the Postgres broker's queue rows churn the most; keep autovacuum on (the default) and watch dead-tuple

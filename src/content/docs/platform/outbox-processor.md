@@ -296,13 +296,17 @@ migrations create the table: those use a plain `CREATE TABLE`, and a poller star
 application can create the table first, so the application's first migration then fails with "already
 exists". With `false` the poller runs no DDL and waits for the table to appear.
 
-**Request size.** `--max-request-bytes` (`FC_OUTBOX_MAX_REQUEST_BYTES`, default 8 MiB) caps the body of
-one request. The ungrouped rows of a type in a claim are sent in requests cut at the batch size or this
-many bytes, one after another; a grouped row is always sent alone. Keep it at or under half the
-platform's `FC_INGEST_BATCH_MAX_BYTES` (16 MiB by default), and raise the platform's cap first. If the
-platform answers `413` to a request of several rows, the relay splits it in two and sends the halves in
-order. A `413` on a single row is a refusal (`PAYLOAD_TOO_LARGE`): the row is kept and its group blocked,
-because the platform will never take it.
+**Request size and group batching.** `--max-request-bytes` (`FC_OUTBOX_MAX_REQUEST_BYTES`, default 8 MiB)
+caps the body of one request. Ungrouped rows of a type are sent in requests cut at the batch size or this
+many bytes, one after another. Grouped rows are dispatched in **cross-group head-of-line waves**: the
+head row of each distinct ready message group of the same type is packed into one batch request (cut by
+the same batch size and byte limits), while a group's next row is never sent until its predecessor
+succeeds. Keep `FC_OUTBOX_MAX_REQUEST_BYTES` at or under half the platform's `FC_INGEST_BATCH_MAX_BYTES`
+(16 MiB by default), and raise the platform's cap first. If the platform answers `413` to a request of
+several rows—or a whole-request `400` or `403` to a grouped wave—the relay splits it in two and sends the
+halves in order, isolating any single bad or oversized row without blocking unrelated groups. A `413` on a
+single row is a refusal (`PAYLOAD_TOO_LARGE`): the row is kept and its group blocked, because the platform
+will never take it.
 
 ## Tunables
 
