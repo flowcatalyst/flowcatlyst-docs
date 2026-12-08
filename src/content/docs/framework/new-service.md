@@ -127,7 +127,7 @@ web/openapi.json   the committed OpenAPI document, checked in tests
 **Go service (default):**
 
 ```sh
-go run github.com/flowcatalyst/framework/go/fwcli/cmd/fw@v0.4.0 new ~/src/work-orders \
+go run github.com/flowcatalyst/framework/go/fwcli/cmd/fw@v0.5.0 new ~/src/work-orders \
   --module example.com/acme/work-orders --app work-orders --title "Work Orders" \
   --aggregate work-order --plural work-orders
 ```
@@ -135,7 +135,7 @@ go run github.com/flowcatalyst/framework/go/fwcli/cmd/fw@v0.4.0 new ~/src/work-o
 **Java service (`--lang java`):**
 
 ```sh
-go run github.com/flowcatalyst/framework/go/fwcli/cmd/fw@v0.4.0 new ~/src/work-orders \
+go run github.com/flowcatalyst/framework/go/fwcli/cmd/fw@v0.5.0 new ~/src/work-orders \
   --lang java --group com.acme.workorders --app work-orders --title "Work Orders" \
   --aggregate work-order --plural work-orders
 ```
@@ -143,7 +143,7 @@ go run github.com/flowcatalyst/framework/go/fwcli/cmd/fw@v0.4.0 new ~/src/work-o
 **Rust service (`--lang rust`):**
 
 ```sh
-go run github.com/flowcatalyst/framework/go/fwcli/cmd/fw@v0.4.0 new ~/src/work-orders \
+go run github.com/flowcatalyst/framework/go/fwcli/cmd/fw@v0.5.0 new ~/src/work-orders \
   --lang rust --app work-orders --title "Work Orders" \
   --aggregate work-order --plural work-orders
 ```
@@ -237,7 +237,7 @@ deploy runs `<app> sync`. The list and the setting each value fills are in
 
 The skills in `.agents/skills/` and `.claude/skills/` describe the framework version in `go.mod`,
 `pom.xml`, or `Cargo.toml`. After moving to a new version, run the matching `fw`'s `fw skills update`
-(`go run github.com/flowcatalyst/framework/go/fwcli/cmd/fw@v0.4.0 skills update`). It:
+(`go run github.com/flowcatalyst/framework/go/fwcli/cmd/fw@v0.5.0 skills update`). It:
 
 - replaces every `flowcatalyst-*` folder;
 - removes the ones that version no longer has;

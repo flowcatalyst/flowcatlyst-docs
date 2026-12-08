@@ -10,7 +10,7 @@ sources:
   - "fw:scripts/release-rust.sh"
   - "fw:docs/contracts/go-build.md"
   - "fw:docs/contracts/rust-build.md"
-  - "fw: git tags v0.1.0 to v0.7.0, go/v0.1.0 to go/v0.8.1, go/flowcatalyst/v0.1.0 to go/flowcatalyst/v0.6.0, go/ui/v0.1.0 to go/ui/v0.10.0, go/ui/fwui/v0.1.0 to go/ui/fwui/v0.4.0, go/fwcli/v0.1.0 to go/fwcli/v0.4.0, rust-v0.1.0"
+  - "fw: git tags v0.1.0 to v0.7.0, go/v0.1.0 to go/v0.8.1, go/flowcatalyst/v0.1.0 to go/flowcatalyst/v0.6.0, go/ui/v0.1.0 to go/ui/v0.10.0, go/ui/fwui/v0.1.0 to go/ui/fwui/v0.4.0, go/fwcli/v0.1.0 to go/fwcli/v0.5.0, rust-v0.1.0"
   - "fw:rust/Cargo.toml"
 ---
 
@@ -26,7 +26,7 @@ capabilities are built in each peer implementation, and the current known limits
 | Go server-rendered UI (`github.com/flowcatalyst/framework/go/ui`) | **go/ui/v0.10.0** | Go module proxy |
 | Go platform integration (`github.com/flowcatalyst/framework/go/flowcatalyst`) | **go/flowcatalyst/v0.6.0** | Go module proxy |
 | Go server-rendered UI wiring (`github.com/flowcatalyst/framework/go/ui/fwui`) | **go/ui/fwui/v0.4.0** | Go module proxy |
-| `fw`, the application template and skills CLI (`github.com/flowcatalyst/framework/go/fwcli`) | **go/fwcli/v0.4.0** | Go module proxy (scaffolds Go, Java and Rust services via `fw new [--lang go\|java\|rust]`) |
+| `fw`, the application template and skills CLI (`github.com/flowcatalyst/framework/go/fwcli`) | **go/fwcli/v0.5.0** | Go module proxy (scaffolds Go, Java and Rust services via `fw new [--lang go\|java\|rust]`) |
 | Rust framework crates (30 workspace crates `rust/crates/fw-*`, plus `cargo-fw`) | **rust-v0.1.0** | Git tags `rust-vX.Y.Z` on `https://github.com/flowcatalyst/framework` (not on crates.io) |
 
 Use Java `v0.1.1` or later (**do not use `v0.1.0`**: its upload is incomplete). From `v0.4.0`, Java
@@ -92,7 +92,7 @@ tokens & themes, tracing, data protection, MCP tools, long-running operations, c
 | Application's own copy of the server-rendered kit (`look.Look`) | Built | **Not built** | **Not built** |
 | Server-rendered UI (templ / JTE / Rust `fw-ui` and Datastar) with design tokens & per-client themes | Built (`go/ui`, `go/ui/fwui`), optional | Built (`framework-ui`), optional | Built (`fw-ui`: 100 components / 382 fixtures, Datastar SSE, 164 design tokens & themes, `PushLive`), optional |
 | i18n for server-rendered pages | Built (`go/ui/i18n`) | Built (`framework-ui`) | Built (`fw-i18n`) |
-| Service scaffolding (`fw new`) and coding-agent skills | Built (`fw new`, `go/fwcli/v0.4.0`; 17 skills) | Built (`fw new --lang java`, `go/fwcli/v0.4.0`; 17 skills) | Built (`fw new --lang rust`; 17 skills) |
+| Service scaffolding (`fw new`) and coding-agent skills | Built (`fw new`, `go/fwcli/v0.5.0`; 17 skills) | Built (`fw new --lang java`, `go/fwcli/v0.5.0`; 17 skills) | Built (`fw new --lang rust`; 17 skills) |
 | Test fixtures & browser end-to-end kit | Built (`go/fwtest`; zero Docker) | Built (`framework-testing` plain JAR; zero Docker) | Built (`fw-test`: per-test PostgreSQL 18 + Redis via URL or Testcontainers) |
 
 Server-rendered pages (templ on Go, JTE on Java, `fw-ui` on Rust, all with Datastar) are the default
