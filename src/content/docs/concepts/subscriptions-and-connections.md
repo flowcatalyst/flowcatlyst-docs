@@ -13,8 +13,8 @@ sources:
   - "go:internal/platform/scheduler/poller.go (PausedConnectionCache)"
   - "go:internal/platform/dispatchjob/claim.go"
   - "go:internal/server/delivery_creds.go"
-  - "go:docs/java-handoff-2026-09-21-code-first-connections.md"
-  - "go:docs/java-handoff-2026-09-22-delivery-credentials.md"
+  - "notes:handoffs/java-handoff-2026-09-21-code-first-connections.md"
+  - "notes:handoffs/java-handoff-2026-09-22-delivery-credentials.md"
   - "go:docs/wire-contract.md (Dispatch-processing delivery request; dispatch-job connection)"
 ---
 

@@ -3,8 +3,8 @@ title: "The router is a poller; a full pool defers instead of blocking the queue
 description: "Why the router polls brokers with passive pools, and why a message for a full pool is deferred with a reservation instead of stopping the whole queue."
 sources:
   - "go:docs/router-architecture.md (sections 1, 2, 3a)"
-  - "go:docs/router-pool-backpressure-plan.md"
-  - "go:docs/java-handoff-2026-09-22-router-hol-deferral.md"
+  - "notes:plans-archive/router-pool-backpressure-plan.md"
+  - "notes:handoffs/java-handoff-2026-09-22-router-hol-deferral.md"
 ---
 
 ## Status

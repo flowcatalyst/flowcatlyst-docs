@@ -3,7 +3,7 @@ title: "Online schema changes on large tables"
 description: "Migrations that touch tables which grow with traffic use PostgreSQL's native online techniques (concurrent index builds, NOT VALID constraints, batched backfills, expand and contract) and say what lock they take."
 sources:
   - "go:docs/large-table-schema-changes.md"
-  - "go:docs/db-index-plan.md (section 6)"
+  - "notes:plans-archive/db-index-plan.md (section 6)"
   - "go:scripts/ops/086-dispatch-read-indexes-online.sql"
   - "go:internal/migrate/sql (092 uses a no-transaction migration)"
 ---

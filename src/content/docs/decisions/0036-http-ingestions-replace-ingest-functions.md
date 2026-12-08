@@ -2,7 +2,7 @@
 title: "HTTP ingestions replace ingest functions"
 description: "Functions that only authenticate a POST and create one dispatch job are replaced by HTTP ingestions, which gain content checks, headers, raw delivery and an event target."
 sources:
-  - "go:docs/ingestion-http-and-event-target.md"
+  - "notes:client-specific/ingestion-http-and-event-target.md"
   - "go:internal/platform/ingestion/target.go"
   - "go:internal/platform/ingestion/validate.go"
   - "go:ingestor/ingestor-runtime/src/main/java/io/flowcatalyst/ingestor/runtime/HttpIngest.java"

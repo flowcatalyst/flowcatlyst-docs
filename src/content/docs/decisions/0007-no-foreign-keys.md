@@ -2,8 +2,8 @@
 title: "No foreign keys: invariants live in the domain"
 description: "Referential integrity and delete cascades are enforced by use cases and repositories, not by database foreign keys; the ruling is in force for new work, but the existing constraints have not all been removed."
 sources:
-  - "go:docs/foreign-key-removal-plan.md"
-  - "go:docs/token-claims-followups.md (section 4)"
+  - "notes:plans-archive/foreign-key-removal-plan.md"
+  - "notes:plans-archive/token-claims-followups.md (section 4)"
   - "go:internal/migrate/sql (027, 028 and later tables)"
 ---
 

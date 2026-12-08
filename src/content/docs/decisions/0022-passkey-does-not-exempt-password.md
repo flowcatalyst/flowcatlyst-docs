@@ -2,8 +2,8 @@
 title: "2FA: a passkey does not exempt the password path"
 description: "Why a domain that requires a second factor still challenges password sign-ins from users who also hold a passkey, and how reset treats strong factors."
 sources:
-  - "go:docs/2fa-implementation-plan.md"
-  - "go:docs/auth-hardening-plan.md"
+  - "notes:plans-archive/2fa-implementation-plan.md"
+  - "notes:plans-archive/auth-hardening-plan.md"
 ---
 
 ## Status

@@ -10,7 +10,7 @@ sources:
   - "go:internal/platform/auth/oauthapi/token_apiaccess.go"
   - "go:internal/platform/auth/oauthapi/portal_token.go"
   - "go:internal/platform/auth/oauthapi/userinfo.go"
-  - "go:docs/token-claims-followups.md"
+  - "notes:plans-archive/token-claims-followups.md"
   - "go:docs/wire-contract.md (Authentication; Token spelling; Signing algorithms and keys; Field identity)"
   - "go:docs/jwt-signing-keys.md"
   - "go:internal/platform/fieldidentity/unlock_key.go"

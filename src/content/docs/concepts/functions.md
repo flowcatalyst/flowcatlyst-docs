@@ -4,7 +4,7 @@ description: "First-party code run by the platform: addresses, versions and alia
 sources:
   - "go:docs/published/60-functions.md"
   - "go:docs/function-stability-contract.md (sections 0 to 3)"
-  - "go:docs/function-runtime-decision-2026-10-25.md"
+  - "notes:spikes/function-runtime-decision-2026-10-25.md"
   - "go:docs/function-runtime-deadlines.md"
   - "go:internal/functions/engine/engine.go"
   - "go:internal/functions/runtimes/runtimes.go"

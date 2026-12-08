@@ -23,7 +23,7 @@ sources:
   - "go:internal/server/functions.go"
   - "go:internal/server/envcfg.go"
   - "go:docs/function-runner-plan.md (sections 3 to 8)"
-  - "go:docs/function-runtime-decision-2026-10-25.md"
+  - "notes:spikes/function-runtime-decision-2026-10-25.md"
   - "go:docs/function-runtime-deadlines.md"
   - "go:docs/jvm-functions-in-ingestor.md"
 ---

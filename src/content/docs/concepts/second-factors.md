@@ -2,8 +2,8 @@
 title: "Second factors and password policy"
 description: "TOTP, email PIN, recovery codes and remembered devices; why a passkey does not exempt the password path; password reset, login backoff and the password policy."
 sources:
-  - "go:docs/2fa-implementation-plan.md"
-  - "go:docs/auth-hardening-plan.md"
+  - "notes:plans-archive/2fa-implementation-plan.md"
+  - "notes:plans-archive/auth-hardening-plan.md"
   - "go:docs/environment-variables.md (sections 3, 6 and 8)"
   - "go:internal/platform/auth/login/twofactor_flow.go"
   - "go:internal/platform/auth/login/twofactor.go"

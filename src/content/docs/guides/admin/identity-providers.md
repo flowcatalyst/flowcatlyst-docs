@@ -4,7 +4,7 @@ description: "Register an OIDC identity provider, route email domains to it with
 sources:
   - "go:docs/ui/README.md (Authentication admin A: identity providers and email domains)"
   - "go:docs/published/30-identity-and-access.md"
-  - "go:docs/java-handoff-2026-09-15-idp-mapping-scope.md"
+  - "notes:handoffs/java-handoff-2026-09-15-idp-mapping-scope.md"
   - "go:internal/ui/pages/identity_providers.go"
   - "go:internal/ui/pages/identity_providers_form.go"
   - "go:internal/ui/pages/email_domains_form.go"

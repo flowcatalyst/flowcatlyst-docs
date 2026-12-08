@@ -4,7 +4,7 @@ description: "Why the platform authenticates portal end-users in their own popul
 sources:
   - "go:docs/portal-identity-plan.md"
   - "go:docs/published/40-portal-users.md"
-  - "go:docs/portal-apps-reimplementation-spec.md"
+  - "notes:plans-archive/portal-apps-reimplementation-spec.md"
 ---
 
 ## Status

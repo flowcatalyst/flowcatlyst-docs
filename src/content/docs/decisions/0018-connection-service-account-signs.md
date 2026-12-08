@@ -2,7 +2,7 @@
 title: "The connection's service account signs deliveries"
 description: "Which service account signs a webhook delivery: the subscription override, then the connection's account, then the application's, and never silently unsigned."
 sources:
-  - "go:docs/java-handoff-2026-09-22-delivery-credentials.md"
+  - "notes:handoffs/java-handoff-2026-09-22-delivery-credentials.md"
   - "go:internal/server/delivery_creds.go"
   - "go:internal/platform/dispatchjob/processing/processing.go"
 ---

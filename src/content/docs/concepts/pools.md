@@ -3,7 +3,7 @@ title: "Dispatch pools and back-pressure"
 description: "Concurrency and rate limits per pool, how a job finds its pool and queue, why one slow consumer cannot starve the others, deferral when a pool is full, and the rate-limiter wait that does not show on the dashboard."
 sources:
   - "go:docs/router-architecture.md (sections 1, 2, 3a, 5, 6)"
-  - "go:docs/java-handoff-2026-09-22-router-hol-deferral.md"
+  - "notes:handoffs/java-handoff-2026-09-22-router-hol-deferral.md"
   - "go:internal/platform/dispatchpool/entity.go"
   - "go:internal/platform/dispatch/document.go"
   - "go:internal/platform/scheduler/poolcode.go"

@@ -6,7 +6,7 @@ sources:
   - "go: git tags (fcdev, typescript-sdk, laravel-sdk, java-sdk, go-sdk, ingestor, clients/fn-go, fn-ts-sdk, field-*)"
   - "go:.github/workflows/"
   - "go:docs/push-gateway-spec.md (Build status)"
-  - "go:docs/function-runtime-decision-2026-10-25.md"
+  - "notes:spikes/function-runtime-decision-2026-10-25.md"
   - "go:docs/function-stability-contract.md"
   - "go:docs/published/60-functions.md"
   - "go:docs/published/80-ingestion.md"

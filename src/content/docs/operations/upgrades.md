@@ -8,7 +8,7 @@ sources:
   - "go:docs/releasing.md (Published artifacts; Java SDK (GitHub Packages))"
   - "go:docs/releasing.md"
   - "go:docs/wire-contract.md (What counts as a breaking change, How it's enforced)"
-  - "go:docs/production-deploy-checklist-2026-10.md (pattern only)"
+  - "notes:client-specific/production-deploy-checklist-2026-10.md (pattern only)"
   - "go:docs/large-table-schema-changes.md (expand and contract)"
   - "go:internal/migrate/migrate.go"
   - "go:ingestor/README.md (Contract version 2)"

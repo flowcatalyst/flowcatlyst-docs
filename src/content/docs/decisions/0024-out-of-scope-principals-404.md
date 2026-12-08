@@ -2,7 +2,7 @@
 title: "Out-of-scope principals answer 404"
 description: "Why reading a principal by id applies the same visibility rule as the list, and returns the same not-found a missing id would."
 sources:
-  - "go:docs/java-handoff-2026-11-06-principal-by-id-scope.md"
+  - "notes:handoffs/java-handoff-2026-11-06-principal-by-id-scope.md"
   - "go:internal/platform/principal/api/api.go (PrincipalVisible)"
 ---
 

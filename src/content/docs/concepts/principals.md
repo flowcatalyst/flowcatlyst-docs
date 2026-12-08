@@ -3,7 +3,7 @@ title: "Principals: users, service accounts and OAuth clients"
 description: "The kinds of principal, the home client, prn_ and sac_ ids, OAuth clients, developer self-service credentials, and users and invitations managed by an application."
 sources:
   - "go:docs/published/30-identity-and-access.md"
-  - "go:docs/java-sdk-invitation-handover.md"
+  - "notes:handoffs/java-sdk-invitation-handover.md"
   - "go:docs/wire-contract.md (Application admin, Principals by id)"
   - "go:internal/platform/principal/entity.go"
   - "go:internal/platform/principal/last_admin.go"

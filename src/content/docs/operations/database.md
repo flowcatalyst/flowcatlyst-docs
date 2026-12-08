@@ -5,7 +5,7 @@ sources:
   - "go:internal/migrate/migrate.go"
   - "go:docs/migration-bootstrap.md"
   - "go:docs/large-table-schema-changes.md"
-  - "go:docs/db-index-plan.md (section 6, rollout notes)"
+  - "notes:plans-archive/db-index-plan.md (section 6, rollout notes)"
   - "go:scripts/ops/086-dispatch-read-indexes-online.sql"
   - "go:scripts/ops/109-dispatch-group-per-subscription.sql"
   - "go:internal/migrate/sql/019_partition_messaging_tables.sql (initial partitions)"

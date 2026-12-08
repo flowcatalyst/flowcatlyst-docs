@@ -3,9 +3,9 @@ title: "Go for the platform"
 description: "The platform is written in Go, chosen over Rust, Java and TypeScript for readability by the people who maintain it, a small dependency graph and sufficient speed."
 sources:
   - "go:docs/router-implementation-comparison.md"
-  - "go:docs/identity-go-vs-rust-2026-10-19.md"
-  - "go:docs/typescript-platform-blueprint.md"
-  - "go:docs/function-runtime-decision-2026-10-25.md"
+  - "notes:spikes/identity-go-vs-rust-2026-10-19.md"
+  - "notes:plans-archive/typescript-platform-blueprint.md"
+  - "notes:spikes/function-runtime-decision-2026-10-25.md"
 ---
 
 ## Status

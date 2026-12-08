@@ -2,7 +2,7 @@
 title: "JavaScript deadlines without a runtime-wide interrupt cost"
 description: "Platform-written JavaScript engine stops runaway calls itself, with a host watchdog behind it, while author-compiled Wasm keeps externally enforced deadlines."
 sources:
-  - "go:docs/function-runtime-decision-2026-10-25.md"
+  - "notes:spikes/function-runtime-decision-2026-10-25.md"
   - "go:docs/function-runtime-deadlines.md"
   - "go:internal/functions/engine/engine.go"
   - "go:internal/functions/engine/cooperative_test.go"

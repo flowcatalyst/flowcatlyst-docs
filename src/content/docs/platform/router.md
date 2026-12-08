@@ -4,7 +4,7 @@ description: "A poller, not a server: the manager and its consumers, passive poo
 sources:
   - "go:docs/router-architecture.md"
   - "go:internal/router/pool_handback_gate.go"
-  - "go:docs/java-handoff-2026-09-22-router-hol-deferral.md"
+  - "notes:handoffs/java-handoff-2026-09-22-router-hol-deferral.md"
   - "go:internal/router/server.go"
   - "go:internal/router/manager.go"
   - "go:internal/router/pool.go"

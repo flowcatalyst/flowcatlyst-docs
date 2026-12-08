@@ -5,7 +5,7 @@ sources:
   - "go:docs/published/30-identity-and-access.md"
   - "go:docs/wire-contract.md (SDK sync: roles)"
   - "go:docs/portal-apps-and-access-gate.md (section 3)"
-  - "go:docs/token-claims-followups.md (section 4)"
+  - "notes:plans-archive/token-claims-followups.md (section 4)"
   - "go:clients/laravel-sdk/README.md (Checking permissions, Declaring and syncing roles and permissions)"
   - "go:internal/platform/role/entity.go"
   - "go:internal/platform/role/name.go"

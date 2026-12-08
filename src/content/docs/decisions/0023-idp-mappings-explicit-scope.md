@@ -2,7 +2,7 @@
 title: "IdP domain mappings need an explicit scope"
 description: "Why creating an identity provider with email domains requires an explicit ANCHOR or CLIENT mapping scope, with no fall-through."
 sources:
-  - "go:docs/java-handoff-2026-09-15-idp-mapping-scope.md"
+  - "notes:handoffs/java-handoff-2026-09-15-idp-mapping-scope.md"
   - "go:internal/platform/identityprovider/operations/create.go"
 ---
 

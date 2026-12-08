@@ -5,7 +5,7 @@ sources:
   - "go:docs/oidc-client-credentials-spec.md"
   - "go:docs/published/30-identity-and-access.md"
   - "go:docs/oidc-security-audit.md"
-  - "go:docs/java-handoff-2026-09-15-idp-mapping-scope.md"
+  - "notes:handoffs/java-handoff-2026-09-15-idp-mapping-scope.md"
   - "go:docs/environment-variables.md (sections 3 and 8)"
   - "go:internal/platform/auth/login/endpoint.go"
   - "go:internal/platform/auth/bridge/login_endpoint.go"

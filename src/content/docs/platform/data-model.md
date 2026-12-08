@@ -16,8 +16,8 @@ sources:
   - "go:internal/platform/dispatchjob/lifecycle.go"
   - "go:docs/migration-bootstrap.md"
   - "go:docs/large-table-schema-changes.md"
-  - "go:docs/foreign-key-removal-plan.md"
-  - "go:docs/db-index-plan.md"
+  - "notes:plans-archive/foreign-key-removal-plan.md"
+  - "notes:plans-archive/db-index-plan.md"
   - "go:docs/sqlc.md"
 ---
 

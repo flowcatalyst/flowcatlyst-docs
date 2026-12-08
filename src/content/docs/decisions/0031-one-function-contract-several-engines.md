@@ -2,8 +2,8 @@
 title: "One function contract, several engines"
 description: "The function contract stays fixed while the engine behind a runner can change: wazero for development, a faster engine for deployment, and a V8 runtime only for functions that need it."
 sources:
-  - "go:docs/function-runtime-decision-2026-10-25.md"
-  - "go:docs/function-runtime-decision-2026-10-25.md"
+  - "notes:spikes/function-runtime-decision-2026-10-25.md"
+  - "notes:spikes/function-runtime-decision-2026-10-25.md"
   - "go:internal/platform/function/entity.go"
   - "go:internal/platform/function/operations/alias.go"
   - "go:internal/platform/function/operations/publish.go"

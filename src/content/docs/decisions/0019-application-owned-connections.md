@@ -2,7 +2,7 @@
 title: "Application-owned connections and code-first sync by code"
 description: "Connections and subscriptions gain an owning application and a source, so an application can define them in code and refer to them by stable code rather than per-environment ids."
 sources:
-  - "go:docs/java-handoff-2026-09-21-code-first-connections.md"
+  - "notes:handoffs/java-handoff-2026-09-21-code-first-connections.md"
   - "go:docs/wire-contract.md"
 ---
 

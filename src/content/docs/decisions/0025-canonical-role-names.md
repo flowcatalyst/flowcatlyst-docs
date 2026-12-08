@@ -4,7 +4,7 @@ description: "Role names have the shape application:role, are validated at write
 sources:
   - "go:docs/wire-contract.md (SDK sync: roles)"
   - "go:internal/platform/role/name.go"
-  - "go:docs/token-claims-followups.md (section 4)"
+  - "notes:plans-archive/token-claims-followups.md (section 4)"
 ---
 
 ## Status

@@ -2,7 +2,7 @@
 title: "Tokens: the id_token is an assertion, the access token is a credential"
 description: "Why an interactive login yields an authority-free access token by default, and how apiAccess opts a client into an authority-bearing one."
 sources:
-  - "go:docs/token-claims-followups.md"
+  - "notes:plans-archive/token-claims-followups.md"
   - "go:docs/published/30-identity-and-access.md"
   - "go:internal/platform/auth/oauthapi/token_apiaccess.go"
 ---

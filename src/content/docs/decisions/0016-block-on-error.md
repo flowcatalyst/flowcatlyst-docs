@@ -3,7 +3,7 @@ title: "BLOCK_ON_ERROR: the router ACKs untried siblings and the platform owns t
 description: "Why a blocked ordered group acknowledges its untried messages off the queue, and why the platform, not the broker, decides when they run again."
 sources:
   - "go:docs/router-architecture.md (section 4)"
-  - "go:docs/owner-rulings-todo.md (A-01)"
+  - "notes:plans-archive/owner-rulings-todo.md (A-01)"
   - "go:internal/platform/dispatchjob/group_hold.go"
   - "go:internal/platform/dispatchjob/settled/settled.go"
 ---

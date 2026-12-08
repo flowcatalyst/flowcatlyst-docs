@@ -3,7 +3,7 @@ title: "The console moves to templ and Datastar; the SPA is frozen"
 description: "Why the platform's admin console is server-rendered with templ and Datastar, and the old single-page application accepts only fixes."
 sources:
   - "go:internal/consoleredirect/consoleredirect.go"
-  - "go:docs/ui-templ-migration-plan.md"
+  - "notes:plans-archive/ui-templ-migration-plan.md"
   - "go:docs/ui/README.md"
   - "go:internal/consoleredirect/consoleredirect.go"
 ---

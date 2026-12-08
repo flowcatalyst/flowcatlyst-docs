@@ -23,7 +23,7 @@ sources:
   - "go:docs/published/80-ingestion.md"
   - "go:docs/push-gateway-spec.md (build status, sections 1 and 2)"
   - "go:docs/ingestion-design.md (section 1)"
-  - "go:docs/java-handoff-2026-09-22-delivery-credentials.md"
+  - "notes:handoffs/java-handoff-2026-09-22-delivery-credentials.md"
   - "go:ingestor/README.md"
   - "go:Dockerfile"
   - "go:ingestor/Dockerfile"

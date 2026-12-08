@@ -4,7 +4,7 @@ description: "An application's footprint, application or integration, the applic
 sources:
   - "go:internal/platform/application/api/api.go (getServiceAccount)"
   - "go:docs/published/50-applications-and-integration.md"
-  - "go:docs/java-handoff-2026-09-21-code-first-connections.md (vocabulary)"
+  - "notes:handoffs/java-handoff-2026-09-21-code-first-connections.md (vocabulary)"
   - "go:docs/wire-contract.md (Application admin, SDK sync: roles)"
   - "go:internal/platform/application/entity.go"
   - "go:internal/platform/application/client_config.go"

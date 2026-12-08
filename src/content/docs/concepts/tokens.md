@@ -4,7 +4,7 @@ description: "The id_token as an assertion to the application, the access token 
 sources:
   - "go:docs/jwt-signing-keys.md"
   - "go:internal/platform/auth/signingkeys/"
-  - "go:docs/token-claims-followups.md"
+  - "notes:plans-archive/token-claims-followups.md"
   - "go:docs/published/30-identity-and-access.md"
   - "go:docs/wire-contract.md (Authentication)"
   - "go:docs/environment-variables.md (token lifetimes)"
