@@ -1,9 +1,9 @@
 {
   "platform": {
     "fcdev": {
-      "version": "0.39.0",
-      "tag": "fcdev/v0.39.0",
-      "date": "2026-12-07"
+      "version": "0.40.0",
+      "tag": "fcdev/v0.40.0",
+      "date": "2026-12-08"
     },
     "ingestor": {
       "version": "0.3.0",
@@ -11,24 +11,24 @@
       "date": "2026-11-16"
     },
     "go-sdk": {
-      "version": "0.8.0",
-      "tag": "go-sdk/v0.8.0",
-      "date": "2026-12-02"
+      "version": "0.9.0",
+      "tag": "go-sdk/v0.9.0",
+      "date": "2026-12-08"
     },
     "typescript-sdk": {
-      "version": "0.30.0",
-      "tag": "typescript-sdk/v0.30.0",
-      "date": "2026-12-02"
+      "version": "0.31.0",
+      "tag": "typescript-sdk/v0.31.0",
+      "date": "2026-12-08"
     },
     "laravel-sdk": {
-      "version": "0.28.0",
-      "tag": "laravel-sdk/v0.28.0",
-      "date": "2026-12-02"
+      "version": "0.29.0",
+      "tag": "laravel-sdk/v0.29.0",
+      "date": "2026-12-08"
     },
     "java-sdk": {
-      "version": "0.0.39",
-      "tag": "java-sdk/v0.0.39",
-      "date": "2026-12-02"
+      "version": "0.1.0",
+      "tag": "java-sdk/v0.1.0",
+      "date": "2026-12-08"
     },
     "fn-go": {
       "version": "0.5.0",
@@ -93,9 +93,9 @@
       "date": "2026-12-08"
     },
     "go-fwcli": {
-      "version": "0.4.0",
-      "tag": "go/fwcli/v0.4.0",
-      "date": "2026-12-06"
+      "version": "0.5.0",
+      "tag": "go/fwcli/v0.5.0",
+      "date": "2026-12-08"
     },
     "rust": {
       "version": "0.1.0",

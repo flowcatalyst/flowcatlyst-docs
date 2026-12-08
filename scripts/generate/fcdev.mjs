@@ -36,6 +36,10 @@ const defaultText = (f) => {
 	return f.default === '' ? '' : portable(f.default);
 };
 
+function escapeLocalUrls(s) {
+	return String(s).replace(/(^|[^`])(https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?[^\s,)'"]*)/g, '$1`$2`');
+}
+
 function flagTable(flags) {
 	const rows = flags
 		.filter((f) => !f.hidden)
@@ -44,7 +48,7 @@ function flagTable(flags) {
 			code(`--${f.name}`) + (f.shorthand ? ` (${code(`-${f.shorthand}`)})` : ''),
 			f.type === 'bool' ? 'bool' : f.type,
 			defaultText(f) ? code(defaultText(f)) : '',
-			f.usage,
+			escapeLocalUrls(f.usage),
 		]);
 	return table(['Flag', 'Type', 'Default', 'Description'], rows);
 }

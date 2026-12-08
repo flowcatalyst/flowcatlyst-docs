@@ -7,11 +7,6 @@ sources:
   - "go:clients/typescript-sdk/src/index.ts"
 ---
 
-:::note[Not released yet]
-The flag client on this page is not in a released version of the SDK yet, and the platform API it calls
-is not in a released platform version (checked 2026-12-07).
-:::
-
 The `flags` namespace exported from `@flowcatalyst/sdk` provides code-first flag declarations, definition sync, ETag/304 snapshot caching, delegated client overrides, and the deterministic in-memory evaluator pinned to the shared FlowCatalyst conformance vectors.
 
 ## Declare flags

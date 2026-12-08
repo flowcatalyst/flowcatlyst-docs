@@ -8,12 +8,6 @@ sources:
   - "go:internal/platform/seed/permissions.go"
 ---
 
-:::note[Not released yet]
-The console pages and the API on this page are not in a released platform version yet (checked
-2026-12-07). A service on the application framework can run flags today without the platform, with the
-`database` or `redis` driver of the [feature flags module](/framework/core/feature-flags/) and its own admin section.
-:::
-
 Feature flags are defined in code and synced by each application, then operated at run time in the
 FlowCatalyst console. Every mutation increments the application's flag revision, records an audit
 entry, and pushes a wake-up event over `LISTEN`/`NOTIFY` and SSE so connected instances update

@@ -8,13 +8,6 @@ sources:
   - "fw:go/flowcatalyst/platformflags.go"
 ---
 
-:::note[Not released yet on the platform]
-The platform's flag store, its API and the console pages are not in a released platform version yet,
-and neither are the flag clients of the Go, TypeScript and PHP SDKs (checked 2026-12-07). The
-application framework's [feature flags module](/framework/core/feature-flags/) is released and runs without the platform on its `database` or `redis`
-driver.
-:::
-
 A **feature flag** decides whether a capability or a named behaviour variant is active for a given
 evaluation context (client, principal, tier, roles or domain attributes) while an application runs.
 Use flags for release gates, operational kill switches, gradual tenant or user rollouts, and small

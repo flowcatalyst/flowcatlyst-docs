@@ -26,13 +26,13 @@ sources:
 import { TabItem } from '@astrojs/starlight/components';
 import LangTabs from '../../../../components/LangTabs.astro';
 
-:::note[Released, except the platform's side]
-The flags module, its `memory`, `database` and `redis` drivers and the admin section are released: in Go
-in `go/v0.5.0` and later, in Java in `v0.4.0` and later, and in Rust via `fw-flags` (`MemoryFlagStore`,
-`PostgresFlagStore`, `RedisFlagStore`) and `fw-admin` (`register_flags_section`). The `platform` driver is
-released in Go (`go/flowcatalyst/v0.4.0`) and Java (`v0.4.0`), but the platform API it calls is not in a
-released platform version yet (checked 2026-12-07), and the Rust `platform` driver is not yet built. Until
-it is, run flags on the database or Redis driver.
+:::note[Driver availability across languages]
+The flags module, its `memory`, `database` and `redis` drivers and the admin section are released in Go
+(`go/v0.5.0`+), Java (`v0.4.0`+), and Rust (`rust-v0.1.0` via `fw-flags` and `fw-admin`). The `platform`
+driver (`PlatformFlags`) is released in Go (`go/flowcatalyst/v0.4.0`+) and Java (`v0.4.0`+) against
+FlowCatalyst `v0.40.0`+. In Rust, `fw-flowcatalyst` syncs flag definitions (`Category::Flags`), while
+the `platform` snapshot/watch runtime driver is not built yet — use `PostgresFlagStore` or
+`RedisFlagStore` for Rust services in the meantime.
 :::
 
 A new routing engine is ready, but you want to switch it on for one pilot client first, then for a

@@ -8,11 +8,6 @@ sources:
   - "go:pkg/fcsdk/client/client.go"
 ---
 
-:::note[Not released yet]
-The flag client on this page is not in a released version of the SDK yet, and the platform API it calls
-is not in a released platform version (checked 2026-12-07).
-:::
-
 The Go SDK provides two surfaces for FlowCatalyst feature flags:
 
 1. **Definition sync (`pkg/fcsdk/sync`):** declare `BOOL` and closed `ENUM` flags alongside roles, event types and subscriptions in a `sync.DefinitionSet`.
