@@ -52,6 +52,10 @@ refused. **ML-DSA-65 tokens are refused**: a client that signs in a Laravel appl
 or `EdDSA` as its ID-token algorithm. Field-worker tokens stay RS256 only
 ([Field](/sdks/php/field/)).
 
+:::note[Not released yet]
+On the development line the Laravel verifiers (`JwtSignature`) can verify ML-DSA-65, but only where PHP's OpenSSL extension can: the SDK calls `openssl_verify` with a SubjectPublicKeyInfo built from the JWK's 1952-byte `pub`, and has no pure-PHP implementation. Tested: PHP 8.4.28 and 8.6.0 with OpenSSL 4.1.0 verify the shared test vector; PHP 8.2.35 and 8.3.36 with OpenSSL 4.0.3 cannot. A runtime probe (`JwtSignature::mlDsaSupported()`) decides; where it fails the token is refused and a warning names what is missing. Every other algorithm (HS*, ES*, PS*, `none`, ML-DSA-44, ML-DSA-87) is refused. The SDK supports PHP ^8.1, so an OAuth client whose tokens a Laravel application verifies must stay on `RS256` (or `EdDSA`) unless every deployment runs a PHP that passes the probe. This is not in a released version yet (checked 2026-12-03).
+:::
+
 ## Install
 
 The SDK is developed in the platform mono-repo under `clients/laravel-sdk`. Each release is split to

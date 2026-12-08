@@ -564,6 +564,10 @@ headers, _ := tt.FieldRequest(provider, device, "POST", "/api/echo", auth.FieldP
 // (set LinkedPrincipalID to mint the linked_principal_id claim; it grants nothing)
 ```
 
+:::note[Not released yet]
+On the development line the field-token verification accepts `ML-DSA-65` as well as RS256 (the same keys, cache and rules as bearer tokens), where the text above says RS256 only. The platform signs field tokens with RS256 always. In tests, `provider.signWithMlDsa(true)` (Java) or `SignWithMLDSA(true)` (Go, after `EnableMLDSA()`) makes the test provider sign field tokens with its ML-DSA-65 key. This is not in a released version yet (checked 2026-12-03).
+:::
+
 `authtest.Provider.FieldToken(claims)` mints a field access token (RS256, `typ` `fc-field+jwt`, ten minutes, the
 audience set with `FieldAudience`), any claim overridable (a `nil`
 removes it); `FieldTokenFor(device, claims)` also binds it to a device. A device's `Proof(method, url, nonce, token,

@@ -191,6 +191,10 @@ use (`FC_DATABASE_URL`, `DB_*` or `DB_SECRET_ARN`), neither runs migrations, and
 | `fc-server signing-keys expire KID` | Ends a `PENDING` or `RETIRED` key now: it stops verifying on every process within 30 seconds and its private key is erased |
 | `fc-server reencrypt [--dry-run] [--batch-size N]` | Re-encrypts every value stored under `FLOWCATALYST_APP_KEY` with the current key, after a key rotation. Values open with the current key or any in `FLOWCATALYST_APP_KEY_PREVIOUS`. It rewrites row by row with compare-and-set, so it is safe while the platform serves traffic and safe to rerun. `--batch-size` defaults to 500 |
 
+:::note[Not released yet]
+On the development line `fc-server signing-keys rotate --alg ML-DSA-65` refuses unless the deployment sets `FC_JWT_MLDSA_ENABLED=true`; `signing-keys list` still shows ML-DSA-65 rows that already exist. This is not in a released version yet (checked 2026-12-03).
+:::
+
 `reencrypt` exits `0` when done, `1` on an error (rerun to resume), `2` on a usage error and `3` when
 it finished but some values no configured key opens (listed in the log by row, never by value). Run it
 only once every process has been deployed with the new key as current. The signing-key commands

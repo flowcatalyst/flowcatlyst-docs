@@ -84,6 +84,12 @@ days. The routine rotation, an emergency rotation (`fc-server signing-keys list 
 manual procedure for `config` are in the
 [key rotation runbook](/operations/runbooks/key-rotation/#the-jwt-signing-key).
 
+:::note[Not released yet]
+On the development line ML-DSA-65 is off unless the deployment sets `FC_JWT_MLDSA_ENABLED=true` (a boolean, default `false`; set it the same on every process). Off, the keyring holds RS256, EdDSA and HS256 keys only: no ML-DSA-65 key is generated, loaded, published in the JWKS or advertised in discovery, and a configured ML-DSA-65 key (`FC_JWT_MLDSA_KEY_PATH`) is ignored with a startup warning. An ML-DSA-65 row already in `jwt_signing_keys` is left as it is and loads unchanged when the switch is turned on. On, the platform holds an ML-DSA-65 key but signs nothing with it until an OAuth client selects it. Where this page says the keyring holds a key for four algorithms, that is the behaviour with the switch on. This is not in a released version yet (checked 2026-12-03).
+
+With `FC_JWT_KEY_STORE=config`, `FC_JWT_MLDSA_ENABLED` is also what lets a configured ML-DSA-65 key load. Also on the development line, the session cookie is an opaque handle and no key signs it, so session cookies are not RS256 under `config` either.
+:::
+
 ```sh
 # Only for FC_JWT_KEY_STORE=config
 openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out jwt-signing-key.pem
@@ -186,6 +192,15 @@ relying-party ID does not work under another, so choose it before users enrol.
 | `FC_SESSION_COOKIE_SAME_SITE` | `lax` | `lax` is required for SSO redirects; `strict` and `none` (HTTPS only) are accepted |
 | `FC_JWT_KEY_STORE` | `database` with an app key, else `config` | Where the signing keys live; see [the JWT signing key](#the-jwt-signing-key) |
 | `FC_PASSWORD_RESET_REQUIRE_STRONG_FACTOR` | `false` | `true` routes self-service resets of users without TOTP or a passkey to an administrator approval queue |
+
+:::note[Not released yet]
+On the development line the table above changes as follows (checked 2026-12-03).
+
+- `FC_JWT_MLDSA_ENABLED` (default `false`) turns ML-DSA-65 on for the deployment. Off, an OAuth client cannot be set to `ML-DSA-65` (`SIGNING_ALG_NOT_ENABLED`), the console form does not offer it, `fc-server signing-keys rotate --alg ML-DSA-65` refuses, and `FC_JWT_ACCESS_TOKEN_ALG=ML-DSA-65` stops startup. On, nothing is signed with ML-DSA-65 until an OAuth client selects it.
+- `FC_JWT_ACCESS_TOKEN_ALG` accepts `RS256` (default), `EdDSA` and `ML-DSA-65`; any other value stops startup. It is the default for OAuth clients that have not chosen an algorithm (an OAuth client's `access_token_signed_response_alg`, `RS256` or `ML-DSA-65`, overrides it) and for tokens minted with no client in hand. A configured algorithm with no signing key fails token requests with `server_error`; there is no fallback to RS256. Leave it on `RS256`: the `ML-DSA-65` value is for a problem with RSA, not a rollout step. With `FC_JWT_KEY_STORE=config`, a value that no configured key can sign also stops startup.
+- Before an OAuth client opts in to ML-DSA-65, every service that verifies its tokens must be able to verify it, and its request path must carry a token about 4 KB larger. The sizes and limits are on the [tokens concept page](/concepts/tokens/#moving-a-client-to-ml-dsa-65).
+- `OIDC_SESSION_TTL` is the lifetime of the session cookie, which is an opaque handle. Its `iam_sessions` row expires with it and the auth purger sweeps it. Sign-out ends that browser's session row.
+:::
 
 See [tokens](/concepts/tokens/) and [second factors](/concepts/second-factors/).
 

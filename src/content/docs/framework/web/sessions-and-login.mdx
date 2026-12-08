@@ -500,6 +500,7 @@ A service, a script or another application calls your API with a platform access
 any caller that is not a person in a browser.
 
 A request with `Authorization: Bearer <platform access token>` is authenticated by the token, not the cookie: RS256
+(and ML-DSA-65 on the development line, see the note below)
 against the platform's published keys, issuer and audience equal to `auth.issuer`, and `token_use` `api` (a default
 login's identity token is refused). An invalid token is `401` and **never** falls back to the cookie. Any other
 `Authorization` scheme is `401`. When the platform's keys cannot be read the answer is `503 UNAVAILABLE`, so an
@@ -585,6 +586,19 @@ a new read at most once a minute (counting every read), and when no key was ever
 platform is not called again for five seconds. Discovery is refused, and read again on the next try, when its
 `issuer` differs, an endpoint is missing, the token endpoint or keys are off the issuer's origin, or `S256` is not
 offered.
+
+:::note[Not released yet]
+On the development line the id_token verifier and the bearer verifier accept `ML-DSA-65` (post-quantum, FIPS 204, the JWK form of RFC 9964) beside `RS256`, and nothing else; this paragraph and the id_token rule in [Signing in](#signing-in) describe the released RS256-only behaviour (checked 2026-12-03). The changes:
+
+- `alg` is exactly `RS256` or exactly `ML-DSA-65`, decided before any key is looked at. `none`, `HS256`, `EdDSA`, `ES256` and every other value are refused.
+- A token is checked only against a key of its own algorithm: an RSA key for `RS256`, an ML-DSA-65 key for `ML-DSA-65`. A key of the other kind is never tried.
+- An ML-DSA-65 signature is the pure FIPS 204 form with the empty context and decodes to exactly 3309 bytes; any other length is refused as `signature` without calling the verifier. A token of about 5000 characters is inside the 16 384-character limit.
+- Besides RSA keys, `AKP` keys are kept: `alg` exactly `ML-DSA-65`, `use` absent or `sig`, a non-empty `kid`, no `priv` member, and a `pub` of exactly 1952 bytes (base64url, no padding).
+- The platform chooses the algorithm per OAuth client. The framework has no setting for it. ML-DSA-65 tokens exist only when the platform sets `FC_JWT_MLDSA_ENABLED=true` and the client selects the algorithm.
+- The same verification applies to field tokens (RS256 or ML-DSA-65).
+- The test provider (`TestOidcProvider` in Java, `authtest.Provider` in Go) can hold an ML-DSA-65 key beside the RSA one and sign with it: `signWithMlDsa(true)` in Java, `EnableMLDSA()` then `SignWithMLDSA(true)` in Go. The default stays RS256.
+- A platform access token signed with ML-DSA-65 is about 5.5 KiB for a caller with a handful of roles and 8 KiB with forty (RS256: 1.4 KiB and 4 KiB). The Java HTTP server therefore accepts 32 KiB of request line and headers together; the Go server keeps the `net/http` default of 1 MiB. See [HTTP](/framework/web/http/#request-header-size).
+:::
 
 Two Go details, neither visible on the wire: tokens are parsed with `encoding/json/v2`, which refuses a duplicate
 member name (Java keeps the last), so such a token is `malformed` in Go; and the base64url alphabet is checked before

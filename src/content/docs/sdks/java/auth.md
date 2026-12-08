@@ -15,6 +15,10 @@ validate bearer tokens that arrive at your own service; the only verifier in the
 [field-worker tokens](/sdks/java/field/). Use your framework's JWT support, with the platform's JWKS, to
 authenticate incoming users.
 
+:::note[Not released yet]
+The Java SDK README on the development line states that the SDK has no verifier for platform access or ID tokens (only field tokens, which are RS256, and webhook HMAC signatures). A Java application that must verify platform tokens signed with ML-DSA-65 does so with the application framework, which accepts ML-DSA-65. ML-DSA-65 itself is available only when the platform sets `FC_JWT_MLDSA_ENABLED=true`, which is on the development line and not in a released version yet (checked 2026-12-03). See [tokens](/concepts/tokens/#moving-a-client-to-ml-dsa-65).
+:::
+
 ## Client credentials
 
 For a service that acts as itself, with an application's or a developer's service account:

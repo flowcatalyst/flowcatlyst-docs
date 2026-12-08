@@ -1235,6 +1235,16 @@ In Java `Http` (`framework-http`, module id `http`) runs Vert.x 5 on Netty event
 threads for request execution and declares these keys on `HttpSettings`. `http.max-body-bytes` may
 not be negative.
 
+## Request header size
+
+:::note[Not released yet]
+This section is on the development line of the framework and is not in a released version yet (checked 2026-12-03).
+:::
+
+The Java server accepts a request whose request line and headers together are up to 32 KiB (`HttpServer.MAX_REQUEST_HEADER_BYTES`; it is not a setting). Vert.x's own default is 8 KiB. A larger request is refused with `431` by the server itself, before routing, and the connection is closed. The Go server keeps the `net/http` default of 1 MiB (`http.DefaultMaxHeaderBytes`). An application behind either must not count on more than 32 KiB.
+
+The reason is the size of a platform access token signed with ML-DSA-65: about 5.5 KiB for a caller with a handful of roles and 8 KiB with forty, where the same RS256 token is 1.4 KiB and 4 KiB. In front of the application, an AWS Application Load Balancer allows 16 KiB for one header and 64 KiB for all of them, so 32 KiB does not make the application the tighter limit for a single bearer token.
+
 ## Health endpoints
 
 Your orchestrator or load balancer uses two questions: is the process alive (restart it if not), and is it ready

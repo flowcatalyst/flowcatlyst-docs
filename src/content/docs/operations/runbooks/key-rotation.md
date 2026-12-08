@@ -57,6 +57,15 @@ configuration. Each token type is signed as follows:
 
 The keyring always holds a key of every algorithm. Each key goes through four states:
 
+:::note[Not released yet]
+On the development line the table above changes (checked 2026-12-03).
+
+- **ML-DSA-65 is off unless the deployment sets `FC_JWT_MLDSA_ENABLED=true`** (default `false`). Off, the keyring holds RS256, EdDSA and HS256 keys only: no ML-DSA-65 key is generated, loaded, promoted, retired or expired, and an ML-DSA-65 row already in `jwt_signing_keys` is left as it is (it does not sign or verify and is not published; turning the switch on loads it unchanged). `fc-server signing-keys rotate --alg ML-DSA-65` refuses; `signing-keys list` still shows the rows.
+- **ML-DSA-65 signs** the `id_token`s of OAuth clients that choose it (`id_token_signed_response_alg`) and the access tokens of clients that choose it (`access_token_signed_response_alg`), or of every client that has not chosen when `FC_JWT_ACCESS_TOKEN_ALG=ML-DSA-65`. In JOSE it is RFC 9964.
+- **HS256 signs nothing new.** The session cookie is an opaque handle backed by the `iam_sessions` table, so no key signs it. The HS256 key only verifies session cookies issued before the change, which expire within one session lifetime (`OIDC_SESSION_TTL`). It can be retired one session lifetime after every replica runs the new release; retiring it earlier only signs out the sessions of the previous release.
+- **A signing-key rotation no longer affects session cookies**, because a cookie is a handle, not a signed token.
+:::
+
 | State | Signs | Verifies and published | Moves on when |
 |---|---|---|---|
 | `PENDING` | No | Yes | It has been published for the lead time: 24 hours for RS256, EdDSA and ML-DSA-65, so relying parties pick it up from their cached JWKS; 5 minutes for HS256 |
@@ -104,6 +113,16 @@ every RS256 kid. Then move access tokens to EdDSA with `FC_JWT_ACCESS_TOKEN_ALG`
 EdDSA or ML-DSA-65. Client assertions to external identity providers stay RS256 (Microsoft Entra requires it),
 and so do field-worker tokens.
 
+:::note[Not released yet]
+On the development line the procedure for a broken algorithm is different (checked 2026-12-03). EdDSA is not a step towards post-quantum signatures: Ed25519 is as exposed to a quantum computer as RSA. The steps for RSA broken outright:
+
+1. Set `FC_JWT_ACCESS_TOKEN_ALG=ML-DSA-65` and restart, so every access token with no client setting is ML-DSA-65 at once. This needs `FC_JWT_MLDSA_ENABLED=true`; without it startup stops.
+2. Set every OAuth client's `id_token_signed_response_alg` to `ML-DSA-65`, and clear any client's explicit `access_token_signed_response_alg=RS256`.
+3. Run `rotate --immediate` and `expire` for every RS256 kid.
+
+Every service that verifies those tokens must verify ML-DSA-65, or it refuses them. Field tokens and RS256 client assertions to external identity providers cannot move (Microsoft Entra requires RS256). For a key that may have leaked, session cookies are unaffected by the rotation.
+:::
+
 ### First boot of the keyring, and an upgraded deployment
 
 The first API process to start with the keyring adopts the RSA key from configuration
@@ -112,7 +131,7 @@ key, under the `kid` it always had, so outstanding tokens and cached JWKS stay v
 EdDSA and HS256 keys and an ML-DSA-65 key (adopting a configured one if there is one). The adopted key is
 rotated away 90 days later. After that the key in configuration is no longer used, and an expired key is never
 adopted again: remove it from configuration once `signing-keys list` shows it `EXPIRED`.
-`FLOWCATALYST_JWT_PREVIOUS_PUBLIC_KEY` is not used with the keyring.
+`FLOWCATALYST_JWT_PREVIOUS_PUBLIC_KEY` is not used with the keyring. On the development line the ML-DSA-65 key is generated, or a configured one adopted, only with `FC_JWT_MLDSA_ENABLED=true`.
 
 ### `FC_JWT_KEY_STORE=config`: the manual procedure
 

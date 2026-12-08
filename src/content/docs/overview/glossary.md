@@ -266,6 +266,13 @@ A key that ties related messages together, such as an order's id. Messages in th
 delivered first-in, first-out; different groups are delivered in parallel. A message without a
 group is not ordered.
 
+### ML-DSA-65
+A post-quantum signature algorithm (FIPS 204). In JOSE it is RFC 9964: JWS `alg` `ML-DSA-65`, JWK `kty` `AKP`. The platform offers it only when the deployment sets `FC_JWT_MLDSA_ENABLED=true`, and an [OAuth client](#oauth-client) opts in with `id_token_signed_response_alg` or `access_token_signed_response_alg`. A token signed with it is about 4 KB larger than the RS256 form. See [Tokens](/concepts/tokens/#moving-a-client-to-ml-dsa-65).
+
+:::note[Not released yet]
+The deployment switch and the per-client access-token setting are on the development line and are not in a released version yet (checked 2026-12-03).
+:::
+
 ## O
 
 ### OAuth client

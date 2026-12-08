@@ -59,6 +59,14 @@ every SDK wraps. See [call the API](/guides/apps/call-the-api/), [tokens](/conce
 | Ingestions and ingestion sets | Yes |
 | Outbox, use cases, webhook verification, other sync categories, scheduled jobs, push, field, OIDC | **No** |
 
+## Platform token verification
+
+The Python SDK has no verifier for platform access or ID tokens. It obtains tokens (client credentials) and does not verify RS256, EdDSA or ML-DSA-65 tokens.
+
+:::note[Not released yet]
+This statement comes from the Python SDK README on the development line (checked 2026-12-03). It is in the README, not in a released version yet.
+:::
+
 ## A client
 
 ```python

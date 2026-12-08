@@ -211,6 +211,10 @@ It accepts a `token_use` of `api`, `identity` or none. A field token, or any oth
 `IsAnchor()`, `IsService()`, `HasClientAccess(id)`, `HasRole(role)`, `ClientIDs()`, `Roles()` and
 `BearerToken()` (the raw JWT, for forwarding), and the decoded `Claims`.
 
+:::note[Not released yet]
+On the development line `auth.NewTokenValidator` accepts exactly RS256, EdDSA and ML-DSA-65 (FIPS 204; the algorithm also comes from the JWK) and refuses HS*, ES*, PS* and `none` before looking up a key. A token that names a `kid` is verified by that key only. `TokenValidatorConfig.Now` sets the clock, for tests. ML-DSA-65 tokens exist only when the platform sets `FC_JWT_MLDSA_ENABLED=true` and an OAuth client selects the algorithm. This is not in a released version yet (checked 2026-12-03).
+:::
+
 ### `HmacTokenValidator` (HS256)
 
 `auth.NewHmacTokenValidator(secret, issuer, audience)` validates HS256 tokens against a shared secret.

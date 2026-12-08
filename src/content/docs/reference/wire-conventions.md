@@ -122,6 +122,10 @@ Bearer access tokens (JWT, `RS256`, or `EdDSA` when the operator mints them with
 calls; the signing keys are at `/.well-known/jwks.json`. ID tokens use the algorithm of the OAuth client
 (`RS256`, `EdDSA` or `ML-DSA-65`), and session cookies are `HS256`.
 
+:::note[Not released yet]
+On the development line, access tokens follow the OAuth client's `access_token_signed_response_alg` (`RS256` or `ML-DSA-65`) when set, else the platform default `FC_JWT_ACCESS_TOKEN_ALG` (`RS256`, `EdDSA` or `ML-DSA-65`). ML-DSA-65 is available only when the deployment sets `FC_JWT_MLDSA_ENABLED=true` (default `false`); in JOSE it is RFC 9964. The session cookie is an opaque handle kept server-side, not an `HS256` token. See [Tokens](/concepts/tokens/#moving-a-client-to-ml-dsa-65). This is not in a released version yet (checked 2026-12-03).
+:::
+
 **Token spelling.** A signed token must be spelled exactly as RFC 7515 base64url: three segments of the
 URL-safe alphabet, no `=` padding, no `+` or `/`, no whitespace or line break, and the spare low bits of
 each segment's last character zero. Anything else is refused as `invalid_token` (a DPoP proof as

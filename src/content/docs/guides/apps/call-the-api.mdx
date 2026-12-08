@@ -42,6 +42,10 @@ The client may authenticate in the form body (`client_secret_post`) or with HTTP
 (`FC_JWT_ACCESS_TOKEN_TTL_SECS`). There is no refresh token: ask again when it expires. Send it as
 `Authorization: Bearer <token>`.
 
+:::note[Not released yet]
+On the development line the token is RS256 unless the OAuth client has `access_token_signed_response_alg` set to `ML-DSA-65` (or the operator sets `FC_JWT_ACCESS_TOKEN_ALG=ML-DSA-65`), which needs the platform setting `FC_JWT_MLDSA_ENABLED=true`. An ML-DSA-65 token is about 4 KB larger (about 5 KB for one role). If the service account's client opts in, check that every service that verifies its tokens supports ML-DSA-65 and that the request path allows the larger header; see [tokens](/concepts/tokens/#moving-a-client-to-ml-dsa-65). This is not in a released version yet (checked 2026-12-03).
+:::
+
 ## Use an SDK client
 
 The SDK clients fetch the token on first use, cache it, and renew it shortly before it expires.

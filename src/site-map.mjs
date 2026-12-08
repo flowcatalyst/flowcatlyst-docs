@@ -307,7 +307,7 @@ export const sections = [
 			p('operations/monitoring', 'Monitoring and alerting', 'Health endpoints, the metrics port, key metrics and suggested alerts.', ['reference/metrics']),
 			p('operations/ingestor-fleet', 'Running ingestor runtimes', 'Fleet sizing, leases and failover, rolling restarts, extensions and secrets.', ['go:ingestor/README.md']),
 			p('operations/function-runners', 'Running function runners', 'Runner URLs per runtime, scaling and the JVM in the ingestor.', ['go:docs/published/60', 'go:docs/environment-variables.md']),
-			p('operations/security-hardening', 'Security hardening checklist', 'TLS, keys, CORS, CSRF, login backoff, rate limits, the outbound guard and IdP secret rotation.', ['go:docs/oidc-security-audit.md']),
+			p('operations/security-hardening', 'Security hardening checklist', 'TLS, keys, CORS, CSRF, login backoff, rate limits, the outbound guard and IdP secret rotation.', ['go:docs/oidc-security-audit.md'], 'mdx'),
 			p('operations/upgrades', 'Upgrades and compatibility', 'Release cadence per line, wire stability, SDK compatibility and a pre-upgrade checklist.', ['go:docs/releasing.md', 'go:docs/wire-contract.md']),
 			{
 				label: 'Runbooks',

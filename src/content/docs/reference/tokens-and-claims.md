@@ -32,6 +32,10 @@ one to use, read [Tokens: identity and authority](/concepts/tokens/).
 | Timestamps | `exp`, `iat`, `nbf` are Unix seconds (NumericDate), unlike the RFC 3339 strings elsewhere in the API. |
 | `jti` | An untyped TSID on access and field tokens. |
 
+:::note[Not released yet]
+On the development line, access tokens follow the OAuth client's `access_token_signed_response_alg` (`RS256` or `ML-DSA-65`) when it is set, else the platform default `FC_JWT_ACCESS_TOKEN_ALG` (`RS256`, `EdDSA` or `ML-DSA-65`). `ML-DSA-65` (FIPS 204; RFC 9964 in JOSE, JWS `alg` `ML-DSA-65`, JWK `kty` `AKP`) is available only when the deployment sets `FC_JWT_MLDSA_ENABLED=true`, which defaults to `false`. With it off, no ML-DSA-65 key is published, discovery omits the algorithm, and the JWKS has no `AKP` key. An ML-DSA-65 token is about 4 KB larger than the RS256 one (about 5 KB for a caller with one role). The platform accepts RS256, EdDSA and ML-DSA-65 on an API bearer when the algorithm is enabled. Discovery lists the algorithms access tokens can be signed with in `access_token_signing_alg_values_supported`. See [Tokens](/concepts/tokens/#moving-a-client-to-ml-dsa-65) for the sizes, limits and verifier support. These changes are not in a released version yet (checked 2026-12-03).
+:::
+
 An id_token can be signed with the same key as an access token, so the platform API accepts a bearer
 only if its `aud` includes the platform audience and its `token_use` is allowed. An id_token (whose
 `aud` is a relying party) therefore cannot be replayed as an API credential.
@@ -133,6 +137,10 @@ keyring are `RS256` and keep verifying until they expire; with `FC_JWT_KEY_STORE
 `clients`, `roles`, `applications`, `all_applications` and `scope` (granted permissions,
 space-delimited). It has no `aud`. It is for the console and BFF routes; applications should not read it.
 
+:::note[Not released yet]
+On the development line the session cookie (`__Host-fc_session` where it is Secure, `fc_session` otherwise) no longer holds a token. It holds an opaque handle: 32 random bytes, base64url, 43 characters. The platform keeps the session in the `iam_sessions` table, keyed by the SHA-256 of the handle. Sign-out, a password change and session invalidation delete the rows. Session tokens issued before the change keep verifying until they expire, at most one session lifetime (`OIDC_SESSION_TTL`). A handle is never accepted as an API bearer. The claims listed above then describe only those older cookies. This is not in a released version yet (checked 2026-12-03).
+:::
+
 ## Portal tokens
 
 A portal identity is a separate identity plane. Its tokens prove identity and carry no authority.
@@ -186,7 +194,7 @@ HS256 tokens that carry a half-finished sign-in between steps (second-factor cha
 
 ## What a verifier must check
 
-For a platform access token: the signature against the JWKS (matching `kid`, and an `alg` you accept: `RS256`, plus `EdDSA` if the operator mints access tokens with it), `iss`, `aud` including
+For a platform access token: the signature against the JWKS (matching `kid`, and an `alg` you accept: `RS256`, plus `EdDSA` if the operator mints access tokens with it), and on the development line `ML-DSA-65` for an OAuth client that selects it; accept it only if your verifier supports it), `iss`, `aud` including
 your expected audience, `exp`, and `token_use` (accept `api`; refuse `identity` and `field`). For an
 id_token: signature, `iss`, `aud` equal to your `client_id`, `exp`, and the `nonce` you sent; the signature `alg` is whatever the client's `id_token_signed_response_alg` says, so accept that one only.
 For a field token: `typ`, signature, `iss`, `exp` (required), `token_use` `field`, `aud`, no `pcr`,

@@ -168,6 +168,26 @@ framework verify, from their source:
 For other libraries, check the library's own documentation. The signing keys and their rotation are
 an operator matter: see [rotate signing keys](/operations/runbooks/key-rotation/).
 
+:::note[Not released yet]
+The following changes are on the development line and are not in a released version yet (checked 2026-12-03).
+
+**ML-DSA-65 is off unless the platform sets `FC_JWT_MLDSA_ENABLED=true`.** Off, the key set holds no ML-DSA-65 key, discovery does not list it, the console form does not offer it, and setting a client to it is refused with `SIGNING_ALG_NOT_ENABLED`. With it on, RS256 stays the default and each client opts in separately.
+
+**The access-token algorithm is a separate setting.** The client's form and API also have `access_token_signed_response_alg`: `RS256` or `ML-DSA-65`, or unset to follow the platform default. Move a client only after every service that verifies its tokens can verify ML-DSA-65 and its request path carries a token about 4 KB larger (an access token of about 5.5 KB where RS256 is 1.4 KB). See [tokens](/concepts/tokens/#moving-a-client-to-ml-dsa-65) for the sizes and limits.
+
+What the relying parties verify on the development line:
+
+| Relying party | Verifies |
+|---|---|
+| Go SDK | `RS256`, `EdDSA` and `ML-DSA-65`. |
+| TypeScript SDK (Fastify plugin) | `RS256`, `EdDSA`, and `ML-DSA-65` on Node.js 24.7.0 or later with `jose` 6.1.0 or later. Elsewhere an ML-DSA-65 token is refused with an error that names the missing support. |
+| PHP SDK (Laravel bridge) | `RS256` and `EdDSA` (it needs `ext-sodium`). `ML-DSA-65` only where PHP's OpenSSL extension can verify it (tested on PHP 8.4 and later, not 8.2 or 8.3); elsewhere the token is refused and a warning is logged. |
+| Rust SDK (feature `auth`) | `RS256` and `ML-DSA-65`. `EdDSA` is refused. |
+| Application framework, Go (`auth` module) and Java (`framework-auth`) | `RS256` and `ML-DSA-65`. No setting is needed; the platform chooses per OAuth client. |
+
+**Sessions that hold an ML-DSA-65 token.** The TypeScript `CookieSessionStore` throws `SessionCookieTooLargeError` when the cookie's name and value exceed 4096 bytes, and an ML-DSA-65 access token (about 5 KB) never fits. Use `PgSessionStore` or `RedisSessionStore`, which store only `h1:` plus the base64url SHA-256 of the session id.
+:::
+
 ## Protect routes
 
 Browsers and machines authenticate differently, and the guards keep them apart:

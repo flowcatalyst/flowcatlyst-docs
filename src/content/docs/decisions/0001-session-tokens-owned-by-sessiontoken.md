@@ -19,6 +19,10 @@ package split this record introduced still stands.
 The signing described below has changed since this record. With `FLOWCATALYST_APP_KEY` set, the platform keeps its signing keys in a database keyring and rotates them itself, and the session cookie is signed with HS256, no longer with the RS256 key pair that signs access tokens. The package split in this record still stands, and the OAuth endpoints and `sessiontoken` still read their keys from one shared source (the keyring). `FC_JWT_KEY_STORE=config` keeps the older behaviour: one configured RSA key, RS256 for every token, session cookies included. See [key rotation](/operations/runbooks/key-rotation/#the-jwt-signing-key).
 :::
 
+:::note[Update, 2026-12-03, not released yet]
+A further change is on the development line and is not in a released version yet (checked 2026-12-03). The session cookie (`__Host-fc_session` where Secure, `fc_session` otherwise) no longer holds a signed token. It holds an opaque handle of 32 random bytes, base64url, 43 characters, and the session is kept server-side in the `iam_sessions` table, keyed by the SHA-256 of the handle. Sign-out, a password change and session invalidation delete the rows. Cookies issued before the change keep working until they expire, at most one session lifetime (`OIDC_SESSION_TTL`), and a handle is never accepted as an API bearer. The `sessiontoken` package keeps verifying the older signed cookies for that period and the HS256 session key signs nothing new. The reasons this record gives for a separate package (a stateless token minted outside any grant) no longer describe new sessions; the package split itself is unchanged. See [tokens](/concepts/tokens/#console-sessions).
+:::
+
 ## Date
 
 2026-05-27

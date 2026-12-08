@@ -61,7 +61,7 @@ flowcatalyst-sdk = { git = "...", rev = "...", default-features = false, feature
 | `webhook` | yes | `WebhookVerifier`, `sign`, `MediationResponse`, `X-FlowCatalyst-Client` parsing |
 | `client` | yes | `FlowCatalystClient` (the platform HTTP API), `ClientCredentials`, and `sync` (definition sync) |
 | `push-tickets` | yes | Push ticket keys and `EdDSA` tickets, and the push rules the application syncs |
-| `auth` | | Access-token claims, JWKS (RS256) and HS256 validation, the OAuth authorization-code client |
+| `auth` | | Access-token claims, JWKS (RS256; and ML-DSA-65 on the development line) and HS256 validation, the OAuth authorization-code client |
 
 (The crate's README omits `push-tickets` from its table; `Cargo.toml` is the authority.) Dependencies are
 deliberately few: `serde`, `serde_json`, `thiserror` and `getrandom` always; `reqwest` with **rustls only**
@@ -203,6 +203,10 @@ what the application syncs with `DefinitionSet::with_push`. See [push](/concepts
 With the `auth` feature the crate validates RS256 access tokens by JWKS (an unknown `kid` triggers one
 refetch, an empty key set is an error) and HS256 tokens, and provides an OAuth authorization-code client
 with PKCE, refresh, revoke, introspect, userinfo and `logout_url`.
+
+:::note[Not released yet]
+On the development line `auth::TokenValidator` accepts platform access tokens signed RS256 or ML-DSA-65 (FIPS 204, RFC 9964; verification only, with the RustCrypto `ml-dsa` crate) and refuses every other algorithm, EdDSA included, before looking up a key. An ML-DSA-65 key must be an `AKP` JWK with `alg` `ML-DSA-65`, a 1952-byte `pub` and no `priv`, and the signature must be exactly 3309 bytes. An RS256 token must name an RSA key. The `auth` feature then also depends on `ml-dsa`. ML-DSA-65 tokens exist only when the platform sets `FC_JWT_MLDSA_ENABLED=true` and an OAuth client selects the algorithm. This is not in a released version yet (checked 2026-12-03).
+:::
 
 ## What this SDK leaves out
 

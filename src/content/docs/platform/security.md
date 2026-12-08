@@ -120,6 +120,14 @@ replica, with an **ephemeral** key and a warning when none is set (tokens then d
 reject each other's, so production must set one). See the
 [key rotation runbook](/operations/runbooks/key-rotation/).
 
+:::note[Not released yet]
+Three changes are on the development line and are not in a released version yet (checked 2026-12-03).
+
+- **ML-DSA-65 is off unless `FC_JWT_MLDSA_ENABLED=true`** (default `false`). Off, no ML-DSA-65 key is generated, loaded, published or advertised, and an OAuth client cannot be set to it (`SIGNING_ALG_NOT_ENABLED`). On, nothing is signed with it until an OAuth client selects it.
+- **Access-token algorithm per OAuth client.** `access_token_signed_response_alg` is `RS256` or `ML-DSA-65`, or unset to follow `FC_JWT_ACCESS_TOKEN_ALG`, which accepts `RS256` (default), `EdDSA` and `ML-DSA-65`. The `ML-DSA-65` default is for a problem with RSA, not a rollout step. A configured algorithm with no key fails token requests with `server_error`; there is no fallback to RS256. Before a client opts in, every service that verifies its tokens must verify ML-DSA-65, and its request path must carry a token about 4 KB larger. The [tokens concept page](/concepts/tokens/#moving-a-client-to-ml-dsa-65) has the sizes and limits.
+- **Opaque session cookie.** The session cookie (`__Host-fc_session` where Secure, `fc_session` otherwise) is a random handle of 32 bytes, not a signed token. The session is kept in the `iam_sessions` table, keyed by the SHA-256 of the handle. Sign-out, a password change and session invalidation delete the rows. Cookies issued before the change keep working until they expire, and a handle is never accepted as an API bearer. The HS256 session-cookie key signs nothing new; it only verifies cookies from before the change.
+:::
+
 **Revocation and introspection.** `/oauth/revoke` revokes only tokens issued to the authenticated
 client (`FC_OAUTH_REVOKE_ENFORCE_CLIENT`, on by default). `/oauth/introspect` can be restricted to
 client authentication (`FC_OAUTH_INTROSPECT_CLIENT_AUTH_ONLY`).

@@ -28,6 +28,10 @@ of [Sign in users](/start/sign-in-users/) and [OIDC login](/guides/apps/oidc-log
 
 Install the optional peers you need: `pnpm add fastify @fastify/cookie jose`.
 
+:::note[Not released yet]
+On the development line, bearer and ID-token verification goes through `jose` with an explicit algorithm list: RS256, EdDSA and ML-DSA-65. HS*, ES*, PS* and `none` are refused. ML-DSA-65 needs Node.js 24.7.0 or later and `jose` 6.1.0 or later. Tested: Node 22.23.5 and 24.5.0 and 24.6.0 cannot; 24.7.0, 24.11.1, 24.12.0 and 26.14.0 can. `jose` 5.10.0 and 6.0.13 cannot; 6.1.0 to 6.2.3 can. On an older runtime an ML-DSA-65 token is refused with an error that names the missing support, and RS256 and EdDSA tokens are unaffected. Node 24.x prints an `ExperimentalWarning` for the ML-DSA-65 Web Crypto algorithm. The `jose` peer range stays `^5.0.0 || ^6.0.0`; ML-DSA-65 needs the 6.1.0 and later part of it. An ML-DSA-65 access token is about 5.5 KB where the RS256 one is 1.4 KB, and Node accepts 16 KB of request headers in total by default (`--max-http-header-size`). ML-DSA-65 tokens exist only when the platform sets `FC_JWT_MLDSA_ENABLED=true` and the OAuth client selects the algorithm; see [tokens](/concepts/tokens/#moving-a-client-to-ml-dsa-65). This is not in a released version yet (checked 2026-12-03).
+:::
+
 ## Register the plugin
 
 Register a confidential web client in the console with redirect URI `https://your-app.example.com/auth/callback`,
@@ -233,6 +237,12 @@ await app.register(flowcatalystAuth, {
 | `PgSessionStore` | `executor` (a node-postgres-compatible pool or client), `cookieName`, `cookieOptions`, `table` (default `fc_sessions`), `reapIntervalMs` (default hourly; `false` disables the sweep of expired rows). |
 | `RedisSessionStore` | `client` (ioredis-compatible), `cookieName`, `cookieOptions`, `prefix` (default `fc:session`). |
 | `CookieSessionStore` | `cookieName`, `secret`, `cookieOptions`. |
+
+:::note[Not released yet]
+On the development line, `CookieSessionStore.write()` throws `SessionCookieTooLargeError` and sets no cookie when the cookie's name and value would be over 4096 bytes (`MAX_COOKIE_BYTES`). Before, the oversized cookie was sent, the browser ignored it and the user was sent round the login again. The request now fails with a 500 that names the cookie and its size. An ML-DSA-65 access token (about 5 KB) never fits, so a session that holds one needs `PgSessionStore` or `RedisSessionStore`.
+
+`PgSessionStore` and `RedisSessionStore` also store only `h1:` followed by the base64url SHA-256 of the session id (the `sid` column, or the Redis key), never the id the cookie carries, so reading the table or keyspace does not let anyone replay a stored value as a cookie. The stored payload still holds the access and refresh tokens in clear, so protect the session table or Redis keyspace like a credentials store. Sessions written by older SDK versions, keyed by the raw id, are accepted once and re-keyed on that read (`acceptLegacySessionIds`, default `true`). Set it to `false` on both stores one session lifetime after upgrading; it is planned to default to `false` in a later release. This is not in a released version yet (checked 2026-12-03).
+:::
 
 `PgSessionStore` issues a new session id on every write, including the plugin's mid-session token
 refresh, and deletes the row it replaces in the same round trip. The plugin starts the expired-row

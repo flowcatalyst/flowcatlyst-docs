@@ -97,6 +97,10 @@ flowchart LR
   any handler that needs a principal. The development fallback header `X-FC-Test-Principal` is only
   honoured with `FC_AUTH_ALLOW_TEST_HEADERS=true`, which `fc-server` refuses unless `APP_ENV` is
   `local` or `test`.
+
+  :::note[Not released yet]
+  On the development line the `fc_session` cookie holds an opaque session handle that the `Authenticator` looks up in the server-side `iam_sessions` table, and the platform never accepts a handle as an API bearer. An access token signed with `ML-DSA-65` is accepted as a bearer beside RS256 and EdDSA when `FC_JWT_MLDSA_ENABLED=true`. Neither is in a released version yet (checked 2026-12-03).
+  :::
 - **`SessionCSRF`** applies only when the **session cookie** authenticated the request and the method
   is unsafe. It requires browser provenance (`Sec-Fetch-Site: same-origin` or `none`; without it, an
   `Origin` matching the host or the public base URL; a request with neither header is refused) and a

@@ -23,7 +23,11 @@ sources:
   - "go:cmd/fc-server/main.go (CheckTestHeadersAllowed)"
   - "go:Dockerfile"
   - "go:ingestor/README.md (Which addresses a source may reach, SFTP host keys)"
+  - "go:docs/jwt-signing-keys.md (Moving to post-quantum access tokens, Size)"
 ---
+
+import { TabItem } from '@astrojs/starlight/components';
+import CloudTabs from '../../../components/CloudTabs.astro';
 
 Go through this list before a deployment takes real traffic, and again after major upgrades. Each
 item says what to do and why; the details are on the linked pages. The platform's own security model
@@ -51,6 +55,34 @@ is described in [security](/platform/security/).
 
 - [ ] **HTTPS everywhere users and applications connect.** `FC_JWT_ISSUER` is an `https://` URL;
   the load balancer redirects HTTP and sends HSTS.
+- [ ] **Optional: offer hybrid post-quantum key exchange where TLS terminates.** The hybrid key exchange
+  is X25519MLKEM768 in TLS 1.3. It is negotiated: a client that does not support it connects with a
+  classical group, so enabling it breaks no client. It is enabled where TLS terminates, in front of the
+  platform. Go 1.24 and later offer it by default as a client and as a server; current Node.js releases
+  built on OpenSSL 3.5 offer it as a client.
+
+  This is a setting of the load balancer or proxy, not of the platform, so it does not depend on a platform
+  version. It protects the connection's key exchange; token signatures are a separate matter (ML-DSA-65, below).
+
+  <CloudTabs>
+  <TabItem label="AWS">
+
+  An Application Load Balancer offers X25519MLKEM768 with the security policy
+  `ELBSecurityPolicy-TLS13-1-2-PQ-2025-09`. The policy `ELBSecurityPolicy-TLS13-1-2-2021-06` does not offer it.
+  Change the policy on the HTTPS listener.
+
+  </TabItem>
+  <TabItem label="Google Cloud">
+
+  The TLS terminator in front of the platform must offer X25519MLKEM768.
+
+  </TabItem>
+  <TabItem label="Generic">
+
+  The TLS terminator in front of the platform (a reverse proxy or load balancer) must offer X25519MLKEM768.
+
+  </TabItem>
+  </CloudTabs>
 - [ ] **Database connections verify the server.** Use `sslmode=verify-full` in `FC_DATABASE_URL`, or
   `PGSSLMODE=verify-full` with `PGSSLROOTCERT`. The composed connection strings default to
   unverified TLS.
@@ -69,6 +101,19 @@ is described in [security](/platform/security/).
   algorithm, and remove a configured RSA key from the environment once the keyring has rotated it away. With
   `FC_JWT_KEY_STORE=config` the key is configured, never rotated, the same on every process; without one each
   process invents its own. See [key rotation](/operations/runbooks/key-rotation/#the-jwt-signing-key).
+- [ ] **ML-DSA-65 stays off until a client needs it.**
+
+  :::note[Not released yet]
+  The ML-DSA-65 switch is on the development line and is not in a released version yet (checked 2026-12-03).
+  :::
+
+  ML-DSA-65 is off unless the deployment sets `FC_JWT_MLDSA_ENABLED=true`. With it on, RS256 remains the
+  default and each OAuth client opts in separately with `access_token_signed_response_alg`. Before a client
+  opts in, check that every service that verifies its tokens can verify ML-DSA-65, and that its request path
+  carries a token about 4 KB larger (sizes and header limits are on
+  [tokens](/concepts/tokens/#moving-a-client-to-ml-dsa-65)). Leave `FC_JWT_ACCESS_TOKEN_ALG` on `RS256`: its
+  `ML-DSA-65` value is for a problem with RSA, not a rollout step. A configured algorithm with no signing key
+  fails token requests with `server_error`; it never falls back to RS256.
 - [ ] **`FLOWCATALYST_APP_KEY` is set**, generated randomly (`openssl rand -base64 32`), stored in a
   secret manager, never in an image or a repository, and **backed up separately from the database**.
 - [ ] **The bootstrap admin variables are removed** after the first start.
@@ -101,6 +146,12 @@ is described in [security](/platform/security/).
   [second factors](/concepts/second-factors/).
 - [ ] **Session lifetimes fit your policy**: `OIDC_SESSION_TTL` (24 hours), `OIDC_REFRESH_TOKEN_TTL`
   (7 days), access tokens (1 hour).
+
+  :::note[Not released yet]
+  On the development line the session cookie is an opaque handle backed by the `iam_sessions` table, so
+  sign-out, a password change and session invalidation end the session on the server. This is not in a released
+  version yet (checked 2026-12-03).
+  :::
 
 ## Cross-site requests and CORS
 

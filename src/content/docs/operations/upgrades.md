@@ -110,6 +110,14 @@ tokens are signed when `FLOWCATALYST_APP_KEY` is set, which is the default for a
 
 See [key rotation](/operations/runbooks/key-rotation/#the-jwt-signing-key).
 
+:::note[Not released yet]
+Three changes are on the development line and are not in a released version yet (checked 2026-12-03).
+
+- **ML-DSA-65 is off by default.** `FC_JWT_MLDSA_ENABLED` defaults to `false`. A deployment that has not set it behaves as if the algorithm did not exist: no ML-DSA-65 key is generated, loaded, published in the JWKS or advertised in discovery. An existing ML-DSA-65 row in `jwt_signing_keys` is left as it is and loads unchanged when the switch is turned on. If an OAuth client already signs ID tokens with `ML-DSA-65`, its token requests fail with `server_error` after the upgrade until `FC_JWT_MLDSA_ENABLED=true` is set. Creating or updating a client with `ML-DSA-65` while it is off is refused with `SIGNING_ALG_NOT_ENABLED`, even when the client already holds that value and the same value is sent again.
+- **Per-client access-token algorithm.** OAuth clients gain `access_token_signed_response_alg` (`RS256`, `ML-DSA-65` or unset). `FC_JWT_ACCESS_TOKEN_ALG` accepts `ML-DSA-65` as well as `RS256` and `EdDSA`, and an unknown value stops startup. A configured algorithm with no signing key fails token requests with `server_error` instead of falling back to RS256. Before a client opts in, every service verifying its tokens must verify ML-DSA-65 and its request path must carry a token about 4 KB larger; see [tokens](/concepts/tokens/#moving-a-client-to-ml-dsa-65).
+- **Opaque session cookie.** Migration 175 adds the `iam_sessions` table. New sessions are an opaque handle (32 random bytes, base64url) kept server-side, keyed by its SHA-256; sign-out, a password change and session invalidation delete the rows. Session cookies issued by the previous release keep working until they expire, at most one session lifetime (`OIDC_SESSION_TTL`), so the HS256 session key is retired one session lifetime after every replica runs the new release. A handle is never accepted as an API bearer.
+:::
+
 **The payload table.** Migration 123 adds a table that holds event and dispatch-job payloads and, optionally,
 offloads large payloads to object storage. Turn it on in two steps, in this order:
 
