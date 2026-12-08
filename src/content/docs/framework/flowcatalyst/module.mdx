@@ -16,9 +16,11 @@ sources:
   - "fw:go/flowcatalyst/go.mod"
   - "fw:go/flowcatalyst/health.go"
   - "fw:rust/crates/fw-flowcatalyst/src/lib.rs"
+  - "fw:rust/crates/fw-flowcatalyst/src/catalog.rs"
   - "fw:rust/crates/fw-flowcatalyst/src/client.rs"
   - "fw:rust/crates/fw-flowcatalyst/src/definitions.rs"
   - "fw:rust/crates/fw-flowcatalyst/src/once.rs"
+  - "fw:rust/crates/fw-flowcatalyst/src/sync.rs"
   - "fw:rust/crates/fw-usecase/src/dispatch.rs"
   - "go:cmd/fcdev/outbox.go"
 ---
@@ -123,7 +125,7 @@ of the load balancer ([health and readiness](#health-and-readiness)).
 | Per-client sync, principals sync, OpenAPI sync | Not exposed. |
 | Wrappers for most platform APIs (events, dispatch jobs, users) | The client wraps what the framework's own admin pages read. For everything else use the SDK client or `exchange` helper it exposes ([below](#calling-a-platform-api-yourself)). |
 | Docs sync in Java | `Definitions.docs(...)` is accepted and skipped with a warning, because the Java SDK cannot sync documentation pages yet. Go sends them. |
-| Deploy-time `sync` CLI command in Rust | `fw-flowcatalyst` provides definition types (`RoleDef`, `ScheduledJobDef`), target-URL resolution (`resolve_job_targets`), and client-managed role conflict checks (`check_client_managed_role_conflicts`), plus `PlatformClient::exchange` for platform calls; a standalone `sync` CLI command and automatic `flowcatalyst`/`outbox` health check wiring are not built in Rust yet. |
+| Automatic `flowcatalyst`/`outbox` health check wiring in Rust | `fw-flowcatalyst` provides `Definitions`, `Catalog`, `sync`, `SyncCommand`, and `register_sync_on_boot` across all 13 categories, plus `PlatformClient::exchange`; automatic `flowcatalyst`/`outbox` health-check registration is not built in Rust yet. |
 
 ## Setting it up
 
@@ -570,11 +572,15 @@ let catalog = defs
 ```
 
 `event_type` takes the code as text: pass the event's constant, `OrderOpened::TYPE.as_str()`.
-`catalog` returns every problem at once (a code declared twice, a wildcard in a role, a target that
-cannot be resolved), so start-up fails with the whole list. `ScheduledJobDef::new` defaults
-`tracks_completion` to `true` and `concurrent` to `false`; targets resolve by the same rules as Go
-and Java (tested against `conformance/flowcatalyst/job-targets.json`). An event type a framework
-module writes (the long-run end event) is not added for you in Rust: declare it with your own.
+`ModuleDefinitions` also accepts the other platform-synced categories on the same builder:
+`mail_type` (`MailTypeDef`), `push` (`PushSyncDef` / `PushRuleDef`), `flag` (`FlagDef`), `meter`
+(`MeterDef`), and `resource` (`ResourceDef`). `catalog` returns every problem at once (a code
+declared twice, a wildcard in a role, a target that cannot be resolved, an invalid or non-canonical
+RFC 8707 resource URI, or private key material `"d"` in push JWKS), so start-up fails with the
+whole list. `ScheduledJobDef::new` defaults `tracks_completion` to `true` and `concurrent` to
+`false`; targets resolve by the same rules as Go and Java (tested against
+`conformance/flowcatalyst/job-targets.json`). An event type a framework module writes (the long-run
+end event) is not added for you in Rust: declare it with your own.
 
 </TabItem>
 </LangTabs>
@@ -710,19 +716,33 @@ failed, after attempting all of them.
 </TabItem>
 <TabItem label="Rust">
 
-Register the command where the application is built, with the platform client and the catalog:
+Register the command where the application is built, with the platform client and the catalog (or
+`SyncCommand::from_shared` to share an `Arc<Catalog>` with sync-on-boot):
 
 ```rust
-use fw_flowcatalyst::SyncCommand;
+use std::sync::Arc;
+use fw_flowcatalyst::{SyncCommand, register_sync_on_boot, settings};
 
-boot.command(SyncCommand::new(Arc::clone(&platform), catalog.clone()));
+// In declaration:
+let sync_on_boot = decl.setting(settings::SYNC_ON_BOOT);
+
+// In build:
+let catalog = Arc::new(catalog);
+boot.command(SyncCommand::from_shared(Arc::clone(&platform), Arc::clone(&catalog)));
+register_sync_on_boot(boot, sync_on_boot, Arc::clone(&platform), Arc::clone(&catalog));
 ```
 
-Programmatically: `sync(&platform, &catalog, SyncMode::Apply)` (or `SyncMode::DryRun`) returns a
-`SyncReport` of `CategoryResult`s, and `SyncError::Failed` carrying it when any category failed,
-after attempting all of them; `SyncError::Disabled` when `flowcatalyst.enabled` is false. Not built
-in Rust: `flowcatalyst.sync.on-boot`, and the other modules' categories (`FLAGS`, `PUSH`, mail
-types, meters, the MCP resource) are not part of this command's report.
+`settings::SYNC_ON_BOOT` declares `flowcatalyst.sync.on-boot` (default `false`), and
+`register_sync_on_boot` (wrapping `SyncOnBoot`) runs the full sync synchronously during the
+`started` phase when both `flowcatalyst.enabled` and `flowcatalyst.sync.on-boot` are true, logging
+any failure at `ERROR` without stopping start-up and skipping cleanly when disabled.
+
+Programmatically: `sync(&platform, &catalog, SyncMode::Apply)` (or `SyncMode::DryRun`) sends all 13
+categories in order in one `SyncReport` of `CategoryResult`s — `Roles`, `EventTypes`, `MailTypes`,
+`Connections`, `DispatchPools`, `Subscriptions`, `Processes`, `ScheduledJobs`, `Docs`, `Push`,
+`Flags`, `Meters`, and `Resources` (last) — and returns `SyncError::Failed` carrying the report
+when any category failed, after attempting all of them, or `SyncError::Disabled` when
+`flowcatalyst.enabled` is false.
 
 </TabItem>
 </LangTabs>

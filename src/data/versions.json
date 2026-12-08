@@ -73,9 +73,9 @@
       "date": "2026-12-07"
     },
     "go": {
-      "version": "0.8.0",
-      "tag": "go/v0.8.0",
-      "date": "2026-12-06"
+      "version": "0.8.1",
+      "tag": "go/v0.8.1",
+      "date": "2026-12-07"
     },
     "go-ui": {
       "version": "0.10.0",
@@ -88,14 +88,19 @@
       "date": "2026-12-06"
     },
     "go-ui-fwui": {
-      "version": "0.3.0",
-      "tag": "go/ui/fwui/v0.3.0",
-      "date": "2026-12-06"
+      "version": "0.4.0",
+      "tag": "go/ui/fwui/v0.4.0",
+      "date": "2026-12-08"
     },
     "go-fwcli": {
       "version": "0.4.0",
       "tag": "go/fwcli/v0.4.0",
       "date": "2026-12-06"
+    },
+    "rust": {
+      "version": "0.1.0",
+      "tag": "rust-v0.1.0",
+      "date": "2026-12-08"
     }
   }
 }

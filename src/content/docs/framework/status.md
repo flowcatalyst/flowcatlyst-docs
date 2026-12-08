@@ -7,8 +7,10 @@ sources:
   - "fw:docs/implementation-plan.md"
   - "fw:.github/workflows/publish.yml"
   - "fw:scripts/release-go.sh"
+  - "fw:scripts/release-rust.sh"
   - "fw:docs/contracts/go-build.md"
-  - "fw: git tags v0.1.0 to v0.7.0, go/v0.1.0 to go/v0.8.1, go/flowcatalyst/v0.1.0 to go/flowcatalyst/v0.6.0, go/ui/v0.1.0 to go/ui/v0.10.0, go/ui/fwui/v0.1.0 to go/ui/fwui/v0.4.0, go/fwcli/v0.1.0 to go/fwcli/v0.4.0"
+  - "fw:docs/contracts/rust-build.md"
+  - "fw: git tags v0.1.0 to v0.7.0, go/v0.1.0 to go/v0.8.1, go/flowcatalyst/v0.1.0 to go/flowcatalyst/v0.6.0, go/ui/v0.1.0 to go/ui/v0.10.0, go/ui/fwui/v0.1.0 to go/ui/fwui/v0.4.0, go/fwcli/v0.1.0 to go/fwcli/v0.4.0, rust-v0.1.0"
   - "fw:rust/Cargo.toml"
 ---
 
@@ -25,7 +27,7 @@ capabilities are built in each peer implementation, and the current known limits
 | Go platform integration (`github.com/flowcatalyst/framework/go/flowcatalyst`) | **go/flowcatalyst/v0.6.0** | Go module proxy |
 | Go server-rendered UI wiring (`github.com/flowcatalyst/framework/go/ui/fwui`) | **go/ui/fwui/v0.4.0** | Go module proxy |
 | `fw`, the application template and skills CLI (`github.com/flowcatalyst/framework/go/fwcli`) | **go/fwcli/v0.4.0** | Go module proxy (scaffolds Go, Java and Rust services via `fw new [--lang go\|java\|rust]`) |
-| Rust framework crates (30 workspace crates `rust/crates/fw-*`) | **Preview** (workspace path) | `rust/crates/*` in the framework repository (not yet published to crates.io) |
+| Rust framework crates (30 workspace crates `rust/crates/fw-*`, plus `cargo-fw`) | **rust-v0.1.0** | Git tags `rust-vX.Y.Z` on `https://github.com/flowcatalyst/framework` (not on crates.io) |
 
 Use Java `v0.1.1` or later (**do not use `v0.1.0`**: its upload is incomplete). From `v0.4.0`, Java
 uses 12 consolidated Maven modules, Vert.x 5 on virtual threads (Jetty removed), the linear
@@ -38,8 +40,11 @@ PostgreSQL 18 (zero Docker required). Java and Go are tagged separately and are 
 
 - The Nuxt UI packages (`@flowcatalyst/ui`, `@flowcatalyst/api-runtime`, `@flowcatalyst/push`): link
   by path from a checkout of the framework repository.
-- Rust framework crates (`rust/crates/fw-*`): active peer implementation, not yet published to
-  crates.io (depend by path from a checkout of the framework repository).
+- Rust framework crates (`rust/crates/fw-*`): released by git tag (**`rust-v0.1.0`**) on
+  `https://github.com/flowcatalyst/framework` rather than crates.io (`publish = false` stays on
+  every crate by design; depend via `git = "https://github.com/flowcatalyst/framework", tag = "rust-v0.1.0"`,
+  or use `[patch."https://github.com/flowcatalyst/framework"]` for a local checkout). See
+  [the Rust build contract](/framework/specs/rust-build/).
 - TypeScript: **parked** (design only; nothing built).
 - The FlowCatalyst Java SDK required by `framework-flowcatalyst` is published to the platform
   repository's GitHub Packages Maven registry (`https://maven.pkg.github.com/flowcatalyst/flowcatalyst`,
@@ -55,7 +60,7 @@ field workers, FlowCatalyst platform integration, partitioned push, server-rende
 tokens & themes, tracing, data protection, MCP tools, long-running operations, client lifecycle,
 `fw new --lang rust`, and all 17 coding-agent skills.
 
-| Area | Go (`go/v0.8.1`) | Java (`v0.7.0`) | Rust (workspace preview, 30 crates) |
+| Area | Go (`go/v0.8.1`) | Java (`v0.7.0`) | Rust (`rust-v0.1.0`, 30 crates) |
 |---|---|---|---|
 | Linear Declare -> Build lifecycle, configuration, secrets, `Context`, health, background loops, metrics | Built (`go/fw`, `go/config`, `go/secrets`) | Built (`framework-core`) | Built (`fw-core`, `fw-secrets`) |
 | Compile-time guardrails | Built (`fwvet`: 6 `go vet` analyzers + NilAway) | Built (`framework-errorprone`: 5 Error Prone checkers + `@CheckReturnValue` + NullAway via `framework-app-parent`) | Built (`deny(unsafe_code)` + strict Clippy lints + typestate `Valid`/`Authorized`/`Committed`) |
@@ -78,7 +83,7 @@ tokens & themes, tracing, data protection, MCP tools, long-running operations, c
 | Field-worker authentication (DPoP) | Built | Built (`framework-http`, `framework-data`) | Built (`fw-auth`: RFC 9449 ES256 DPoP) |
 | Push to clients, `postgres` (partitioned) and `redis` log drivers | Built | Built (`framework-data`) | Built (`fw-push`: partitioned `PostgresPushLog`, `RedisPushLog`, `PushHub::watch` with `on_open`, Ed25519 tickets) |
 | Push `platform` driver (publishing through the platform's push gateway) and multi-application hosts | Built | **Not built** | **Not built** |
-| Platform integration: definition sync, dispatch and scheduled-job receivers | Built (`go/flowcatalyst`) | Built (`framework-flowcatalyst`) | Built (`fw-flowcatalyst`) |
+| Platform integration: definition sync, dispatch and scheduled-job receivers | Built (`go/flowcatalyst`) | Built (`framework-flowcatalyst`) | Built (`fw-flowcatalyst`: 13-category `sync`, `SyncCommand`, `register_sync_on_boot`, receivers) |
 | Per-client secrets from the platform (`platform` secrets driver) | Built (`go/flowcatalyst`) | Built (`framework-flowcatalyst`) | Built (`fw-flowcatalyst`) |
 | `platform-config` admin section and page | Not built | Built | Not built |
 | Partitioned tables (range partitions created ahead, retention, health check) and operators-only admin section | Built (`go/partitions`) | Built (`framework-data`) | Built (`fw-partitions`, `fw-admin`) |
@@ -99,9 +104,11 @@ See [Framework UI](/framework/ui/overview/).
 - **Push `platform` driver parity.** Go, Java and Rust all have the partitioned `postgres` and `redis`
   push log drivers. The `platform` driver, the `PUSH` outbox row writer and multi-application hosts
   are built in Go only so far. See [Push](/framework/web/push/).
-- **Rust publishing.** All 30 Rust crates (`rust/crates/fw-*`) are built and pass the shared
-  conformance vectors, but are not yet published to crates.io (depend by path from a checkout of the
-  framework repository).
+- **Rust distribution and remaining parity items.** All 30 Rust crates (`rust/crates/fw-*`) and
+  `cargo-fw` are released by git tag (`rust-v0.1.0`, consumed via
+  `git = "https://github.com/flowcatalyst/framework", tag = "rust-v0.1.0"`, not crates.io).
+  Remaining Rust differences: pre-built server-rendered admin page builders (`adminui`) and the
+  `push.driver=platform` / `PlatformFlags` drivers remain Go/Java-only for now.
 - **Per-client secrets from the platform** have not been run against a real platform. The admin section for them is Java only.
 - **Not verified against a real platform and real browsers in every combination.** The tickets
   trial service ran against a local platform in Go. A second replica and browsers other than
@@ -112,9 +119,9 @@ See [Framework UI](/framework/ui/overview/).
 - **The platform must be reachable at the issuer URL.** `auth.issuer` is both the browser-facing URL
   and the one the application calls; a separate internal URL is not supported.
 - **Platform halves of newer capabilities.** The framework's halves of metering, outbound mail, and
-  document links are built in Go (`go/v0.8.0`, `go/flowcatalyst/v0.6.0`), Java (`v0.6.0`), and Rust
-  (`fw-metering`, `fw-mail`, `fw-doclinks`); the platform's halves are built in the platform
-  repository and ship with the next platform release.
+  document links are built in Go (`go/v0.8.1`, `go/flowcatalyst/v0.6.0`), Java (`v0.7.0`), and Rust
+  (`rust-v0.1.0`: `fw-metering`, `fw-mail`, `fw-doclinks`); the platform's halves are built in the
+  platform repository and ship with the next platform release.
 - **Cache** is not started.
 
 ## Things to know

@@ -11,7 +11,7 @@ export const id = 'versions';
 export const repos = ['platform', 'framework'];
 export const sources = {
 	platform: ['docs/releasing.md'],
-	framework: ['docs/contracts/build.md'],
+	framework: ['docs/contracts/build.md', 'docs/contracts/rust-build.md'],
 };
 
 const gitIn = (dir, ...args) =>
@@ -41,13 +41,14 @@ function compareSemver(a, b) {
 
 /**
  * Find the highest semver tag in `dir` matching `prefix` (empty string for root `vX.Y.Z` tags).
+ * Use `separator: '-'` for dash-prefixed tags like `rust-vX.Y.Z`.
  * Returns `{ version, tag, date }` or null if no matching tag exists.
  */
-function latestTag(dir, prefix, { allowSuffix = false } = {}) {
-	const pattern = prefix ? `${prefix}/v*` : 'v*';
+function latestTag(dir, prefix, { allowSuffix = false, separator = '/' } = {}) {
+	const pattern = prefix ? `${prefix}${separator}v*` : 'v*';
 	const raw = gitIn(dir, 'tag', '-l', pattern);
 	if (!raw) return null;
-	const expectedPrefix = prefix ? `${prefix}/v` : 'v';
+	const expectedPrefix = prefix ? `${prefix}${separator}v` : 'v';
 
 	const candidates = [];
 	for (const tag of raw.split('\n').filter(Boolean)) {
@@ -103,6 +104,7 @@ export function generate({ platformDir, frameworkDir }) {
 		'go-flowcatalyst': latestTag(frameworkDir, 'go/flowcatalyst'),
 		'go-ui-fwui': latestTag(frameworkDir, 'go/ui/fwui'),
 		'go-fwcli': latestTag(frameworkDir, 'go/fwcli'),
+		rust: latestTag(frameworkDir, 'rust', { separator: '-' }),
 	};
 
 	for (const [k, v] of Object.entries(platform)) {
@@ -133,8 +135,10 @@ sources:
   - "go:clients/*/VERSION"
   - "go:ingestor/VERSION"
   - "fw:scripts/release-go.sh"
+  - "fw:scripts/release-rust.sh"
   - "fw:.github/workflows/publish.yml"
   - "fw:docs/contracts/build.md"
+  - "fw:docs/contracts/rust-build.md"
 generated: true
 ---
 
@@ -200,7 +204,7 @@ The framework lives in \`flowcatalyst/flowcatalyst-framework\` and has one relea
 | Go UI wiring \`github.com/flowcatalyst/framework/go/ui/fwui\` | Tag \`go/ui/fwui/vX.Y.Z\`, released on its own | \`go get github.com/flowcatalyst/framework/go/ui/fwui@v${f['go-ui-fwui'].version}\` | ${f['go-ui-fwui'].version} |
 | \`fw\` CLI \`github.com/flowcatalyst/framework/go/fwcli\` | Tag \`go/fwcli/vX.Y.Z\`, released on its own (scaffolds Go, Java and Rust services) | \`go run github.com/flowcatalyst/framework/go/fwcli/cmd/fw@v${f['go-fwcli'].version} new ...\` | ${f['go-fwcli'].version} |
 | \`@flowcatalyst/ui\`, \`@flowcatalyst/api-runtime\`, \`@flowcatalyst/push\` | Private workspace packages of the framework (\`private: true\`) | Link by path from a framework checkout | unreleased |
-| Rust crates (\`rust/crates/fw-*\`, 30 workspace crates) | In \`rust/\` of the framework repository | Depend by path from a framework checkout | unreleased |
+| Rust crates (\`rust/crates/fw-*\`, 30 workspace crates, plus \`cargo-fw\`) | Git tag \`rust-vX.Y.Z\` on \`flowcatalyst/framework\` (\`scripts/release-rust.sh\`; not on crates.io). Contract: [the Rust build](/framework/specs/rust-build/) | \`fw-core = { git = "https://github.com/flowcatalyst/framework", tag = "${f.rust.tag}" }\` (same tag on every \`fw-*\` line); \`cargo install --locked --git https://github.com/flowcatalyst/framework --tag ${f.rust.tag} cargo-fw\` | ${f.rust.tag} |
 
 The Go FlowCatalyst module of the framework depends on the released Go SDK, not on the platform.
 

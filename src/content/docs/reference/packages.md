@@ -11,8 +11,10 @@ sources:
   - "go:clients/*/VERSION"
   - "go:ingestor/VERSION"
   - "fw:scripts/release-go.sh"
+  - "fw:scripts/release-rust.sh"
   - "fw:.github/workflows/publish.yml"
   - "fw:docs/contracts/build.md"
+  - "fw:docs/contracts/rust-build.md"
 generated: true
 ---
 
@@ -78,7 +80,7 @@ The framework lives in `flowcatalyst/flowcatalyst-framework` and has one release
 | Go UI wiring `github.com/flowcatalyst/framework/go/ui/fwui` | Tag `go/ui/fwui/vX.Y.Z`, released on its own | `go get github.com/flowcatalyst/framework/go/ui/fwui@v0.4.0` | 0.4.0 |
 | `fw` CLI `github.com/flowcatalyst/framework/go/fwcli` | Tag `go/fwcli/vX.Y.Z`, released on its own (scaffolds Go, Java and Rust services) | `go run github.com/flowcatalyst/framework/go/fwcli/cmd/fw@v0.4.0 new ...` | 0.4.0 |
 | `@flowcatalyst/ui`, `@flowcatalyst/api-runtime`, `@flowcatalyst/push` | Private workspace packages of the framework (`private: true`) | Link by path from a framework checkout | unreleased |
-| Rust crates (`rust/crates/fw-*`, 30 workspace crates) | In `rust/` of the framework repository | Depend by path from a framework checkout | unreleased |
+| Rust crates (`rust/crates/fw-*`, 30 workspace crates, plus `cargo-fw`) | Git tag `rust-vX.Y.Z` on `flowcatalyst/framework` (`scripts/release-rust.sh`; not on crates.io). Contract: [the Rust build](/framework/specs/rust-build/) | `fw-core = { git = "https://github.com/flowcatalyst/framework", tag = "rust-v0.1.0" }` (same tag on every `fw-*` line); `cargo install --locked --git https://github.com/flowcatalyst/framework --tag rust-v0.1.0 cargo-fw` | rust-v0.1.0 |
 
 The Go FlowCatalyst module of the framework depends on the released Go SDK, not on the platform.
 

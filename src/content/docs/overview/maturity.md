@@ -1,6 +1,6 @@
 ---
 title: Status and maturity
-description: What is built, in preview, parked or planned across the platform, SDKs, libraries and frameworks, and how each is distributed. Dated 2026-12-07.
+description: What is built, in preview, parked or planned across the platform, SDKs, libraries and frameworks, and how each is distributed. Dated 2026-12-08.
 sources:
   - "go:docs/releasing.md"
   - "go: git tags (fcdev, typescript-sdk, laravel-sdk, java-sdk, go-sdk, ingestor, clients/fn-go, fn-ts-sdk, field-*)"
@@ -15,18 +15,18 @@ sources:
   - "go:clients/*/README.md"
   - "go:clients/*/VERSION"
   - "fw:docs/STATUS.md"
-  - "fw: git tags (v0.1.x to v0.7.0, go/v0.8.1, go/flowcatalyst/v0.6.0, go/ui/v0.10.0, go/ui/fwui/v0.4.0, go/fwcli/v0.4.0)"
+  - "fw: git tags (v0.1.x to v0.7.0, go/v0.8.1, go/flowcatalyst/v0.6.0, go/ui/v0.10.0, go/ui/fwui/v0.4.0, go/fwcli/v0.4.0, rust-v0.1.0)"
 ---
 
-:::note[Dated 2026-12-07]
+:::note[Dated 2026-12-08]
 This page records the state of each part, checked against the code, the release tags and the release
 workflows. Everything is pre-1.0: version numbers starting with `0.` make no compatibility promise
 beyond what the [wire contract](/concepts/api-surfaces/) guarantees for the platform's HTTP API. All
 lines below — platform (`fcdev/v0.39.0`), SDKs (`go-sdk v0.8.0`, `typescript-sdk v0.30.0`,
 `laravel-sdk v0.28.0`, `java-sdk v0.0.39`), field libraries (`field-ios v0.5.0`) and application
 frameworks (Java `v0.7.0`, `go/v0.8.1`, `go/ui/v0.10.0`, `go/flowcatalyst/v0.6.0`,
-`go/ui/fwui/v0.4.0`, `go/fwcli/v0.4.0`, and all 30 Rust workspace crates) — were refreshed on **7
-December 2026**.
+`go/ui/fwui/v0.4.0`, `go/fwcli/v0.4.0`, and Rust `rust-v0.1.0` across all 30 workspace crates) —
+were refreshed on **8 December 2026**.
 :::
 
 **Status values**
@@ -73,7 +73,7 @@ December 2026**.
 | Ingestion, platform side (definitions, versions, sets, leases, runtime API, console pages) | **Built** | Part of `fc-server`, behind `FC_INGESTION_ENABLED` | |
 | Ingestion traces | **Built** | Platform and ingestor runtime | |
 | Ingestor runtime (Java 25, Apache Camel) | **Built** | GitHub Release `ingestor/vX.Y.Z` (runtime jar with a SHA-256 checksum) and the container image `ghcr.io/flowcatalyst/ingestor` | v0.3.0; `fcdev` downloads the released jar unless it finds a locally built one |
-| Push module, app-hosted (framework, Go and Java; PostgreSQL and Redis log drivers) | **Built** | With the frameworks | |
+| Push module, app-hosted (framework, Go, Java and Rust; PostgreSQL and Redis log drivers) | **Built** | With the frameworks | |
 | Push gateway in `fc-server` | **Preview** | Part of `fc-server` (`FC_PUSH_ENABLED`) | Built: subscribing, streams, ticket verification, authentication (session, bearer, field tokens with their application's topics only, single-use device proofs), revocation, CORS, per-application limits and pause, publishing from applications (outbox `PUSH` rows with instant wake-up, `POST /api/push/batch`), rules and ticket-key sync, the console's Push pages, `PUSH` rows in the Go, TypeScript, PHP, Java and Rust SDKs, the Go framework's `push.driver=platform`. **Not built yet:** the Java framework's platform driver, portal users as subscribers, a snapshot cursor from the gateway; not yet deployed or load-tested as a separate service |
 
 ## Platform SDKs
@@ -120,7 +120,7 @@ registry release is confirmed.
 | Go server-rendered UI (`go/ui`, `go/ui/fwui`) | **Built** | Go modules `github.com/flowcatalyst/framework/go/ui` and `github.com/flowcatalyst/framework/go/ui/fwui` | go/ui/v0.10.0; go/ui/fwui/v0.4.0 |
 | Java server-rendered UI (`framework-ui`, JTE) | **Built** | With the Java framework (`v0.7.0`) | |
 | `@flowcatalyst/ui`, `@flowcatalyst/api-runtime` and `@flowcatalyst/push` | **Built** | Not published; link by path from a checkout of the framework repository | `@flowcatalyst/push` is the push reader core (the field libraries carry copies of it); `@flowcatalyst/ui/push` keeps lists and records current over push |
-| Rust framework (30 workspace crates `rust/crates/fw-*`) | **Preview** | Not yet published to crates.io (use from workspace checkout `rust/crates/*`) | Full peer capability parity across R0–R7 alongside Go and Java: foundation, PostgreSQL & migrations, Redis, locks, object stores, write path/outbox, HTTP/OpenAPI, auth & field workers, FlowCatalyst integration, partitioned push, server-rendered UI & themes, tracing, data protection, MCP, long-running operations, client lifecycle, metering, mail, doclinks, `fw new --lang rust`, and all 17 coding-agent skills |
+| Rust framework (30 workspace crates `rust/crates/fw-*`, plus `cargo-fw`) | **Built** (pre-release) | Git tags `rust-vX.Y.Z` on `https://github.com/flowcatalyst/framework` (not on crates.io; depend via `git = "https://github.com/flowcatalyst/framework", tag = "rust-v0.1.0"`) | `rust-v0.1.0` — full peer capability parity across R0–R7 alongside Go and Java: foundation, PostgreSQL & migrations, Redis, locks, object stores, write path/outbox, HTTP/OpenAPI, auth & field workers, FlowCatalyst integration (13-category `sync` + `flowcatalyst.sync.on-boot`), partitioned push, server-rendered UI & themes, tracing, data protection, MCP, long-running operations, client lifecycle, metering, mail, doclinks, checked SQL in `fw new --lang rust`, and all 17 coding-agent skills |
 | TypeScript framework | **Parked** (2026-10-13) | | Design only; nothing built |
 
 **Still planned or pending platform release** for the frameworks (everything else from the 3 December
