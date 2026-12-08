@@ -8,7 +8,7 @@ sources:
   - "fw:.github/workflows/publish.yml"
   - "fw:scripts/release-go.sh"
   - "fw:docs/contracts/go-build.md"
-  - "fw: git tags v0.1.0 to v0.7.0, go/v0.1.0 to go/v0.8.0, go/flowcatalyst/v0.1.0 to go/flowcatalyst/v0.6.0, go/ui/v0.1.0 to go/ui/v0.10.0, go/ui/fwui/v0.1.0 to go/ui/fwui/v0.3.0, go/fwcli/v0.1.0 to go/fwcli/v0.4.0"
+  - "fw: git tags v0.1.0 to v0.7.0, go/v0.1.0 to go/v0.8.1, go/flowcatalyst/v0.1.0 to go/flowcatalyst/v0.6.0, go/ui/v0.1.0 to go/ui/v0.10.0, go/ui/fwui/v0.1.0 to go/ui/fwui/v0.4.0, go/fwcli/v0.1.0 to go/fwcli/v0.4.0"
   - "fw:rust/Cargo.toml"
 ---
 
@@ -20,10 +20,10 @@ capabilities are built in each peer implementation, and the current known limits
 | Artifact | Latest release | Where it is published |
 |---|---|---|
 | Java framework (12 consolidated Maven modules, `framework-bom`, optional `framework-app-parent`, `framework-testing`, `framework-errorprone`, checked-SQL Maven plugin) | **v0.7.0** | GitHub Packages (`https://maven.pkg.github.com/flowcatalyst/framework`, group `io.flowcatalyst.framework`) |
-| Go core module (`github.com/flowcatalyst/framework/go`) | **go/v0.8.0** | Go module proxy |
+| Go core module (`github.com/flowcatalyst/framework/go`) | **go/v0.8.1** | Go module proxy |
 | Go server-rendered UI (`github.com/flowcatalyst/framework/go/ui`) | **go/ui/v0.10.0** | Go module proxy |
 | Go platform integration (`github.com/flowcatalyst/framework/go/flowcatalyst`) | **go/flowcatalyst/v0.6.0** | Go module proxy |
-| Go server-rendered UI wiring (`github.com/flowcatalyst/framework/go/ui/fwui`) | **go/ui/fwui/v0.3.0** | Go module proxy |
+| Go server-rendered UI wiring (`github.com/flowcatalyst/framework/go/ui/fwui`) | **go/ui/fwui/v0.4.0** | Go module proxy |
 | `fw`, the application template and skills CLI (`github.com/flowcatalyst/framework/go/fwcli`) | **go/fwcli/v0.4.0** | Go module proxy (scaffolds Go, Java and Rust services via `fw new [--lang go\|java\|rust]`) |
 | Rust framework crates (30 workspace crates `rust/crates/fw-*`) | **Preview** (workspace path) | `rust/crates/*` in the framework repository (not yet published to crates.io) |
 
@@ -55,7 +55,7 @@ field workers, FlowCatalyst platform integration, partitioned push, server-rende
 tokens & themes, tracing, data protection, MCP tools, long-running operations, client lifecycle,
 `fw new --lang rust`, and all 17 coding-agent skills.
 
-| Area | Go (`go/v0.8.0`) | Java (`v0.7.0`) | Rust (workspace preview, 30 crates) |
+| Area | Go (`go/v0.8.1`) | Java (`v0.7.0`) | Rust (workspace preview, 30 crates) |
 |---|---|---|---|
 | Linear Declare -> Build lifecycle, configuration, secrets, `Context`, health, background loops, metrics | Built (`go/fw`, `go/config`, `go/secrets`) | Built (`framework-core`) | Built (`fw-core`, `fw-secrets`) |
 | Compile-time guardrails | Built (`fwvet`: 6 `go vet` analyzers + NilAway) | Built (`framework-errorprone`: 5 Error Prone checkers + `@CheckReturnValue` + NullAway via `framework-app-parent`) | Built (`deny(unsafe_code)` + strict Clippy lints + typestate `Valid`/`Authorized`/`Committed`) |

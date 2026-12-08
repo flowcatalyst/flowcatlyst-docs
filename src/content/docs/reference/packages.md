@@ -72,10 +72,10 @@ The framework lives in `flowcatalyst/flowcatalyst-framework` and has one release
 | Package | Channel | Install | Current |
 |---|---|---|---|
 | Java modules `io.flowcatalyst.framework:framework-*` (`framework-bom`, optional `framework-app-parent`, 12 modules + `framework-testing`) | GitHub Packages (Maven). Pushing a tag `vX.Y.Z` runs the `publish` workflow: it sets that version on every module, runs the full build (embedded PostgreSQL 18, no Docker required) and deploys with sources jars | Inherit `framework-app-parent` or import `framework-bom` in `dependencyManagement` at `0.7.0`, then list the modules without versions; configure the GitHub Packages repository with a token. Contract: [build and publishing](/framework/specs/build/) | 0.7.0 |
-| Go core module `github.com/flowcatalyst/framework/go` | Go module proxy, tag `go/vX.Y.Z` (`make -C go release-go BUMP=...`) | `go get github.com/flowcatalyst/framework/go@v0.8.0` | 0.8.0 |
+| Go core module `github.com/flowcatalyst/framework/go` | Go module proxy, tag `go/vX.Y.Z` (`make -C go release-go BUMP=...`) | `go get github.com/flowcatalyst/framework/go@v0.8.1` | 0.8.1 |
 | Go UI module `github.com/flowcatalyst/framework/go/ui` | Tag `go/ui/vX.Y.Z` (`make -C go release-go-ui BUMP=...`) | `go get github.com/flowcatalyst/framework/go/ui@v0.10.0` | 0.10.0 |
 | Go platform integration `github.com/flowcatalyst/framework/go/flowcatalyst` | Tag `go/flowcatalyst/vX.Y.Z`, released on its own | `go get github.com/flowcatalyst/framework/go/flowcatalyst@v0.6.0` | 0.6.0 |
-| Go UI wiring `github.com/flowcatalyst/framework/go/ui/fwui` | Tag `go/ui/fwui/vX.Y.Z`, released on its own | `go get github.com/flowcatalyst/framework/go/ui/fwui@v0.3.0` | 0.3.0 |
+| Go UI wiring `github.com/flowcatalyst/framework/go/ui/fwui` | Tag `go/ui/fwui/vX.Y.Z`, released on its own | `go get github.com/flowcatalyst/framework/go/ui/fwui@v0.4.0` | 0.4.0 |
 | `fw` CLI `github.com/flowcatalyst/framework/go/fwcli` | Tag `go/fwcli/vX.Y.Z`, released on its own (scaffolds Go, Java and Rust services) | `go run github.com/flowcatalyst/framework/go/fwcli/cmd/fw@v0.4.0 new ...` | 0.4.0 |
 | `@flowcatalyst/ui`, `@flowcatalyst/api-runtime`, `@flowcatalyst/push` | Private workspace packages of the framework (`private: true`) | Link by path from a framework checkout | unreleased |
 | Rust crates (`rust/crates/fw-*`, 30 workspace crates) | In `rust/` of the framework repository | Depend by path from a framework checkout | unreleased |
