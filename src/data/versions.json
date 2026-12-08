@@ -1,8 +1,8 @@
 {
   "platform": {
     "fcdev": {
-      "version": "0.40.0",
-      "tag": "fcdev/v0.40.0",
+      "version": "0.40.1",
+      "tag": "fcdev/v0.40.1",
       "date": "2026-12-08"
     },
     "ingestor": {
