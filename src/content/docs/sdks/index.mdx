@@ -80,6 +80,7 @@ it. A dash means it does not.
 | Annotation or attribute declarations | - | Yes (annotations) | - | Yes (PHP attributes, scanned) | - | - |
 | **Receiving** | | | | | | |
 | Webhook signature verification | Yes | Yes | Yes | Yes (middleware) | Yes | - |
+| File signing (`fc-file-sig/v1` classical + ML-DSA-65 hybrid) | Yes (+ SAP CMS) | Yes (+ SAP CMS) | Yes | Yes | Yes (`filesign` feature) | - |
 | Scheduled-job runner | Yes | - | Yes | Yes | - | - |
 | Distributed locks | Yes (memory, Postgres, Redis) | - | Yes (memory, Postgres, Redis) | Yes (Laravel cache) | - | - |
 | Cache | Yes (memory, Postgres, Redis) | - | Yes (memory, Postgres, Redis) | - | - | - |

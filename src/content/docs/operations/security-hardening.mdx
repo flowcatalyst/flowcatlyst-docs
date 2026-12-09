@@ -127,6 +127,13 @@ is described in [security](/platform/security/).
   secrets.
 - [ ] **A rotation plan exists** for each key and secret, with an owner. See
   [key rotation](/operations/runbooks/key-rotation/).
+- [ ] **Signed exports and inbound file verification are explicitly pinned.** If you enable platform
+  export signing (`FC_EXPORT_SIGNING_KEY_PATH`, with optional `FC_EXPORT_SIGNING_MLDSA_KEY_PATH` for
+  post-quantum hybrid), publish retired public keys via `FC_EXPORT_SIGNING_PREVIOUS_JWKS_PATH` during
+  rotations so previously downloaded archives remain verifiable. For inbound partner files (SAP
+  SSF/STRUST CMS or OpenPGP), always pin explicit partner certificates/keyrings and fingerprints —
+  never trust OS root stores — and leave `allowLegacySha1` off unless a legacy SAP ECC sender requires
+  it. See [file signing and verification](/framework/core/file-signing/).
 
 ## Sign-in
 

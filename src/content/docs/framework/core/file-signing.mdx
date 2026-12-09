@@ -1,0 +1,202 @@
+---
+title: "File signing and verification"
+description: "Sign outbound downloads and exports with fc-file-sig/v1 (single or multi-file signed ZIP bundles, detached sidecars, and HTTP headers), opt into post-quantum hybrid signatures (EdDSA/RS256 + ML-DSA-65), and verify inbound files from SAP SSF/STRUST (CMS/PKCS#7) and OpenPGP."
+sources:
+  - "fw:docs/contracts/file-signing.md"
+  - "fw:conformance/filesign/"
+  - "fw:go/filesign/"
+  - "fw:framework-core/src/main/java/io/flowcatalyst/framework/filesign/"
+  - "fw:framework-filesign-pgp/"
+  - "go:pkg/fcsdk/filesign/"
+  - "go:cmd/fcdev/filesign.go"
+  - "go:internal/platform/filesign/"
+---
+
+import { TabItem } from '@astrojs/starlight/components';
+import LangTabs from '../../../../components/LangTabs.astro';
+
+When your service exports invoices, audit archives, or batch CSVs for a downstream system — or ingests
+files pushed from SAP S/4HANA, SAP BTP Integration Suite, banks, or trading partners — TLS only protects
+the bytes while in flight. Once a file lands in S3, on an SFTP dropbox, or in a user's Downloads folder,
+transport security is gone.
+
+FlowCatalyst provides a single, language-neutral **file signing and verification** capability across the
+application framework (Go and Java), all five SDKs (Go, Java, TypeScript, PHP/Laravel, Rust), the
+`fcdev filesign` CLI, and the platform itself:
+
+- **Outbound (`fc-file-sig/v1`)**: Sign one or many files in a single pass, carrying the signature as a
+  self-contained **signed ZIP bundle** (`META-INF/signature.fcsig.json`), a **detached sidecar**
+  (`.fcsig.json`), or **HTTP download headers** (`Content-Digest` RFC 9530 + `X-FC-Signature-Manifest`).
+  Publish verification keys via standard JWKS at `/.well-known/file-signing-keys.json`.
+- **Opt-in post-quantum hybrid**: Classical signing (`EdDSA` / `RS256`) is the default. Add a FIPS 204
+  `ML-DSA-65` key to co-sign manifests (`EdDSA` + `ML-DSA-65` or `RS256` + `ML-DSA-65`) without breaking
+  classical-only verifiers, while letting hybrid-ready receivers enforce `PolicyHybrid`.
+- **Inbound external schemes**: Verify **SAP SSF / STRUST CMS/PKCS#7** (RFC 5652 detached `.p7s` and
+  attached `.p7m` in DER, PEM, bare Base64 ABAP, and streamed BER — zero external dependencies in Go and
+  Java) and **OpenPGP** (RFC 4880 / 9580 detached `.asc`/`.sig` and clearsigned/binary inline).
+
+The normative wire format and refusal reasons are specified in
+[File signing specification](/framework/specs/file-signing/).
+
+## Why XMLDSig is intentionally omitted
+
+XMLDSig requires XML canonicalisation (`C14N`) and DTD/XPath machinery that has a long history of XML
+Signature Wrapping (XSW) and XXE vulnerabilities. If a partner exchanges XML documents (such as SAP IDocs
+or UBL invoices), sign the raw UTF-8 XML bytes as an opaque payload using CMS/PKCS#7 (`.p7s`/`.p7m`),
+OpenPGP (`.asc`/`.sig`), or `fc-file-sig/v1` rather than enveloping XMLDSig.
+
+## Packaging formats
+
+| Mode | Wire carrier | Best for |
+|---|---|---|
+| **Signed ZIP bundle** | Single `.zip` with payload entries + `META-INF/signature.fcsig.json` | User downloads, multi-file exports (e.g. `invoices.csv` + `summary.json`), archiving — nothing can get separated in transit |
+| **Detached sidecar** | `<file>` + `<file>.fcsig.json` | S3 / SFTP drops where a downstream consumer reads the raw CSV/JSON untouched and verifies out-of-band |
+| **HTTP headers** | Raw response body + `Content-Digest` (RFC 9530) + `X-FC-Signature-Manifest` | Direct API downloads such as `GET /api/audit-logs/export` or `GET /api/usage/statements/{clientId}/{period}/csv` |
+
+Every `fc-file-sig/v1` manifest carries **both SHA-256 and SHA-512** digests and exact byte sizes for
+every file, domain-separated with `fc-file-sig/v1\x00` so file signatures can never be confused with
+JWTs or webhook signatures.
+
+## Signing and verifying `fc-file-sig/v1`
+
+<LangTabs>
+  <TabItem label="Go">
+    ```go
+    // Generate or load keys (classical Ed25519 default + optional ML-DSA-65 for hybrid)
+    edKey, _ := filesign.GenerateEd25519Key("exports-ed-2026")
+    pqKey, _ := filesign.GenerateMLDSA65Key("exports-pq-2026")
+
+    // Sign a multi-file ZIP bundle (single streaming pass per file)
+    var zipBuf bytes.Buffer
+    _, _, err := filesign.WriteSignedZip(&zipBuf, []*filesign.SigningKey{edKey, pqKey}, []filesign.FileInput{
+        {Path: "invoices.csv", ContentType: "text/csv", Reader: invoicesReader},
+        {Path: "summary.json", ContentType: "application/json", Reader: summaryReader},
+    }, filesign.SignOptions{
+        Issuer:   "https://billing.acme.example",
+        ClientID: "clt_acme",
+        Purpose:  "monthly-export",
+    })
+
+    // Serve public keys at /.well-known/file-signing-keys.json
+    ks, _ := filesign.NewKeySet(edKey.Public(), pqKey.Public())
+    mux.Handle(filesign.WellKnownKeysPath, filesign.ServeKeysHandler(ks))
+
+    // Verify on the receiving end (use PolicyClassical by default, or PolicyHybrid when requiring PQ)
+    verified, err := filesign.VerifySignedZip(ctx, bytes.NewReader(zipBuf.Bytes()), int64(zipBuf.Len()), ks, filesign.VerifyOptions{
+        Policy:           filesign.PolicyHybrid,
+        ExpectedIssuer:   "https://billing.acme.example",
+        ExpectedClientID: "clt_acme",
+        ExpectedPurpose:  "monthly-export",
+    })
+    ```
+  </TabItem>
+  <TabItem label="Java">
+    ```java
+    // Generate or load keys on JDK 25 (zero external dependencies)
+    var edKey = FileSignKeys.generateEd25519("exports-ed-2026");
+    var pqKey = FileSignKeys.generateMlDsa65("exports-pq-2026");
+
+    // Sign a multi-file ZIP bundle
+    var zipBytes = FileSigner.writeSignedZip(
+        List.of(edKey, pqKey),
+        List.of(
+            new FileSigner.FileEntry("invoices.csv", "text/csv", invoicesBytes),
+            new FileSigner.FileEntry("summary.json", "application/json", summaryBytes)
+        ),
+        new FileSigner.SignOptions("https://billing.acme.example", "clt_acme", "monthly-export", Map.of(), Instant.now())
+    );
+
+    // Publish JWKS JSON at /.well-known/file-signing-keys.json
+    var keySet = FileSignKeys.keySetOf(edKey.toPublicKey(), pqKey.toPublicKey());
+    String jwksJson = keySet.toJwksJson();
+
+    // Verify on the receiving end
+    var verified = FileSigner.verifySignedZip(
+        zipBytes,
+        keySet,
+        new FileSigner.VerifyOptions(FileSigner.Policy.HYBRID, "https://billing.acme.example", "clt_acme", "monthly-export")
+    );
+    ```
+  </TabItem>
+</LangTabs>
+
+Verification refuses any ZIP bundle with zip-slip paths, duplicate entries, missing listed files, or
+extra unsigned entries smuggled into the archive.
+
+## Verifying inbound SAP SSF / STRUST (CMS/PKCS#7)
+
+SAP S/4HANA and ECC sign exported files via `SSF_KRN_SIGN` / `SSF_KRN_SIGN_BY_AS` using certificates
+managed in `STRUST` (often self-signed PSE certificates). Trust is always **explicit** — OS system root
+certificates are never consulted.
+
+<LangTabs>
+  <TabItem label="Go">
+    ```go
+    import "github.com/flowcatalyst/flowcatalyst-framework/go/filesign/cms"
+
+    // Pin the SAP STRUST certificate exported from transaction STRUST
+    sapCerts, err := cms.ParseCertificatesPEM(sapStrustCertPEM)
+
+    // Detached .p7s / .sig (DER, PEM, or bare Base64 from SAP ABAP)
+    verified, err := cms.VerifyDetached(p7sBytes, payloadReader, cms.VerifyOptions{
+        PinnedCerts:       sapCerts,
+        AllowedCertSHA256: []string{"0607c1d8..."}, // optional extra fingerprint pin
+    })
+
+    // Or attached .p7m (supports indefinite-length BER streams)
+    verified, content, err := cms.VerifyAttached(p7mBytes, cms.VerifyOptions{
+        PinnedCerts: sapCerts,
+    })
+    ```
+  </TabItem>
+  <TabItem label="Java">
+    ```java
+    import io.flowcatalyst.framework.filesign.CmsVerifier;
+
+    var sapCerts = CmsVerifier.parseCertificatesPem(sapStrustCertPem);
+    var opts = new CmsVerifier.VerifyOptions(
+        sapCerts,
+        List.of(),          // optional explicit partner CA roots
+        Set.of("0607c1d8..."), // optional SHA-256 cert pin
+        Instant.now(),
+        false,              // useSigningTime
+        false               // allowLegacySha1 (off by default)
+    );
+
+    // Detached .p7s / .sig
+    var verified = CmsVerifier.verifyDetached(p7sBytes, payloadBytes, opts);
+
+    // Or attached .p7m (extracts verified payload bytes)
+    var attached = CmsVerifier.verifyAttached(p7mBytes, opts);
+    byte[] payload = attached.content();
+    ```
+  </TabItem>
+</LangTabs>
+
+Legacy SAP ECC systems that still emit SHA-1 digests are refused by default (`unsupported_alg`); enable
+`AllowLegacySHA1` / `allowLegacySha1 = true` per partner only where required.
+
+## Verifying inbound OpenPGP
+
+OpenPGP support lives in an optional sub-module so services that do not need OpenPGP take zero
+third-party crypto dependencies:
+
+- **Go**: `github.com/flowcatalyst/flowcatalyst-framework/go/filesign/pgp`
+- **Java**: `io.flowcatalyst.framework:framework-filesign-pgp`
+
+Both verify detached ASCII-armored (`.asc`) and binary (`.sig`) signatures as well as inline
+clearsigned/binary messages against explicit pinned public keys (and optional 40-char hex fingerprint
+pins), refusing MD5, SHA-1 (unless opted in), and unsigned trailing text after clearsigned blocks.
+
+## Platform integration and CLI
+
+- **Platform signed exports**: Set `FC_EXPORT_SIGNING_KEY_PATH` (Ed25519 or RSA PKCS#8 PEM) — and
+  optionally `FC_EXPORT_SIGNING_MLDSA_KEY_PATH` for hybrid signatures — to publish
+  `GET /.well-known/file-signing-keys.json` and sign exports from `GET /api/audit-logs/export`
+  (`format=zip` or `format=json`) and `GET /api/usage/statements/{clientId}/{period}/csv`.
+- **Ingestion verification**: Add an optional `signatureVerification` block (`format`: `fcsig-v1`, `cms`,
+  or `pgp`) to an ingestion definition, binding partner certificates/keyrings via `trustSecret` or
+  `jwksUrl`.
+- **CLI (`fcdev filesign`)**: Generate keys (`keygen`), emit JWKS (`jwks`), sign files or multi-file
+  ZIP bundles (`sign`), verify `fcsig-v1` / SAP CMS / OpenPGP (`verify`), and inspect manifests
+  (`inspect`).
