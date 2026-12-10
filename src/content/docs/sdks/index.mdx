@@ -1,6 +1,6 @@
 ---
 title: "SDK overview"
-description: "What the FlowCatalyst SDKs do, a feature matrix checked against each SDK's source, the install channel and current version of each, and how to choose."
+description: "Connect your applications to FlowCatalyst in Go, Java, TypeScript, PHP (Laravel), Rust, or Python."
 sources:
   - "go:docs/releasing.md (Published artifacts; Java SDK (GitHub Packages))"
   - "go:docs/releasing.md"
@@ -16,19 +16,17 @@ sources:
 import { TabItem } from '@astrojs/starlight/components';
 import LangTabs from '../../../components/LangTabs.astro';
 
-FlowCatalyst SDKs connect your existing applications directly to the platform: atomic transactional
-outbox writes, code-first sync of roles, event types, subscriptions and flags on deploy, HMAC
-webhook verification, OIDC and field-worker authentication, and typed control-plane API clients.
+FlowCatalyst SDKs plug your existing applications straight into the platform: transactional outbox
+publishing, code-first definition sync on deploy, webhook signature verification, OIDC and
+field-worker sign-in, and typed API clients.
 
-Six languages have an SDK — **Go, Java, TypeScript, PHP (Laravel), Rust, and Python** — all built to
-the same wire contract and tested against shared conformance vectors. Each SDK wraps the parts that
-fit its ecosystem best (check the [feature matrix](#feature-matrix) for exact coverage), and every
-capability is also directly available over the language-neutral
-[HTTP API](/platform/api-and-console/).
+Six languages are supported — **Go, Java, TypeScript, PHP (Laravel), Rust, and Python** — all
+speaking the same wire contract and tested against shared vectors. Every feature is also available
+directly over the [HTTP API](/platform/api-and-console/).
 
-Building a brand-new multi-tenant service in Go, Java, or Rust? Start with the
-[application framework](/framework/) instead — it builds on the SDKs and gives you the complete
-service structure out of the box.
+Starting a new multi-tenant service in Go, Java, or Rust? Take a look at the
+[application framework](/framework/) — it builds on these SDKs and gives you the full service
+foundation out of the box.
 
 ## What every SDK does
 
@@ -61,7 +59,7 @@ it. A dash means it does not.
 
 | | Go | Java | TypeScript | PHP (Laravel) | Rust | Python |
 |---|---|---|---|---|---|---|
-| **Status** | Released | Released (tag only) | Released | Released | **Unreleased** | **Preview, unpublished** |
+| **Status** | Released | Released (GitHub Packages) | Released | Released | Tagged (`rust-sdk/v0.2.0`) | **Preview** |
 | **Talking to the platform** | | | | | | |
 | Control-plane API client | Yes | Yes | Yes | Yes | Yes (no field workers) | Partial: roles sync, platform config, ingestions |
 | Client-credentials tokens | Yes | Yes | Yes | Yes | Yes | Yes |
@@ -118,10 +116,10 @@ SDKs are installed from a git tag; the Java SDK comes from the platform reposito
 <LangTabs>
   <TabItem label="Go">
     ```sh
-    go get github.com/flowcatalyst/go-sdk@v0.8.0
+    go get github.com/flowcatalyst/go-sdk@v0.12.1
     ```
 
-    The Go module proxy serves the tag. Go 1.27 or later. See the [Go SDK](/sdks/go/).
+    Served via the Go module proxy. Go 1.27 or later. See the [Go SDK](/sdks/go/).
   </TabItem>
   <TabItem label="Java">
     ```xml
@@ -135,20 +133,19 @@ SDKs are installed from a git tag; the Java SDK comes from the platform reposito
     <dependency>
       <groupId>io.flowcatalyst</groupId>
       <artifactId>flowcatalyst-sdk</artifactId>
-      <version>0.0.39</version>
+      <version>0.4.0</version>
     </dependency>
     ```
 
     GitHub Packages needs a token with `read:packages` in a `github-flowcatalyst` server entry of
-    `~/.m2/settings.xml`. Published from 0.0.30; not on Maven Central. Java 25 or later. See the
-    [Java SDK](/sdks/java/).
+    `~/.m2/settings.xml`. Java 25 or later. See the [Java SDK](/sdks/java/).
   </TabItem>
   <TabItem label="TypeScript">
     ```sh
-    npm install github:flowcatalyst/typescript-sdk#v0.30.0
+    npm install github:flowcatalyst/typescript-sdk#v0.34.0
     ```
 
-    The split repository's tag carries the built `dist/`, so no build step is needed. See the
+    The split repository's tag includes the built `dist/`, so no build step is needed. See the
     [TypeScript SDK](/sdks/typescript/).
   </TabItem>
   <TabItem label="PHP">
@@ -157,7 +154,7 @@ SDKs are installed from a git tag; the Java SDK comes from the platform reposito
       "repositories": [
         { "type": "vcs", "url": "https://github.com/flowcatalyst/laravel-sdk" }
       ],
-      "require": { "flowcatalyst/laravel-sdk": "^0.28" }
+      "require": { "flowcatalyst/laravel-sdk": "^0.32" }
     }
     ```
 
@@ -165,17 +162,17 @@ SDKs are installed from a git tag; the Java SDK comes from the platform reposito
   </TabItem>
   <TabItem label="Rust">
     ```toml
-    flowcatalyst-sdk = { git = "<platform repository URL>", rev = "<commit>" }
+    flowcatalyst-sdk = { git = "https://github.com/flowcatalyst/flowcatalyst", tag = "rust-sdk/v0.2.0" }
     ```
 
-    **Not released.** No tag, no crates.io. Pin a commit. See the [Rust SDK](/sdks/rust/).
+    Version `0.2.0` (git dependency, not on crates.io). See the [Rust SDK](/sdks/rust/).
   </TabItem>
   <TabItem label="Python">
     ```sh
     pip install -e clients/python-sdk/packages/flowcatalyst
     ```
 
-    **Preview, not published.** Install from a checkout. See the [Python SDK](/sdks/python/).
+    **Preview.** Install from a checkout. See the [Python SDK](/sdks/python/).
   </TabItem>
 </LangTabs>
 
@@ -183,12 +180,12 @@ SDKs are installed from a git tag; the Java SDK comes from the platform reposito
 
 | SDK | Current version | Tag | How it reaches you |
 |---|---|---|---|
-| Go | v0.8.0 | `go-sdk/vX.Y.Z`; the release script publishes `vX.Y.Z` to `flowcatalyst/go-sdk` | Go module proxy |
-| Java | 0.0.39 | `java-sdk/vX.Y.Z`; a workflow deploys to GitHub Packages | GitHub Packages Maven registry |
-| TypeScript | v0.30.0 | `typescript-sdk/vX.Y.Z`; a workflow splits to `flowcatalyst/typescript-sdk` and tags `vX.Y.Z` | Git dependency |
-| PHP (Laravel) | v0.28.0 | `laravel-sdk/vX.Y.Z`; a workflow splits to `flowcatalyst/laravel-sdk` and tags `vX.Y.Z` | Composer `vcs` repository |
-| Rust | 0.1.0 (unreleased) | none | Git dependency on a commit |
-| Python | 0.0.1 (unreleased) | none | Install from a checkout |
+| Go | v0.12.1 | `go-sdk/vX.Y.Z`; published to `flowcatalyst/go-sdk` | Go module proxy |
+| Java | 0.4.0 | `java-sdk/vX.Y.Z`; deployed to GitHub Packages | GitHub Packages Maven registry |
+| TypeScript | v0.34.0 | `typescript-sdk/vX.Y.Z`; split to `flowcatalyst/typescript-sdk` | Git dependency |
+| PHP (Laravel) | v0.32.0 | `laravel-sdk/vX.Y.Z`; split to `flowcatalyst/laravel-sdk` | Composer `vcs` repository |
+| Rust | 0.2.0 | `rust-sdk/v0.2.0` | Git dependency |
+| Python | 0.0.1 (preview) | none | Install from a checkout |
 
 All the released SDKs are pre-1.0, so a minor release can change an API. Pin an exact tag, and read the
 changelog before you move (the [Go changelog](/sdks/go/changelog/) is on this site; the others ship

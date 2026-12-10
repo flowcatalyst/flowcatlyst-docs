@@ -1,6 +1,6 @@
 ---
 title: "What the framework is"
-description: "Why the FlowCatalyst application framework exists, who it is for and who it is not for, the ideas every page builds on, and how Go, Java and Rust implement the same contracts."
+description: "Build multi-tenant Go, Java, and Rust services that share one clean structure, one set of contracts, and one UI kit."
 sources:
   - "fw:CLAUDE.md"
   - "fw:docs/framework-plumbing.md"
@@ -19,84 +19,56 @@ sources:
   - "fw:conformance/config/config.json"
 ---
 
-## Why the framework exists, and who it is for
+## Build services that feel like one system from day one
 
-Build multi-tenant business services that behave as one cohesive system from day one.
+A growing business rarely runs one app — it runs orders, warehousing, invoicing, field operations,
+and more, often built by different teams. The FlowCatalyst platform gives them shared sign-in,
+permissions, event routing, and operations. The **application framework** is the matching half
+inside each service: atomic use cases with transactional outbox and audit trails, tenant-scoped
+`Context`, compile-time checked SQL, typed OpenAPI and MCP endpoints, signed webhook receivers,
+distributed locks, background jobs, and a shared UI kit — implemented identically in **Go, Java 25,
+and Rust**.
 
-A growing business rarely runs one application — it runs an order service, a warehouse app, an
-invoicing service, a field-service app, and more, often built by different teams at different times.
-The FlowCatalyst platform gives them shared identity, permissions, event routing, and operational
-control. The **application framework** is the matching half inside each service: one clear,
-standardised way to handle everything every service needs — atomic use cases with transactional
-outbox and audit trails, tenant-scoped `Context`, compile-time checked SQL, typed OpenAPI and MCP
-operations, signed webhook receivers, distributed locks, long-running operations, and a shared UI
-kit — written once to a shared specification across Go, Java, and Rust.
+Instead of spending weeks rebuilding plumbing (and chasing subtle drift between services), every
+new service starts with security, multi-tenancy, durability, and observability already wired —
+freeing your team to focus on your domain.
 
-Instead of spending weeks re-implementing plumbing (and debugging subtle differences between
-services), every new service starts with security, multi-tenancy, durability, and observability
-already wired right — leaving your team free to focus on the domain.
+### Best fit
 
-### Who it is for, and who it is not for
+The framework shines when you are building:
 
-It is for:
+- **Business services running alongside FlowCatalyst** — publishing events, handling webhooks and
+  scheduled jobs, and signing users in through the platform.
+- **Domain-rich multi-tenant apps** — where every write needs business validation, an audit trail,
+  and events other services can react to.
+- **Teams pairing engineers with coding agents** — because every service shares the same small,
+  predictable set of patterns.
 
-- Teams building business applications that run **next to the FlowCatalyst platform**: services
-  that publish events, receive dispatch jobs and scheduled-job firings, and serve their own users,
-  who sign in through the platform.
-- Services with a real domain: records with business rules, an audit trail of who changed what,
-  and events that other applications consume.
-- Teams where much of the code is written by coding agents and reviewed by people (see below).
+Because the framework is purpose-built for FlowCatalyst services on PostgreSQL, every request
+carries a customer context, every change goes through a use case, and configuration loads once at
+startup. If you are building a standalone app that will never connect to FlowCatalyst, a
+general-purpose framework is a better match.
 
-It is not for:
+### Designed for clarity — for humans and coding agents alike
 
-- **Building any kind of application.** This is not a Spring Boot or a Laravel. It does not try to
-  cover every shape of application, and it does not offer a choice of databases, ORMs or wiring
-  styles. Where the platform needs many services to behave consistently, the framework's opinion is
-  fixed: every request and every job carries the client (the customer) it acts for, and there is no
-  single-tenant mode; every change goes through a use case that writes its event and audit row in the
-  same transaction; PostgreSQL is the only database; configuration is read once at start-up.
-- **An application that will never run with FlowCatalyst.** The platform module can be switched off
-  (`flowcatalyst.enabled: false`), and the examples run that way for development and tests. But the
-  framework does not deliver the events it writes (the platform does), and people sign in through the
-  platform. Without a platform, much of what the framework gives you has nowhere to go, and a
-  general-purpose framework serves a standalone application better.
+A clean, predictable structure lets both engineers and coding agents move fast with confidence:
 
-### Written so that people and coding agents can follow it
+- **One way to do each thing.** Every data change is a **use case**, and static queries live in
+  build-time [checked SQL](/framework/core/checked-sql/) `.sql` files. No ORM magic and no second
+  way to save a record means one clear pattern to learn and review.
+- **Explicit wiring.** Services declare their capabilities and wire dependencies linearly in plain
+  code (`Declare -> Build` in Go, Java, and Rust). No reflection, no classpath scanning, and no
+  hidden DI container.
+- **Expected outcomes are values.** Use cases return sealed results (`Committed` or `Failed`), and
+  locks return `Completed`, `NotAcquired`, or `Lost` — exhaustively checked at compile time.
+- **Fast, clear startup checks.** Every configuration or wiring problem is reported together at
+  startup, naming the module, key, and fix before the service accepts traffic.
+- **Spec-first and conformance-tested.** Shared language-neutral
+  [specifications](/framework/specs/core/) and [conformance tests](/framework/conformance/) keep
+  Go, Java, and Rust behaving identically, with an injected clock for repeatable tests.
 
-The framework is designed so that a coding agent can write most of an application's code, and so that
-a person, or another agent, can read that code and see what it does. That comes from a handful of
-rules the framework holds itself to:
-
-- **One way to do each thing.** Every change to the application's data is a **use case**, whether an
-  HTTP handler, a dispatch receiver or a scheduled job asks for it. Static queries are
-  [checked SQL](/framework/core/checked-sql/) in `.sql` files, verified at build time. There is
-  deliberately no ORM, no query builder and no second way to save a record, so there is one shape to
-  learn and one shape to review.
-- **Explicit wiring.** An application declares its capabilities and constructs its services in code
-  (linear Declare -> Build in Go, Java and Rust). There is no reflection, no annotation or classpath
-  scanning and no dependency-injection container, so what a piece of code uses is visible in its
-  constructor and its arguments, and nothing is wired somewhere the reader cannot see.
-- **Expected outcomes are values.** A use case returns a sealed result, `Committed` or `Failed`, with
-  an error that has a kind and a code; a lock returns `Completed`, `NotAcquired` or `Lost`. The Java
-  compiler checks that a `switch` handles every case, and in Go a lint (`gochecksumtype`) does the same
-  for sealed types. Exceptions and panics are for programming errors and infrastructure failure only.
-- **Mistakes stop the start, all at once.** Configuration and wiring are checked before the service
-  accepts any work, and every problem is reported together, each naming its module, its key and what
-  to do, for example
-  `module 'fc': key 'flowcatalyst.client-secret': missing required setting; set it in config/application.yaml, config/secrets.local.yaml (local and test only) or as environment variable FLOWCATALYST_CLIENT_SECRET`.
-- **Specifications first, documentation in the same change.** Each capability has a written,
-  language-neutral [specification](/framework/specs/core/) before it has code. In the framework's own
-  repository, a change to public behaviour must update its guide page in the same commit, and a check
-  fails if a guide page names a type that no longer exists in the code.
-- **Behaviour is tested, not described.** Shared test files hold the expected inputs and outputs of
-  both implementations ([Conformance](/framework/conformance/)), and time comes from an injected clock,
-  so tests are repeatable.
-
-None of this makes generated code correct by itself. What it does is make the code regular enough
-that a reviewer reads the same few shapes in every service, and that most mistakes fail at start-up,
-at build time or in a test rather than in production. Use [`fw new`](/framework/new-service/) to
-scaffold a new Go or Java service complete with `AGENTS.md`, `CLAUDE.md`, and the framework's
-[coding-agent skills](/framework/coding-agents/).
+Run [`fw new`](/framework/new-service/) to scaffold a new Go, Java, or Rust service complete with
+`AGENTS.md`, `CLAUDE.md`, and the framework's [coding-agent skills](/framework/coding-agents/).
 
 ## The ideas every page builds on
 

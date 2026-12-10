@@ -1,9 +1,10 @@
 ---
 title: "Decisions"
-description: "Architecture decision records: context, decision, consequences, alternatives, status, date and evidence."
+description: "53 architecture decision records explaining why FlowCatalyst is designed the way it is."
 ---
 
-Each record states the context, the decision, its consequences (good and bad), the alternatives considered, and links to the pages that describe the result. Dates are taken from the history of the relevant source; "approx." marks an inferred date. A record is marked Superseded when later work replaced it, and only ADR 0007 is at the moment; one is marked partly built where the decision stands but the implementation is incomplete.
+Every major architectural choice behind FlowCatalyst is recorded in the open — including the
+context, trade-offs, and alternatives considered.
 
 | # | Title | Status | Area | Date |
 |---|---|---|---|---|

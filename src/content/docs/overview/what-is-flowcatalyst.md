@@ -1,6 +1,6 @@
 ---
 title: What is FlowCatalyst
-description: The problem FlowCatalyst solves, what it takes off every application, and what it deliberately is not.
+description: One self-hosted platform for multi-tenant events, sign-in, functions, ingestion, live updates, and operator tooling on PostgreSQL.
 sources:
   - "go:README.md"
   - "go:docs/published/10-platform-overview.md"
@@ -13,114 +13,96 @@ sources:
   - "go:internal/platform/dispatchjob/processing/processing.go"
 ---
 
-FlowCatalyst is the cohesive, self-hosted platform foundation for teams building multi-tenant,
-event-driven business applications. Instead of stitching together separate auth servers, webhook
-routers, cron schedulers, data ingestors, feature flags, push gateways, and admin consoles,
-FlowCatalyst brings them together in one binary backed by PostgreSQL — unified by a single model of
-tenants, applications, permissions, and audit trails.
+FlowCatalyst gives you everything multi-tenant business applications need to work together — without
+stitching together half a dozen separate tools. Events, sign-in, scheduled work, serverless
+functions, data ingestion, live updates, feature flags, and an operator console all ship in one fast
+binary on PostgreSQL, sharing one model of customers, apps, permissions, and audit history.
 
-At its core, business events bring order to multi-service systems. Applications publish a business
-fact once in their own database transaction; FlowCatalyst routes it to every matching subscriber
-with in-flight locking, per-group FIFO ordering, back-pressure pools, retries, and full operator
-visibility. Right beside that messaging backbone sits shared OAuth2/OIDC identity, serverless
-functions, data ingestion, scheduled jobs, real-time push, feature flags, and mobile app updates.
+Your apps stay focused on your business logic. Save a change and record an event in one database
+transaction, and FlowCatalyst handles the rest: ordered delivery, automatic retries, rate limits,
+signed webhooks, and full visibility when you need to inspect or replay anything.
 
-## The problem
+## Why teams use it
 
-A business system rarely lives alone. An order placed in one application has to reach the
-warehouse system, the invoicing system and a partner's API. A delivery recorded by a driver's
-phone has to update the customer portal. Each of those hand-offs looks small, and each one
-quietly needs the same machinery:
+Real business software rarely lives in one app. An order placed in your sales app has to reach the
+warehouse, invoicing, and a partner's API. A delivery logged on a driver's phone has to update the
+customer portal. Every one of those hand-offs needs the same foundation:
 
-- the event must not be lost if the producer crashes after committing its own data;
-- it must reach every interested consumer, and only those;
-- a consumer that is down or slow must be retried, without hammering it and without holding up
-  everyone else;
-- events about the same order must arrive in the order they happened;
-- someone must be able to see what was sent, what failed and why, and send it again;
-- all of this must respect which customer (tenant) the data belongs to.
+- events never get lost if an app crashes right after saving its data;
+- every interested service receives the event, and nobody else;
+- slow or temporarily down endpoints retry gracefully without blocking other work;
+- updates for the same order arrive in order;
+- operators can see what happened, fix a failed delivery, and resend it in one click;
+- every piece of data stays cleanly scoped to the right customer.
 
-When every application writes that machinery for itself, the copies differ and most are
-incomplete. The usual results are retries without backoff, ordering that holds until the first
-failure, and no way for an operator to answer "did the warehouse get order 4711?".
+Building that machinery inside every service takes months and drifts over time. Sign-in and
+permissions have the same problem: separate user tables, separate passwords, and painful access
+reviews. FlowCatalyst solves both once, in one place.
 
-Identity has the same shape. Every application needs sign-in, roles, service credentials and a
-notion of which customer a user belongs to. When each application builds its own, users get one
-password per system, and access reviews have to visit every database.
+## What FlowCatalyst handles for you
 
-## What the platform takes off each application
-
-| Concern | What FlowCatalyst does |
+| Capability | How it helps your team |
 |---|---|
-| **Not losing events** | The SDKs and frameworks write an event into an `outbox_messages` table in the application's own database, in the same transaction as the business change. A relay then sends it to the platform. A crash can delay an event, but cannot lose it or invent one. |
-| **Routing** | **Subscriptions** bind event types to an endpoint. The platform matches each event against them and creates one **dispatch job** per delivery. |
-| **Delivery** | Each dispatch job is sent as an HTTP `POST`, signed with HMAC-SHA256 and carrying a bearer token, so the receiver can prove it came from the platform. |
-| **Retry** | Failed deliveries are rescheduled with backoff and eventually parked as `FAILED` for an operator, never retried forever and never dropped silently. |
-| **Ordering** | Events that share a **message group** (for example one order's id) are delivered first-in, first-out. Events in different groups are delivered in parallel. |
-| **Rate limits and isolation** | **Dispatch pools** cap concurrency and rate per consumer, so one slow consumer cannot starve the others. |
-| **Backing off** | A consumer that keeps failing has its jobs rescheduled with growing delays instead of being called again at once. The router also opens a circuit breaker on any endpoint it calls that stops answering at the transport level. |
-| **Audit and operations** | Every event, dispatch job and attempt is stored and searchable. Operators can requeue, redrive, cancel or correct a job's payload from the console or the API, and every administrative action is audited. |
-| **Identity** | A full OAuth 2.0 and OpenID Connect provider: password, passkey and organisation single sign-on, second factors, service accounts, roles built from permissions, delegation to customer administrators. |
-| **Tenancy** | One model of **clients** (tenants), applications and principal **tiers** that both the messaging and the identity sides use. |
-| **Declaring it in code** | Applications declare their event types, subscriptions, roles, scheduled jobs, feature flags and more in code, and sync them to the platform on every deploy. |
-| **Functions, ingestion, push &amp; flags** | Run versioned Wasm, JS, and JVM **functions**, ingest files/queues/APIs with the **Apache Camel ingestor**, stream live signals via **Push (SSE)**, govern rollouts with typed **feature flags** and **config/secrets**, and ship signed **Expo OTA app updates**. |
+| **Zero-loss publishing** | Write your event to an `outbox_messages` table in the same database transaction as your business change. Crashes can delay a delivery, never lose one. |
+| **Smart routing** | **Subscriptions** connect event types to endpoints so each event automatically fans out into tracked **dispatch jobs**. |
+| **Signed webhooks** | Every delivery arrives as an HTTP `POST` with an HMAC-SHA256 signature and bearer token, so receivers can verify it immediately. |
+| **Graceful retries** | Failed deliveries back off automatically and surface as `FAILED` in the console — never retried forever and never silently dropped. |
+| **Per-group ordering** | Events sharing a **message group** (like an order ID) arrive in strict order, while unrelated groups run in parallel at full speed. |
+| **Consumer protection** | **Dispatch pools** cap concurrency and rate per consumer, and circuit breakers protect struggling endpoints from overload. |
+| **Full visibility** | Search every event, job, and attempt in the console. Requeue, redrive, cancel, or edit a payload with one click — every action is audited. |
+| **Built-in sign-in** | Full OAuth 2.0 / OIDC provider with passwords, passkeys, 2FA, organisation SSO, service accounts, customer portals, and field-worker PIN sign-in. |
+| **Native multi-tenancy** | One shared model of customers (**clients**), applications, and access tiers across messaging, identity, config, and audit logs. |
+| **Code-first setup** | Declare event types, subscriptions, roles, schedules, and feature flags in code and sync them automatically on deploy. |
+| **Functions, ingestion, push &amp; flags** | Run TypeScript, Go, Rust, or Java **functions**, ingest files/queues/APIs with **Apache Camel**, stream live updates with **Push (SSE)**, manage **feature flags** and **encrypted secrets**, and ship signed **Expo app updates**. |
 
-The [architecture overview](/overview/architecture/) shows how every piece fits together in one
+See the [architecture overview](/overview/architecture/) for how every piece fits together in one
 binary.
 
-## Why it is built this way
+## Key design choices
 
-A few clear architectural choices keep the platform simple, fast, and predictable. Each has its own
-page under Concepts and Decisions; in short:
+A few clean decisions keep FlowCatalyst simple to reason about and easy to run:
 
-- **The producer writes the event in its own transaction.** Writing to the database and calling
-  another service cannot be made atomic. Writing the event as a row next to the business data can,
-  and a separate relay turns that row into a delivery. This is the transactional outbox pattern
-  ([details](/concepts/outbox/)).
-- **Ordering is per message group, not global.** A global order forces every event through one queue
-  at the speed of the slowest consumer. Most business rules only need "events about this order
-  arrive in order", so FlowCatalyst orders within a group and parallelises across groups
-  ([details](/concepts/ordering/)).
-- **Once-and-only-once delivery, with idempotent consumers.** FlowCatalyst locks every in-flight
-  dispatch job in PostgreSQL so a job never runs concurrently and never re-runs once acknowledged.
-  Unacknowledged failures retry with backoff, events can be replayed to new subscribers, and
-  operators can intentionally resend a job — and every delivery carries a stable id so handlers stay
-  idempotent ([details](/concepts/delivery/)).
-- **The platform keeps the record.** Every event and dispatch job is a row in PostgreSQL, the system
-  of record. The queue only carries a pointer to a job, so an operator can always inspect a job,
-  fix a payload, or resend it cleanly.
-- **Identity sits beside messaging.** The same principals, tenants and permissions decide who may
-  publish, who may subscribe, which service account signs a delivery and who may sign in to an
-  application. Keeping them in one place means one audit trail and one access review
-  ([details](/overview/architecture/#identity-beside-messaging)).
+- **Publish inside your transaction.** Saving data and calling another service over HTTP can drift
+  apart. Writing the event row in the same database transaction guarantees they stay in sync
+  ([outbox details](/concepts/outbox/)).
+- **Order per group, parallelise everything else.** Ordering every event globally slows the whole
+  system down. Ordering per message group keeps related events sequential while everything else
+  flies in parallel ([ordering details](/concepts/ordering/)).
+- **Safe retries with stable job IDs.** FlowCatalyst locks each in-flight job in PostgreSQL so it
+  never runs twice at once, retries failures with backoff, supports replay and resend, and sends a
+  stable job ID so consumers deduplicate effortlessly ([delivery details](/concepts/delivery/)).
+- **PostgreSQL as the system of record.** Every event and dispatch job lives in PostgreSQL, while
+  the queue only carries lightweight pointers — so operators can always inspect, fix, and replay
+  jobs cleanly.
+- **Identity right beside messaging.** One set of customers, apps, and roles powers sign-in, event
+  publishing, webhook signing, and audit logs ([identity beside messaging](/overview/architecture/#identity-beside-messaging)).
 
-## Clear scope boundaries
+## Focused by design
 
-FlowCatalyst stays focused and easy to operate by drawing a few deliberate boundaries:
+FlowCatalyst stays lean and easy to operate by focusing on business integration and pairing cleanly
+with specialist tools when you need them:
 
-- **Not a general-purpose message broker or stream.** FlowCatalyst uses a queue (PostgreSQL, Amazon
-  SQS FIFO, or NATS JetStream) underneath, but applications publish and receive over plain HTTP. For
-  raw high-volume streaming between your own services, use a broker directly.
-- **Not a workflow engine.** FlowCatalyst routes events, fires schedules, and lets you document
-  multi-step **processes**, rather than executing workflow graphs. For complex multi-step flows,
-  services orchestrate cleanly via process managers subscribing to events (see
+- **Plain HTTP for applications.** Under the hood FlowCatalyst can use PostgreSQL, Amazon SQS FIFO,
+  or NATS JetStream, while your apps talk simple HTTP. For raw high-volume telemetry streams, pair
+  directly with a streaming broker.
+- **Event-driven orchestration.** FlowCatalyst handles reliable routing, schedules, and **process**
+  documentation, while your services own business workflow logic cleanly as event subscribers (see
   [Principles and design patterns](/framework/principles/)).
-- **Not schema-enforced at ingest.** FlowCatalyst acts as an event, API, and process registry for
-  discovery, documentation, and tooling (including MCP), without blocking or rejecting events at
-  ingest.
-- **Not a place to run untrusted third-party code.** Functions are first-party code written by the
-  team operating the platform; the sandbox isolates faults rather than hostile multi-tenant code.
-- **Not a store for client-side state.** Push sends lightweight change signals ("order 4711
-  changed"); the application's API remains the source of truth for the data itself.
+- **Frictionless registry.** Register event types, OpenAPI specs, and processes for discovery, docs,
+  and AI tooling (MCP) without blocking event delivery.
+- **First-party functions.** Functions are written by your team and sandboxed for fault isolation
+  and clean resource limits.
+- **Lightweight live signals.** Push delivers instant change signals ("order 4711 updated") while
+  your application's API stays the single source of truth.
 
-## Who uses which part
+## Pick your starting point
 
-| You are | You use |
+| If you are... | Start with |
 |---|---|
-| An application developer publishing or consuming events | An SDK (Go, Java, TypeScript, PHP/Laravel, Rust) and `fcdev` on your machine. Start with [Your first event](/start/first-event/). |
-| A team building a new business service | The [application framework](/framework/) (Java or Go), which builds on the Go or Java SDK. |
-| A platform administrator | The console at `/ui`: clients, applications, users, subscriptions, dispatch jobs, audit. See [Guides](/guides/). |
-| An operator running FlowCatalyst | The `fc-server` binary and its subsystem toggles. See [Operations](/operations/). |
+| Connecting an existing app to events or sign-in | An SDK (Go, Java, TypeScript, PHP/Laravel, or Rust) and `fcdev` locally. Try [Your first event](/start/first-event/). |
+| Building a new business service | The [application framework](/framework/) in Go, Java, or Rust. |
+| Managing tenants, users, or deliveries | The web console at `/ui` and [Guides](/guides/). |
+| Deploying and scaling FlowCatalyst | The single `fc-server` binary and [Operations](/operations/). |
 
-Next: the [architecture overview](/overview/architecture/), then
-[the FlowCatalyst family](/overview/family/) for which library to pick.
+Next: explore the [architecture overview](/overview/architecture/) or browse
+[the FlowCatalyst family](/overview/family/) to pick the right library.

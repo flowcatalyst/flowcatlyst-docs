@@ -1,6 +1,6 @@
 ---
 title: "Operations"
-description: "Deploy, run, scale, monitor and upgrade the platform. Cloud-neutral, with AWS and Google Cloud notes in synced tabs."
+description: "Deploy, scale, monitor, secure, and upgrade FlowCatalyst on AWS, Google Cloud, or your own servers."
 sources:
   - "go:README.md (Binaries, Operator notes)"
   - "go:cmd/fc-server/main.go"
@@ -8,11 +8,9 @@ sources:
   - "go:docs/environment-variables.md"
 ---
 
-This section is for the team that runs FlowCatalyst: the people who deploy it, keep it healthy,
-size it, upgrade it and get paged when something stops moving. It assumes you know what the
-platform does (see [Concepts](/concepts/) and [Platform internals](/platform/)) and concentrates on
-what you have to provide, what you have to set, what to watch, and what to do when something goes
-wrong.
+Everything you need to deploy FlowCatalyst cleanly and keep it running smoothly — from your first
+single-node setup to multi-node high availability, monitoring, upgrades, and symptom-first
+runbooks.
 
 ## The shape of a deployment
 

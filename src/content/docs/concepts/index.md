@@ -1,19 +1,18 @@
 ---
 title: "Concepts"
-description: "Explanation pages: what each thing in FlowCatalyst is, why it is shaped that way and how it relates to the others, with suggested reading paths."
+description: "Clear explanations of FlowCatalyst's building blocks — tenancy, messaging, functions, ingestion, push, and feature flags."
 sources:
   - "plan/information-architecture.md (section 3)"
   - "src/content/docs/concepts/"
 ---
 
-The Concepts pages explain **what** each part of FlowCatalyst is and **why** it is shaped the way it
-is. They are written for developers and architects who build on the platform: read them before the
-how-to [Guides](/guides/) and alongside the exact [Reference](/reference/). Each page ends with links
-to the matching guide, reference and decision pages. How each component is built inside, and how to
-run it, is in [Platform](/platform/) and [Operations](/operations/).
+Understand how each piece of FlowCatalyst fits together — from multi-tenant sign-in and reliable
+event delivery to functions, ingestion, and live push. Pair these with the hands-on
+[Guides](/guides/) when you are ready to build, or jump into [Reference](/reference/) for exact
+schemas and endpoints.
 
-If you are new, read the [architecture overview](/overview/architecture/) and the
-[glossary](/overview/glossary/) first.
+New here? Start with the [architecture overview](/overview/architecture/) and
+[glossary](/overview/glossary/).
 
 ## Tenancy and access
 

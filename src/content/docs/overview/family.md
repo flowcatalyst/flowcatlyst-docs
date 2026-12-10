@@ -1,6 +1,6 @@
 ---
 title: The FlowCatalyst family
-description: The platform, fcdev, the SDKs, the function SDKs, the field libraries, the application frameworks and the UI packages, and which to use when.
+description: Pick the right piece — the platform, local CLI, SDKs, function SDKs, mobile libraries, and application frameworks.
 sources:
   - "go:README.md"
   - "go:docs/releasing.md"

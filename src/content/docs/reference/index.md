@@ -1,18 +1,14 @@
 ---
 title: "Reference"
-description: "Exact facts: the HTTP API, wire formats, token claims, error codes, identifiers, signatures, permissions, configuration and metrics. Generated from the source repositories wherever possible."
+description: "Complete lookup tables for FlowCatalyst's HTTP API, wire formats, token claims, error codes, permissions, config, and metrics."
 sources:
   - "plan/information-architecture.md"
 ---
 
-The reference section is for looking things up. It states what the platform does, exactly, and leaves out
-the reasons; for those, see [Concepts](/concepts/). Pages marked **generated** are produced from the source
-repositories by `pnpm generate` and are never edited by hand: the platform's OpenAPI lockfile, the seeded
-permissions and roles, the event types, the environment-variable document, the metrics registrations and the
-command definitions. Every other page is written by hand and verified against the code.
-
-If an older document and a reference page disagree, the reference page follows the code. If something is
-planned or not built, the page says so.
+Quick, exact lookup tables for endpoints, wire formats, token claims, permissions, environment
+variables, and metrics. Pages marked **generated** are built directly from the source repositories
+so they always stay in sync with the code. For explanations and context, see
+[Concepts](/concepts/).
 
 ## The HTTP surface
 

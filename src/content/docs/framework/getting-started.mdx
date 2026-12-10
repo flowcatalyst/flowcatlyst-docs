@@ -1,6 +1,6 @@
 ---
 title: "Getting started"
-description: "What you need, how to depend on the framework in Go (modules), Java (framework-app-parent or Maven BOM) or Rust (git-tagged crates), and the smallest running application."
+description: "Add the FlowCatalyst framework in Go, Java, or Rust and boot your first PostgreSQL-backed service in minutes."
 sources:
   - "fw:docs/contracts/build.md"
   - "fw:docs/contracts/go-build.md"
@@ -17,7 +17,7 @@ sources:
   - "fw:rust/Cargo.toml"
   - "fw:rust/rust-toolchain.toml"
   - "fw:rust/examples/locks-demo"
-  - "fw:go/go.mod (direct requirements at go/v0.8.1)"
+  - "fw:go/go.mod (direct requirements at go/v0.10.0)"
   - "fw:go/fw/launch.go, app.go"
   - "fw:go/config/load.go, sections.go"
   - "fw:go/database/database.go, migrations.go"
@@ -67,7 +67,7 @@ to create tables in.
 
 The framework is not on Maven Central or crates.io and has no installer: Go fetches it as ordinary
 Go modules, Java reads it from the framework's GitHub Packages registry, and Rust depends on git
-tags (`rust-v0.1.0`) of the framework repository. This step makes the build resolve it.
+tags (`rust-v0.2.0`) of the framework repository. This step makes the build resolve it.
 
 <LangTabs>
 <TabItem label="Go">
@@ -77,27 +77,27 @@ versions are tags with the directory as prefix, resolved by the Go module proxy:
 
 | Module | Tag | Released | What it is |
 |---|---|---|---|
-| `github.com/flowcatalyst/framework/go` | `go/vX.Y.Z` | **v0.8.1** | the core: `fw`, `config`, `database`, `usecase`, `httpfw`, `locks`, `push`, `auth`, `admin`, `flags`, `protect`, `longrun`, `mcp`, and the rest |
+| `github.com/flowcatalyst/framework/go` | `go/vX.Y.Z` | **v0.10.0** | the core: `fw`, `config`, `database`, `usecase`, `httpfw`, `locks`, `push`, `auth`, `admin`, `flags`, `protect`, `longrun`, `mcp`, and the rest |
 | `github.com/flowcatalyst/framework/go/ui` | `go/ui/vX.Y.Z` | **v0.10.0** | the optional server-rendered UI (templ, Datastar, design tokens & themes, i18n) |
-| `github.com/flowcatalyst/framework/go/flowcatalyst` | `go/flowcatalyst/vX.Y.Z` | **v0.6.0** | the platform integration (client, definition sync, receivers). It is the only module that imports the platform SDK (`github.com/flowcatalyst/go-sdk`) |
+| `github.com/flowcatalyst/framework/go/flowcatalyst` | `go/flowcatalyst/vX.Y.Z` | **v0.7.0** | the platform integration (client, definition sync, receivers). It is the only module that imports the platform SDK (`github.com/flowcatalyst/go-sdk`) |
 | `github.com/flowcatalyst/framework/go/ui/fwui` | `go/ui/fwui/vX.Y.Z` | **v0.4.0** | wiring between `go/ui`, `httpfw`, `push`, and `longrun` (live views, admin pages, long-run progress) |
-| `github.com/flowcatalyst/framework/go/fwcli` | `go/fwcli/vX.Y.Z` | **v0.4.0** | `fw`, the service scaffolding and skills CLI (`fw new`, `fw skills update`) |
+| `github.com/flowcatalyst/framework/go/fwcli` | `go/fwcli/vX.Y.Z` | **v0.6.0** | `fw`, the service scaffolding and skills CLI (`fw new`, `fw skills update`) |
 
 ```sh
-go get github.com/flowcatalyst/framework/go@v0.8.1
+go get github.com/flowcatalyst/framework/go@v0.10.0
 ```
 
 There is no BOM, build tag or feature flag. A driver is a package (for example `locks/redislock`,
 `locks/dblock`) that is compiled only when you import it; the module graph may list a dependency
 a binary never builds. Beyond the standard library, the core module's direct requirements at
-`go/v0.8.1` are pgx v5, go-redis v9, a YAML library, the AWS SDK (for the S3 object store) and go-jet
+`go/v0.10.0` are pgx v5, go-redis v9, a YAML library, the AWS SDK (for the S3 object store) and go-jet
 (for optional dynamic list queries; static checked SQL uses `sqlc`), plus test and build tooling (an
 embedded PostgreSQL, `lib/pq` and `golang.org/x/tools`). See [In Go, the standard library is most of
 the framework](/framework/#in-go-the-standard-library-is-most-of-the-framework).
 
 **Using the platform integration in Go.** `go/flowcatalyst` is released with its own tags
 (`go/flowcatalyst/vX.Y.Z`) and requires the core module by version, so a Go service outside the repository can
-`go get github.com/flowcatalyst/framework/go/flowcatalyst@v0.6.0`. See [Framework status](/framework/status/).
+`go get github.com/flowcatalyst/framework/go/flowcatalyst@v0.7.0`. See [Framework status](/framework/status/).
 
 Go tests need no Docker. In a test package, `fwtest.Main(m, ...)` in `TestMain` starts one embedded
 PostgreSQL 18 per test binary; `fwtest.NewDatabase(t)` returns a database cloned from a template
@@ -112,7 +112,7 @@ instead (a role that may `CREATE DATABASE`). The PostgreSQL binaries are unpacke
 
 The Java framework is published to **GitHub Packages** (`https://maven.pkg.github.com/flowcatalyst/framework`)
 by the `publish` workflow whenever a tag `v<major>.<minor>.<patch>` is pushed. The tag sets the
-version of every module, `framework-bom`, and `framework-app-parent`. The latest release is **0.7.0**.
+version of every module, `framework-bom`, and `framework-app-parent`. The latest release is **0.9.0**.
 Use 0.1.1 or later (`v0.1.0` is an incomplete upload and must not be used).
 
 GitHub Packages asks for a token with `read:packages` for Maven reads, even for a public package.
@@ -154,7 +154,7 @@ In GitHub Actions, `actions/setup-java` writes that server entry for you (`serve
 ### Recommended: inherit `framework-app-parent`
 
 The easiest setup inherits `framework-app-parent` (this is what `fw new --lang java` generates). It
-configures Java 25, imports `framework-bom:0.7.0`, enables Error Prone + NullAway + the five
+configures Java 25, imports `framework-bom:0.9.0`, enables Error Prone + NullAway + the five
 `framework-errorprone` compile-time guardrails, and manages Surefire and
 `framework-sql-maven-plugin` so you list only the framework modules you need:
 
@@ -162,7 +162,7 @@ configures Java 25, imports `framework-bom:0.7.0`, enables Error Prone + NullAwa
 <parent>
   <groupId>io.flowcatalyst.framework</groupId>
   <artifactId>framework-app-parent</artifactId>
-  <version>0.7.0</version>
+  <version>0.9.0</version>
   <relativePath/>
 </parent>
 
@@ -198,7 +198,7 @@ Vert.x 5, HikariCP, the PostgreSQL driver, JUnit 6, Zonky embedded PostgreSQL 18
 
 ```xml
 <properties>
-  <framework.version>0.7.0</framework.version>
+  <framework.version>0.9.0</framework.version>
   <maven.compiler.release>25</maven.compiler.release>
   <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
 </properties>
@@ -262,14 +262,14 @@ cd framework
 ```
 
 The poms carry `0.1.0-SNAPSHOT` on every commit **and at every release tag**: the publish workflow sets the
-release version only while it runs. So `./mvnw install` at the `v0.7.0` tag installs `0.1.0-SNAPSHOT`.
+release version only while it runs. So `./mvnw install` at the `v0.9.0` tag installs `0.1.0-SNAPSHOT`.
 To install a release under its own version, set `framework.version` in `framework-app-parent` and run
 `versions:set` as the workflow does:
 
 ```sh
-git checkout v0.7.0
-./mvnw -B org.codehaus.mojo:versions-maven-plugin:2.19.1:set-property -f framework-app-parent/pom.xml -Dproperty=framework.version -DnewVersion=0.7.0 -DgenerateBackupPoms=false
-./mvnw -B org.codehaus.mojo:versions-maven-plugin:2.19.1:set -DnewVersion=0.7.0 -DprocessAllModules=true -DgenerateBackupPoms=false
+git checkout v0.9.0
+./mvnw -B org.codehaus.mojo:versions-maven-plugin:2.19.1:set-property -f framework-app-parent/pom.xml -Dproperty=framework.version -DnewVersion=0.9.0 -DgenerateBackupPoms=false
+./mvnw -B org.codehaus.mojo:versions-maven-plugin:2.19.1:set -DnewVersion=0.9.0 -DprocessAllModules=true -DgenerateBackupPoms=false
 ./mvnw install -DskipTests
 git checkout -- .          # put the poms back
 ```
@@ -282,7 +282,7 @@ an authentication error. If it cannot, the token or the `github` server entry is
 <TabItem label="Rust">
 
 The Rust framework lives in `rust/crates/` of the framework repository (edition 2024, Rust 1.98,
-pinned by `rust/rust-toolchain.toml`) and is released by git tag (**`rust-v0.1.0`**) rather than
+pinned by `rust/rust-toolchain.toml`) and is released by git tag (**`rust-v0.2.0`**) rather than
 crates.io (`publish = false` stays on every crate by design; see
 [the Rust build contract](/framework/specs/rust-build/)). It ships as 30 workspace crates covering
 the full framework surface — depend on the crates you need via git tag, pinning every `fw-*` line to
@@ -323,16 +323,16 @@ the same tag:
 
 ```toml
 [dependencies]
-fw-core = { git = "https://github.com/flowcatalyst/framework", tag = "rust-v0.1.0", features = ["sqlx"] }
-fw-db = { git = "https://github.com/flowcatalyst/framework", tag = "rust-v0.1.0" }
-fw-locks = { git = "https://github.com/flowcatalyst/framework", tag = "rust-v0.1.0", features = ["postgres", "redis"] }
-fw-redis = { git = "https://github.com/flowcatalyst/framework", tag = "rust-v0.1.0" }
-fw-usecase = { git = "https://github.com/flowcatalyst/framework", tag = "rust-v0.1.0" }
-fw-http = { git = "https://github.com/flowcatalyst/framework", tag = "rust-v0.1.0" }
-fw-flowcatalyst = { git = "https://github.com/flowcatalyst/framework", tag = "rust-v0.1.0", features = ["postgres"] }
+fw-core = { git = "https://github.com/flowcatalyst/framework", tag = "rust-v0.2.0", features = ["sqlx"] }
+fw-db = { git = "https://github.com/flowcatalyst/framework", tag = "rust-v0.2.0" }
+fw-locks = { git = "https://github.com/flowcatalyst/framework", tag = "rust-v0.2.0", features = ["postgres", "redis"] }
+fw-redis = { git = "https://github.com/flowcatalyst/framework", tag = "rust-v0.2.0" }
+fw-usecase = { git = "https://github.com/flowcatalyst/framework", tag = "rust-v0.2.0" }
+fw-http = { git = "https://github.com/flowcatalyst/framework", tag = "rust-v0.2.0" }
+fw-flowcatalyst = { git = "https://github.com/flowcatalyst/framework", tag = "rust-v0.2.0", features = ["postgres"] }
 
 [dev-dependencies]
-fw-test = { git = "https://github.com/flowcatalyst/framework", tag = "rust-v0.1.0" }
+fw-test = { git = "https://github.com/flowcatalyst/framework", tag = "rust-v0.2.0" }
 ```
 
 To develop against a local checkout of the framework, add an uncommitted
@@ -340,7 +340,7 @@ To develop against a local checkout of the framework, add an uncommitted
 `rust/crates/`. Install the `cargo-fw` checked-SQL helper from the same tag:
 
 ```sh
-cargo install --locked --git https://github.com/flowcatalyst/framework --tag rust-v0.1.0 cargo-fw
+cargo install --locked --git https://github.com/flowcatalyst/framework --tag rust-v0.2.0 cargo-fw
 ```
 
 The workspace enforces `#![deny(unsafe_code)]`, strict Clippy lints (`unwrap_used`, `expect_used`,

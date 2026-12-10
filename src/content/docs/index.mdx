@@ -1,11 +1,11 @@
 ---
 title: FlowCatalyst documentation
-description: Documentation for the FlowCatalyst platform, its application frameworks, and its SDKs.
+description: Build multi-tenant, event-driven business applications with one self-hosted platform on PostgreSQL — plus Go, Java, and Rust frameworks and SDKs.
 template: splash
 hero:
-  tagline: The open-source, self-hosted foundation for multi-tenant, event-driven business applications. Reliable event routing, built-in OAuth2/OIDC identity, serverless functions, data ingestion, scheduled jobs, real-time push, feature flags, and Go, Java & Rust application frameworks — running from one binary on PostgreSQL.
+  tagline: Ship multi-tenant business applications without rebuilding the plumbing. Events, sign-in, functions, data ingestion, live updates, feature flags, and an operator console — all from one binary on PostgreSQL.
   actions:
-    - text: Run it locally in 5 minutes
+    - text: Run locally in 5 minutes
       link: /start/install-fcdev/
       icon: right-arrow
     - text: What is FlowCatalyst
@@ -19,19 +19,19 @@ import { CardGrid, LinkCard } from '@astrojs/starlight/components';
   <a class="fc-door" href="/overview/">
     <span class="fc-door-kicker">The platform</span>
     <span class="fc-door-title">Platform</span>
-    <span class="fc-door-text">Once-and-only-once event routing, back-pressure pools, built-in OAuth2/OIDC identity, feature flags, push, and one operator console on PostgreSQL.</span>
+    <span class="fc-door-text">Reliable event delivery, built-in multi-tenant sign-in, feature flags, live push, and one operator console — powered by PostgreSQL.</span>
     <span class="fc-door-links">Start · Concepts · Guides · Reference · Operations · Decisions</span>
   </a>
   <a class="fc-door" href="/guides/ingestion/first-ingestion/">
     <span class="fc-door-kicker">Edge services</span>
     <span class="fc-door-title">Ingestion &amp; Functions</span>
-    <span class="fc-door-text">Ingest files, queues, and APIs with Apache Camel, and run versioned Wasm, JS, and JVM functions without extra servers.</span>
+    <span class="fc-door-text">Pull data from files, queues, and APIs, and run versioned TypeScript, Go, Rust, or Java functions without extra servers.</span>
     <span class="fc-door-links">Ingestion · Functions</span>
   </a>
   <a class="fc-door" href="/framework/">
     <span class="fc-door-kicker">Go · Java · Rust</span>
     <span class="fc-door-title">Frameworks</span>
-    <span class="fc-door-text">Build complete multi-tenant services with one clear pattern: atomic use cases, checked SQL, long-running operations, MCP tools, and a shared UI kit.</span>
+    <span class="fc-door-text">Start new services fast with atomic use cases, checked SQL, background jobs, MCP tools, and a shared UI kit.</span>
     <span class="fc-door-links">Guide · Tutorials · Specifications · Status</span>
   </a>
 </div>
@@ -53,22 +53,22 @@ import { CardGrid, LinkCard } from '@astrojs/starlight/components';
   <LinkCard
     title="What is FlowCatalyst"
     href="/overview/what-is-flowcatalyst/"
-    description="How one cohesive platform replaces separate auth servers, webhook routers, schedulers, ingestors, and admin consoles."
+    description="See how one cohesive platform replaces separate auth servers, webhook routers, schedulers, ingestors, and admin consoles."
   />
   <LinkCard
     title="Your first event, end to end"
     href="/start/first-event/"
-    description="Declare an event type and subscription in code, publish atomically through the outbox, and receive a signed delivery."
+    description="Declare an event type and subscription in code, publish inside your transaction, and receive a signed webhook."
   />
   <LinkCard
     title="Architecture overview"
     href="/overview/architecture/"
-    description="How an event travels from a database commit to a consumer's endpoint, and how identity, ingestion, and push fit beside it."
+    description="Follow an event from database commit to consumer endpoint, and see how identity, ingestion, and live push fit alongside."
   />
   <LinkCard
     title="Which library do I need?"
     href="/overview/family/"
-    description="Application frameworks, SDKs, function SDKs, and field-mobile libraries — pick the right starting point in two minutes."
+    description="Frameworks, SDKs, function SDKs, and mobile libraries — pick your starting point in two minutes."
   />
 </CardGrid>
 

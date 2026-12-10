@@ -1,15 +1,14 @@
 ---
 title: "Guides"
-description: "Task-focused how-to guides: building applications on the platform, field-worker apps, functions, ingestion, push, administering a platform, and local development."
+description: "Practical how-to guides for apps, field devices, functions, data ingestion, live push, and platform administration."
 sources:
   - "plan/information-architecture.md (section 5)"
 ---
 
-Task-focused how-to guides that take you straight to working code. Each guide focuses on one job,
-with synced language tabs (**Go, Java, TypeScript, PHP, Rust**) — choose your language once and
-every page follows. New to FlowCatalyst? Start with the hands-on tutorials in
-[Getting started](/start/), or browse [Concepts](/concepts/messaging-overview/) for the architecture
-behind each feature.
+Step-by-step guides that take you straight to working code, with synced tabs for **Go, Java,
+TypeScript, PHP (Laravel), and Rust**. Pick your language once and every page follows.
+
+New to FlowCatalyst? Try the quick tutorials in [Getting started](/start/) first.
 
 ## Building applications on the platform
 

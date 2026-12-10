@@ -1,6 +1,6 @@
 ---
 title: Architecture overview
-description: The control plane and the data plane, every running component, the stores, how an event travels end to end, how identity sits beside messaging, and how FlowCatalyst is deployed.
+description: How FlowCatalyst's single binary, stores, messaging pipeline, and built-in identity fit together.
 sources:
   - "go:README.md"
   - "go:cmd/fc-server/main.go"

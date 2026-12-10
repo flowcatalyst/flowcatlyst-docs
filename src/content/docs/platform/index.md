@@ -1,17 +1,15 @@
 ---
 title: "Platform components"
-description: "Deep dives into how each running part of FlowCatalyst is built: what it does inside, what it guarantees, how it runs in high availability, how it fails and what to tune."
+description: "How each subsystem inside FlowCatalyst works, scales, fails over, and tunes for production."
 sources:
   - "go:internal/server/run.go"
   - "go:internal/server/subsystems.go"
   - "src/content/docs/overview/components.md"
 ---
 
-These pages go inside each running part of FlowCatalyst: the loops and data structures, the
-guarantees, the leader-gating and failover story, the failure modes and the settings. They are for
-maintainers and for operators who need more than the [components at a glance](/overview/components/)
-table, and they are worth reading before the [Operations](/operations/) runbooks. What each thing
-**is** from a producer's or consumer's point of view is in [Concepts](/concepts/).
+Go under the hood of every subsystem in FlowCatalyst — its internals, delivery guarantees, high
+availability, and tuning knobs. Looking for the high-level picture first? Start with
+[Concepts](/concepts/) or [Components at a glance](/overview/components/).
 
 ## The binary and its surfaces
 
