@@ -83,7 +83,7 @@ tokens & themes, tracing, data protection, MCP tools, long-running operations, c
 | Field-worker authentication (DPoP) | Built | Built (`framework-http`, `framework-data`) | Built (`fw-auth`: RFC 9449 ES256 DPoP) |
 | Push to clients, `postgres` (partitioned) and `redis` log drivers | Built | Built (`framework-data`) | Built (`fw-push`: partitioned `PostgresPushLog`, `RedisPushLog`, `PushHub::watch` with `on_open`, Ed25519 tickets) |
 | Push `platform` driver (publishing through the platform's push gateway) and multi-application hosts | Built | **Not built** | **Not built** |
-| Platform integration: definition sync, dispatch and scheduled-job receivers | Built (`go/flowcatalyst`) | Built (`framework-flowcatalyst`) | Built (`fw-flowcatalyst`: 13-category `sync`, `SyncCommand`, `register_sync_on_boot`, receivers) |
+| Platform integration: definition sync, dispatch and scheduled-job receivers; a delivery's [context data](/framework/flowcatalyst/receivers/#context-data) (2026-12-10) | Built (`go/flowcatalyst`) | Built (`framework-flowcatalyst`) | Built (`fw-flowcatalyst`: 13-category `sync`, `SyncCommand`, `register_sync_on_boot`, receivers) |
 | Per-client secrets from the platform (`platform` secrets driver) | Built (`go/flowcatalyst`) | Built (`framework-flowcatalyst`) | Built (`fw-flowcatalyst`) |
 | `platform-config` admin section and page | Not built | Built | Not built |
 | Partitioned tables (range partitions created ahead, retention, health check) and operators-only admin section | Built (`go/partitions`) | Built (`framework-data`) | Built (`fw-partitions`, `fw-admin`) |
