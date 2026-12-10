@@ -6,8 +6,8 @@
       "date": "2026-12-10"
     },
     "ingestor": {
-      "version": "0.5.0",
-      "tag": "ingestor/v0.5.0",
+      "version": "0.6.0",
+      "tag": "ingestor/v0.6.0",
       "date": "2026-12-10"
     },
     "go-sdk": {
