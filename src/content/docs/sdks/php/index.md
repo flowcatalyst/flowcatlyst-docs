@@ -69,7 +69,7 @@ and require a tag:
     { "type": "vcs", "url": "https://github.com/flowcatalyst/laravel-sdk" }
   ],
   "require": {
-    "flowcatalyst/laravel-sdk": "^0.27"
+    "flowcatalyst/laravel-sdk": "^0.33"
   }
 }
 ```

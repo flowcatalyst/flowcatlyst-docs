@@ -21,13 +21,13 @@ capabilities are built in each peer implementation, and the current known limits
 
 | Artifact | Latest release | Where it is published |
 |---|---|---|
-| Java framework (12 consolidated Maven modules, `framework-bom`, optional `framework-app-parent`, `framework-testing`, `framework-errorprone`, checked-SQL Maven plugin) | **v0.10.1** | GitHub Packages (`https://maven.pkg.github.com/flowcatalyst/framework`, group `io.flowcatalyst.framework`) |
-| Go core module (`github.com/flowcatalyst/framework/go`) | **go/v0.10.1** | Go module proxy |
+| Java framework (12 consolidated Maven modules, `framework-bom`, optional `framework-app-parent`, `framework-testing`, `framework-errorprone`, checked-SQL Maven plugin) | **v0.10.3** | GitHub Packages (`https://maven.pkg.github.com/flowcatalyst/framework`, group `io.flowcatalyst.framework`) |
+| Go core module (`github.com/flowcatalyst/framework/go`) | **go/v0.10.3** | Go module proxy |
 | Go server-rendered UI (`github.com/flowcatalyst/framework/go/ui`) | **go/ui/v0.10.0** | Go module proxy |
-| Go platform integration (`github.com/flowcatalyst/framework/go/flowcatalyst`) | **go/flowcatalyst/v0.8.0** | Go module proxy |
+| Go platform integration (`github.com/flowcatalyst/framework/go/flowcatalyst`) | **go/flowcatalyst/v0.8.2** | Go module proxy |
 | Go server-rendered UI wiring (`github.com/flowcatalyst/framework/go/ui/fwui`) | **go/ui/fwui/v0.4.0** | Go module proxy |
-| `fw`, the application template and skills CLI (`github.com/flowcatalyst/framework/go/fwcli`) | **go/fwcli/v0.7.0** | Go module proxy (scaffolds Go, Java and Rust services via `fw new [--lang go\|java\|rust]`) |
-| Rust framework crates (30 workspace crates `rust/crates/fw-*`, plus `cargo-fw`) | **rust-v0.3.0** | Git tags `rust-vX.Y.Z` on `https://github.com/flowcatalyst/framework` (not on crates.io) |
+| `fw`, the application template and skills CLI (`github.com/flowcatalyst/framework/go/fwcli`) | **go/fwcli/v0.7.2** | Go module proxy (scaffolds Go, Java and Rust services via `fw new [--lang go\|java\|rust]`) |
+| Rust framework crates (30 workspace crates `rust/crates/fw-*`, plus `cargo-fw`) | **rust-v0.3.1** | Git tags `rust-vX.Y.Z` on `https://github.com/flowcatalyst/framework` (not on crates.io) |
 
 Use Java `v0.1.1` or later (**do not use `v0.1.0`**: its upload is incomplete). From `v0.4.0`, Java
 uses 12 consolidated Maven modules, Vert.x 5 on virtual threads (Jetty removed), the linear

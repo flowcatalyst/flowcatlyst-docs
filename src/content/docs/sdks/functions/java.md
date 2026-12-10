@@ -53,7 +53,7 @@ Your project then depends on it, and on the FlowCatalyst framework HTTP module, 
 ```
 
 `ingestor-api.version` is the version of **the ingestor API**, which has its own number (currently
-`1.0.0`, in `ingestor/API_VERSION`, tagged `ingestor-api/vX.Y.Z`), not the runtime's: a runtime release
+`1.3.1`, in `ingestor/API_VERSION`, tagged `ingestor-api/vX.Y.Z`), not the runtime's: a runtime release
 does not change it. Pin the tag you build against. Within a major the API only adds, so a function built
 against `1.m` runs on every runtime that serves `1.n` with `n >= m`; a function that uses something added
 in a later minor needs a runtime that serves it, so deploy the runtime first. To build against a tag,
@@ -196,6 +196,8 @@ the entrypoint class.
 }
 ```
 
+A subscription may also name `"pool"` and `"connection"` by code
+([a subscription's pool and connection](/guides/functions/declare/#a-subscriptions-pool-and-connection)).
 An endpoint without `method` matches every method. Publishing reads this entry **without running
 anything** (at most 1 MiB, at most 50 000 jar entries, the jar at most 64 MiB), validates it like a
 Wasm describe, and requires `jvm.entrypoint`. A jar without the entry is refused.

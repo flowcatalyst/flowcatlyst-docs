@@ -110,6 +110,8 @@ The three auth modes decide how the runner authenticates the caller:
 | `mode` | `IMMEDIATE`, `NEXT_ON_ERROR` or `BLOCK_ON_ERROR`. Omitted means the platform default, `NEXT_ON_ERROR`. A function that wants `IMMEDIATE` says so. |
 | `maxRetries`, `timeoutSeconds` | Optional; `maxRetries` not negative, `timeoutSeconds` positive. |
 | `dataOnly` | Optional boolean. |
+| `pool` | Optional. The code of the dispatch pool the subscription's jobs run in; without it, the function's own pool `fn-<address>`. Checked at publish and promote. |
+| `connection` | Optional. The code of the connection the deliveries go through; its service account must be the one the function verifies webhooks with. Checked at publish and promote. See [a subscription's pool and connection](/guides/functions/declare/#a-subscriptions-pool-and-connection). |
 
 ### `schedules[]`
 

@@ -51,8 +51,8 @@ OpenAPI surface (used for [portal users](/sdks/php/portal/) and [field workers](
 | Accessor | Notes |
 |---|---|
 | `eventTypes()` | `list`, `get`, `getByCode`, `create`, `update`, `addSchemaVersion`, `archive`, `sync` |
-| `subscriptions()` | `list`, `get`, `create`, `update`, `delete`, `pause`, `resume`, `sync` |
-| `connections()` | `list`, `get`, `create`, `update`, `delete`, `pause`, `activate`, `sync` |
+| `subscriptions()` | `list`, `get`, `create`, `update`, `delete`, `pause`, `resume`, `disable`, `enable`, `sync` |
+| `connections()` | `list`, `get`, `create`, `update`, `delete`, `pause`, `activate`, `disable`, `enable`, `sync` |
 | `dispatchPools()` | `list`, `get`, `create`, `update`, `delete`, `archive`, `suspend`, `activate`, `sync` |
 | `dispatchJobs()` | `batch`, `create` |
 | `roles()` | `list`, `get`, `getByCode`, `create`, `update`, `grantPermission`, `revokePermission`, `delete`, `sync` |
@@ -110,7 +110,13 @@ $subscriptionId = FlowCatalyst::subscriptions()->create(new CreateSubscriptionRe
 
 FlowCatalyst::subscriptions()->pause($subscriptionId);
 FlowCatalyst::subscriptions()->resume($subscriptionId);
+FlowCatalyst::subscriptions()->disable($subscriptionId);
+FlowCatalyst::subscriptions()->enable($subscriptionId);
 ```
+
+`pause` holds the subscription: its events still make jobs, which wait until `resume`. `disable` makes
+no jobs until `enable`. Each undoes only its own state; see
+[subscription and connection states](/concepts/subscriptions-and-connections/#subscription-and-connection-states).
 
 The request also takes `description`, `clientId`, `connectionId`, `serviceAccountId` and `dataOnly`.
 `DispatchMode` has `IMMEDIATE`, `NEXT_ON_ERROR` and `BLOCK_ON_ERROR`; with `BLOCK_ON_ERROR` the

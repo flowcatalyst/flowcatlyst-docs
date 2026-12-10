@@ -114,7 +114,7 @@ a non-empty extensions directory are mutually exclusive.
 **Release status.** `make release-ingestor` tags `ingestor/vX.Y.Z`, and the release workflow
 (`ingestor-release.yml`) then publishes the jar on GitHub and pushes `ghcr.io/flowcatalyst/ingestor:X.Y.Z`
 and `:latest`. The workflow is not switched off, and the repository has ingestor release tags (the latest
-is `ingestor/v0.3.0`). The separate workflow that splits the ingestor into its own repository is off unless
+is `ingestor/v0.6.1`). The separate workflow that splits the ingestor into its own repository is off unless
 `SPLIT_INGESTOR` is set. The workflow needs a token that can read the framework's packages. Whether the images
 are on GHCR is not something the repository shows; if a pull fails, build the image yourself as above.
 

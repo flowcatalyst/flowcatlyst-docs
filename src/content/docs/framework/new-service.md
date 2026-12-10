@@ -50,12 +50,12 @@ config/            settings; secrets.local.example.yaml lists the secret keys
 web/openapi.json   the API document, compared in a test
 ```
 
-The service requires the framework's Go modules (`go/v0.10.1`, `go/ui/v0.10.0`, `go/flowcatalyst/v0.8.0`,
+The service requires the framework's Go modules (`go/v0.10.3`, `go/ui/v0.10.0`, `go/flowcatalyst/v0.8.2`,
 `go/ui/fwui/v0.4.0`), with the `go.sum` the framework tested against those versions.
 
 ### Java service (`--lang java`)
 
-A Java 25 Maven service inheriting `io.flowcatalyst.framework:framework-app-parent:0.10.1` (which wires
+A Java 25 Maven service inheriting `io.flowcatalyst.framework:framework-app-parent:0.10.3` (which wires
 `framework-bom`, Error Prone, NullAway, all five `framework-errorprone` guardrails, Surefire, and
 `framework-sql-maven-plugin`), with Maven wrapper (`./mvnw`) and `.mvn/jvm.config`:
 
@@ -71,7 +71,7 @@ A Java 25 Maven service inheriting `io.flowcatalyst.framework:framework-app-pare
 - `Makefile`, `config/`, `AGENTS.md`, `CLAUDE.md`, and every framework skill.
 
 ```
-pom.xml            inherits framework-app-parent:0.10.1; depends on framework-flowcatalyst + framework-testing
+pom.xml            inherits framework-app-parent:0.10.3; depends on framework-flowcatalyst + framework-testing
 .mvn/jvm.config    JDK 25 flags for Error Prone and NullAway
 src/main/java/     Application.java, aggregate, events, repository, use cases, typed API
 src/main/sql/      checked SQL queries (generated into src/main/java-generated/)
@@ -83,8 +83,8 @@ web/openapi.json   the committed OpenAPI document, checked in ./mvnw verify
 
 ### Rust service (`--lang rust`)
 
-A Rust 1.98 (edition 2024) Tokio + Axum + `sqlx` service pinned to framework git tag `rust-v0.3.0`
-(`git = "https://github.com/flowcatalyst/framework", tag = "rust-v0.3.0"`, not crates.io) with
+A Rust 1.98 (edition 2024) Tokio + Axum + `sqlx` service pinned to framework git tag `rust-v0.3.1`
+(`git = "https://github.com/flowcatalyst/framework", tag = "rust-v0.3.1"`, not crates.io) with
 strict workspace lints (`deny(unsafe_code)`, Clippy
 `unwrap_used`/`expect_used`/`panic`/`await_holding_lock`):
 
@@ -102,7 +102,7 @@ strict workspace lints (`deny(unsafe_code)`, Clippy
 - `Makefile`, `config/`, `AGENTS.md`, `CLAUDE.md`, and all 17 framework skills.
 
 ```
-Cargo.toml         pins fw-core, fw-db, fw-usecase, fw-http, fw-auth, fw-admin, fw-flowcatalyst, fw-ui, fw-test to git tag rust-v0.3.0
+Cargo.toml         pins fw-core, fw-db, fw-usecase, fw-http, fw-auth, fw-admin, fw-flowcatalyst, fw-ui, fw-test to git tag rust-v0.3.1
 .cargo/config.toml sets SQLX_OFFLINE = "true" so ordinary builds read .sqlx/ without a database
 fw-sql.toml        configures migration sets for cargo fw sql prepare|check
 .sqlx/             committed offline query cache for sqlx::query! / sqlx::query_as!
@@ -122,7 +122,7 @@ web/openapi.json   the committed OpenAPI document, checked in tests
 **Go service (default):**
 
 ```sh
-go run github.com/flowcatalyst/framework/go/fwcli/cmd/fw@v0.7.0 new ~/src/work-orders \
+go run github.com/flowcatalyst/framework/go/fwcli/cmd/fw@v0.7.2 new ~/src/work-orders \
   --module example.com/acme/work-orders --app work-orders --title "Work Orders" \
   --aggregate work-order --plural work-orders
 ```
@@ -130,7 +130,7 @@ go run github.com/flowcatalyst/framework/go/fwcli/cmd/fw@v0.7.0 new ~/src/work-o
 **Java service (`--lang java`):**
 
 ```sh
-go run github.com/flowcatalyst/framework/go/fwcli/cmd/fw@v0.7.0 new ~/src/work-orders \
+go run github.com/flowcatalyst/framework/go/fwcli/cmd/fw@v0.7.2 new ~/src/work-orders \
   --lang java --group com.acme.workorders --app work-orders --title "Work Orders" \
   --aggregate work-order --plural work-orders
 ```
@@ -138,7 +138,7 @@ go run github.com/flowcatalyst/framework/go/fwcli/cmd/fw@v0.7.0 new ~/src/work-o
 **Rust service (`--lang rust`):**
 
 ```sh
-go run github.com/flowcatalyst/framework/go/fwcli/cmd/fw@v0.7.0 new ~/src/work-orders \
+go run github.com/flowcatalyst/framework/go/fwcli/cmd/fw@v0.7.2 new ~/src/work-orders \
   --lang rust --app work-orders --title "Work Orders" \
   --aggregate work-order --plural work-orders
 ```
@@ -209,7 +209,7 @@ cargo run -- sync
 (against `FW_TEST_DATABASE_URL` or Testcontainers PostgreSQL 18), OpenAPI drift check, and the
 `CLAUDE.md` check — reading `.sqlx/` offline via `.cargo/config.toml`. When you change a migration
 or a `sqlx::query!` / `sqlx::query_as!` query, run `make sql-prepare` (and `make sql-check`, which
-CI also runs) using `fw-sql.toml`, `cargo-fw` (`--tag rust-v0.3.0`), and `sqlx-cli`.
+CI also runs) using `fw-sql.toml`, `cargo-fw` (`--tag rust-v0.3.1`), and `sqlx-cli`.
 
 `fcdev init --framework` does the platform side of a local run for any language:
 
@@ -232,7 +232,7 @@ deploy runs `<app> sync`. The list and the setting each value fills are in
 
 The skills in `.agents/skills/` and `.claude/skills/` describe the framework version in `go.mod`,
 `pom.xml`, or `Cargo.toml`. After moving to a new version, run the matching `fw`'s `fw skills update`
-(`go run github.com/flowcatalyst/framework/go/fwcli/cmd/fw@v0.7.0 skills update`). It:
+(`go run github.com/flowcatalyst/framework/go/fwcli/cmd/fw@v0.7.2 skills update`). It:
 
 - replaces every `flowcatalyst-*` folder;
 - removes the ones that version no longer has;

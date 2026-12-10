@@ -13,7 +13,7 @@ sources:
 **receive deliveries**, **declare their definitions in code** and **call the platform API**. It is
 written in TypeScript, ships its own types, and is ESM only (`"type": "module"`).
 
-Current version: **v0.29.0**.
+Current version: **v0.35.0**.
 
 ## What is in the package
 
@@ -39,9 +39,9 @@ split repository `vX.Y.Z` and the committed tree includes the built `dist/`, so 
 works without a build step. The package is **not published to npm**.
 
 ```bash
-npm install github:flowcatalyst/typescript-sdk#v0.29.0
+npm install github:flowcatalyst/typescript-sdk#v0.35.0
 # or
-pnpm add github:flowcatalyst/typescript-sdk#v0.29.0
+pnpm add github:flowcatalyst/typescript-sdk#v0.35.0
 ```
 
 Pin the tag. Moving to a newer release is a change of tag in `package.json`.

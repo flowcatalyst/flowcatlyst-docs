@@ -33,11 +33,11 @@ your language once and the whole site remembers it.
 
 | SDK | Install |
 |---|---|
-| Go | `go get github.com/flowcatalyst/go-sdk@v0.12.1` |
-| Java | `io.flowcatalyst:flowcatalyst-sdk:0.4.0` from GitHub Packages (`https://maven.pkg.github.com/flowcatalyst/flowcatalyst`) |
-| TypeScript | `npm install github:flowcatalyst/typescript-sdk#v0.34.0` (`@flowcatalyst/sdk`) |
-| PHP (Laravel) | Composer VCS from `flowcatalyst/laravel-sdk` (`^0.32`) |
-| Rust | `flowcatalyst-sdk` `0.2.0` (from `clients/rust-sdk`, tag `rust-sdk/v0.2.0`) |
+| Go | `go get github.com/flowcatalyst/go-sdk@v0.13.0` |
+| Java | `io.flowcatalyst:flowcatalyst-sdk:0.5.0` from GitHub Packages (`https://maven.pkg.github.com/flowcatalyst/flowcatalyst`) |
+| TypeScript | `npm install github:flowcatalyst/typescript-sdk#v0.35.0` (`@flowcatalyst/sdk`) |
+| PHP (Laravel) | Composer VCS from `flowcatalyst/laravel-sdk` (`^0.33`) |
+| Rust | `flowcatalyst-sdk` `0.3.0` (git dependency on the platform repository, tag `rust-sdk/v0.3.0`) |
 
 See the [SDK overview](/sdks/) for the full feature matrix.
 

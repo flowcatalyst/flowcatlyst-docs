@@ -1,10 +1,16 @@
 ---
 title: "Changelog"
-description: "Go SDK releases from v0.0.1 to v0.8.0, newest first, built from the release tags and the commits that changed the SDK, with the breaking changes called out."
+description: "Go SDK releases from v0.0.1 to v0.13.0, newest first, built from the release tags and the commits that changed the SDK, with the breaking changes called out."
 sources:
-  - "go: git tags pkg/fcsdk/v0.0.1 to v0.0.8 and go-sdk/v0.0.9 to v0.8.0"
+  - "go: git tags pkg/fcsdk/v0.0.1 to v0.0.8 and go-sdk/v0.0.9 to v0.13.0"
   - "go: git log of pkg/fcsdk between each pair of tags"
-  - "go:pkg/fcsdk/README.md (Unreleased; v0.3.0 to v0.6.0; Changes before 0.1.0)"
+  - "go:pkg/fcsdk/README.md (v0.13.0; v0.9.0; v0.3.0 to v0.6.0; Changes before 0.1.0)"
+  - "go:pkg/fcsdk/client/subscriptions.go"
+  - "go:pkg/fcsdk/client/connections.go"
+  - "go:pkg/fcsdk/client/principals.go"
+  - "go:pkg/fcsdk/outbox/payload.go"
+  - "go:pkg/fcsdk/flags/flags.go"
+  - "go:pkg/fcsdk/filesign/doc.go"
   - "go:pkg/fcsdk/client/retry.go"
   - "go:pkg/fcsdk/client/errors.go"
   - "go:pkg/fcsdk/webhook/delivery.go"
@@ -19,6 +25,72 @@ dates.
 
 To move between releases, change the version in `go get github.com/flowcatalyst/go-sdk@vX.Y.Z`. The
 module path changed once, at v0.0.9.
+
+## v0.13.0 (2026-12-10)
+
+- **Subscription and connection states** (ACTIVE, PAUSED, DISABLED). **Behaviour change:**
+  `Subscriptions().Pause` now **holds** the subscription: jobs are still made for its events and wait,
+  pending, until `Resume`. Before, a pause made no jobs; that is now `Subscriptions().Disable`, and
+  `Subscriptions().Enable` turns it back on (events stay available for replay). `Connections().Disable`
+  and `Enable` do the same for a connection: a disabled connection's subscriptions make no jobs, and a
+  new dispatch job naming it is refused with `409 CONNECTION_DISABLED`. Both return the
+  `*ConnectionResponse`, like `Pause` and `Activate`. `Resume` refuses a disabled subscription
+  (`SUBSCRIPTION_DISABLED`) and `Enable` a paused one (`SUBSCRIPTION_PAUSED`); `Activate` and `Enable`
+  on a connection likewise (`CONNECTION_DISABLED`, `CONNECTION_PAUSED`). `UpdateConnectionRequest.Status`
+  accepts `DISABLED`. Needs a platform with these routes; see
+  [subscription and connection states](/concepts/subscriptions-and-connections/#subscription-and-connection-states).
+- **Delivery context data.** `webhook.Delivery` gains `ContextData` (the envelope's `contextData`: the
+  event's context data, or a directly created dispatch job's metadata, in the order sent) and
+  `ContextValue(key)`, the first entry's value. It is empty when absent, as from an older platform. A
+  malformed `contextData` is a `DeliveryInvalidField` error.
+- **Behaviour change: `_platform` names no client.** A writer configured with `outbox.PlatformClientCode`,
+  or an event whose `ClientCode()` is `_platform`, now leaves `clientCode` out of event and audit-log
+  payloads, as dispatch jobs and pushes already did. The platform skipped or refused such rows before.
+- **Synthetic users.** `CreateUserRequest` gains `Synthetic` and `GeneratePassword`; `PrincipalResponse`
+  gains `Synthetic` and `GeneratedPassword` (set only on a create that asked for one, shown once; never log
+  it); `PrincipalFilters` gains `Synthetic`. `ResetPasswordRequest` gains `GeneratePassword`, and the new
+  `Principals().ResetPasswordWithResponse` returns the generated password. Needs a platform with synthetic
+  users.
+
+## v0.12.1 (2026-12-10)
+
+- The ingestion client's types gain `SignatureVerification` (`IngestionSignatureVerification`): an
+  ingestion can require its inbound payloads or files to carry a valid signature.
+
+## v0.12.0 (2026-12-10)
+
+- **File signing.** The new package `filesign` signs and verifies files in `fc-file-sig/v1` (one file or
+  a manifest of several), as a signed ZIP bundle, a detached sidecar or HTTP headers; classical EdDSA or
+  RS256 by default, a classical plus ML-DSA-65 hybrid on request; verification against pinned keys or a
+  cached JWKS. `filesign/cms` verifies SAP-style CMS (PKCS#7) signatures. See
+  [file signing](/framework/core/file-signing/).
+- Fixes to the `flags` client: the sync sends only flag metadata, and the event stream has size limits.
+
+## v0.11.0 (2026-12-09)
+
+- **Searchable keys in the definition sync.** `set.AddSearchableKey("order")` declares a key the platform
+  indexes on events and dispatch jobs, so an operator can find a record by its value. The sync sends them
+  after the event types (`sync.SearchableKeysOnly()` syncs only them, `Options.SyncSearchableKeys` switches
+  the category off). Declare keys whose values identify one record or a few, such as an order number:
+  a key is searchable from when it is declared, and earlier records are not indexed.
+
+## v0.10.0 (2026-12-08)
+
+- **ML-DSA-65 tokens.** `auth.NewTokenValidator` accepts exactly RS256, EdDSA and ML-DSA-65 (FIPS 204)
+  and refuses `HS*`, `ES*`, `PS*` and `none` before looking up a key. A token that names a `kid` is
+  verified by that key only. `TokenValidatorConfig.Now` sets the clock for tests.
+
+## v0.9.0 (2026-12-08)
+
+- **Usage records.** `outbox.NewUsage(meter, quantity, occurredAt)` and `WriteUsage` on `outboxpgx.Sink`
+  and `outboxsql.Writer` write a `USAGE` row in your transaction; the platform counts it once. Needs a
+  platform whose outbox processor knows `USAGE`.
+- **Feature flags.** The new package `flags` is the client for the platform's flag store: sync the flags
+  declared in code, fetch snapshots with ETag and `304`, watch the revision stream, and manage per-client
+  overrides.
+- **Client lifecycle.** `Applications().ListClientStates`, `GetClientState`, `ClaimClientOffboarding` and
+  `ReportClientOffboarding`: what the platform says about each client of an application, and the
+  offboarding claim and report.
 
 ## v0.8.0 (2026-12-02)
 

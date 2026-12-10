@@ -35,10 +35,10 @@ versions is set out in [function stability](/concepts/function-stability/).
 ## Install
 
 The SDK is a Go module inside the platform repository, served by the Go module proxy from tags of
-the form `clients/fn-go/vX.Y.Z`. The current release is `v0.5.0`.
+the form `clients/fn-go/vX.Y.Z`. The current release is `v0.6.0`.
 
 ```sh
-go get github.com/flowcatalyst/flowcatalyst/clients/fn-go@v0.5.0
+go get github.com/flowcatalyst/flowcatalyst/clients/fn-go@v0.6.0
 ```
 
 `fcdev fn init` writes a project with this dependency in place; see
@@ -116,7 +116,9 @@ All declarations belong in `init()`.
 
 Endpoint options: `fn.Timeout(d)`, `fn.MaxBody(n)` and `fn.CORS(fn.CORSConfig{Origins, Methods,
 Headers, AllowCredentials})`. Subscription options: `fn.Mode("IMMEDIATE")`, `fn.MaxRetries(n)`,
-`fn.DataOnly()` and `fn.SubTimeout(d)`. Schedule options: `fn.Timezone("Africa/Johannesburg")` and
+`fn.DataOnly()`, `fn.SubTimeout(d)`, and from v0.6.0 `fn.SubPool(code)` and `fn.SubConnection(code)`
+([a subscription's pool and connection](/guides/functions/declare/#a-subscriptions-pool-and-connection)).
+Schedule options: `fn.Timezone("Africa/Johannesburg")` and
 `fn.Payload(json.RawMessage)`. Schedule cron is six-field with seconds first (`"0 */5 * * * *"`);
 publishing rejects a five-field expression (see [cron](/reference/cron/)).
 

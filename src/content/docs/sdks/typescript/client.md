@@ -79,8 +79,8 @@ Each accessor returns a cached resource object. Every method returns a `neverthr
 | Accessor | Operations (as implemented) |
 |---|---|
 | `eventTypes()` | `list`, `get`, `create`, `update`, `addSchemaVersion`, `archive`, `sync` |
-| `subscriptions()` | `list`, `get`, `create`, `update`, `delete`, `pause`, `resume`, `sync` |
-| `connections()` | `list`, `get`, `create`, `update`, `delete`, `pause`, `activate` |
+| `subscriptions()` | `list`, `get`, `create`, `update`, `delete`, `pause`, `resume`, `disable`, `enable`, `sync` |
+| `connections()` | `list`, `get`, `create`, `update`, `delete`, `pause`, `activate`, `disable`, `enable` |
 | `dispatchPools()` | `list`, `get`, `create`, `update`, `delete`, `suspend`, `activate`, `sync` |
 | `processes()` | `list`, `get`, `getByCode`, `create`, `update`, `archive`, `delete`, `sync` |
 | `roles()` | `list`, `get`, `getByCode`, `create`, `update`, `delete`, `listForApplication`, `grantPermission`, `revokePermission`, `sync` |

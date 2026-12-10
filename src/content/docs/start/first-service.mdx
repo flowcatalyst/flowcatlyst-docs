@@ -6,7 +6,7 @@ sources:
   - "fw:examples/orders-demo (OrdersDemo, OrdersWeb, OrderUseCases, OrdersApi, config/application.yaml)"
   - "fw:go/examples/orders-demo (main.go, ordersweb/app.go, orders/usecases.go, orders/api.go)"
   - "fw:docs/go/orders-showcase.md"
-  - "fw: git tags (v0.7.0, go/v0.8.1, go/flowcatalyst/v0.6.0, go/ui/v0.10.0, go/ui/fwui/v0.4.0, go/fwcli/v0.5.0)"
+  - "fw: git tags (v0.10.3, go/v0.10.3, go/flowcatalyst/v0.8.2, go/ui/v0.10.0, go/ui/fwui/v0.4.0, go/fwcli/v0.7.2)"
 ---
 
 import { TabItem } from '@astrojs/starlight/components';
@@ -37,22 +37,22 @@ flowchart LR
 
 <LangTabs>
   <TabItem label="Go">
-    Go 1.27. The core module is `github.com/flowcatalyst/framework/go` (current tag `go/v0.8.1`):
+    Go 1.27. The core module is `github.com/flowcatalyst/framework/go` (current tag `go/v0.10.3`):
     ```sh
-    go get github.com/flowcatalyst/framework/go@v0.8.1
+    go get github.com/flowcatalyst/framework/go@v0.10.3
     ```
     The FlowCatalyst module (`github.com/flowcatalyst/framework/go/flowcatalyst`, receivers and sync)
-    is a separate Go module with its own tags (current `go/flowcatalyst/v0.6.0`):
-    `go get github.com/flowcatalyst/framework/go/flowcatalyst@v0.6.0`. To scaffold a new service in
-    one command (default port `8092`), run `go run github.com/flowcatalyst/framework/go/fwcli/cmd/fw@v0.5.0 new ...`.
+    is a separate Go module with its own tags (current `go/flowcatalyst/v0.8.2`):
+    `go get github.com/flowcatalyst/framework/go/flowcatalyst@v0.8.2`. To scaffold a new service in
+    one command (default port `8092`), run `go run github.com/flowcatalyst/framework/go/fwcli/cmd/fw@v0.7.2 new ...`.
   </TabItem>
   <TabItem label="Java">
     JDK 25 and Maven 3.9. The framework is published to GitHub Packages (`framework-app-parent` or
-    `framework-bom`, current release `0.7.0`; reading needs a GitHub token with `read:packages`).
+    `framework-bom`, current release `0.10.3`; reading needs a GitHub token with `read:packages`).
     `framework-flowcatalyst` brings `framework-data`, `framework-http`, and `framework-core`, and
     also needs the platform's Java SDK from `https://maven.pkg.github.com/flowcatalyst/flowcatalyst`
     (same token). To scaffold a new Java 25 service in one command (default port `8092`), run
-    `go run github.com/flowcatalyst/framework/go/fwcli/cmd/fw@v0.5.0 new --lang java ...`. The
+    `go run github.com/flowcatalyst/framework/go/fwcli/cmd/fw@v0.7.2 new --lang java ...`. The
     [framework's getting-started page](/framework/getting-started/) has the full setup.
   </TabItem>
 </LangTabs>

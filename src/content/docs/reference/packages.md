@@ -30,28 +30,29 @@ Versions below are read directly from the latest release tags in the platform an
 
 | Package | What it is | Channel | Install | Current |
 |---|---|---|---|---|
-| `fcdev` | The developer and single-binary platform (embedded Postgres, every subsystem, the console, `fn`, `ingest`, `login` and more) | GitHub Releases of `flowcatalyst/flowcatalyst`, tag `fcdev/vX.Y.Z`. Archives for macOS (arm64, amd64), Linux (amd64, arm64) and Windows (amd64), with SHA-256 sidecars; Linux archives are cosign-signed (keyless) | `curl -fsSL https://raw.githubusercontent.com/flowcatalyst/flowcatalyst/main/install.sh \| sh` (macOS, Linux); `install.ps1` on Windows; `fcdev upgrade` afterwards. See [Install and run fcdev](/start/install-fcdev/) | 0.43.0 |
-| `fc-server` (platform image) | The production server | Multi-arch container image `ghcr.io/flowcatalyst/fc-server:<version>` and `:latest`, tagged with each `fcdev` release (or build from `Dockerfile`) | Pull `ghcr.io/flowcatalyst/fc-server:0.43.0`. See [Images and binaries](/operations/container-images/) | 0.43.0 |
-| Ingestor runtime | The Java and Camel runtime that reads ingestion sources and hosts JVM functions | GitHub Release (jar and checksum) and container image `ghcr.io/flowcatalyst/ingestor:<version>` and `:latest`, tag `ingestor/vX.Y.Z` | Pull `ghcr.io/flowcatalyst/ingestor:0.6.0` | 0.6.0 |
+| `fcdev` | The developer and single-binary platform (embedded Postgres, every subsystem, the console, `fn`, `ingest`, `login` and more) | GitHub Releases of `flowcatalyst/flowcatalyst`, tag `fcdev/vX.Y.Z`. Archives for macOS (arm64, amd64), Linux (amd64, arm64) and Windows (amd64), with SHA-256 sidecars; Linux archives are cosign-signed (keyless) | `curl -fsSL https://raw.githubusercontent.com/flowcatalyst/flowcatalyst/main/install.sh \| sh` (macOS, Linux); `install.ps1` on Windows; `fcdev upgrade` afterwards. See [Install and run fcdev](/start/install-fcdev/) | 0.44.1 |
+| `fc-server` (platform image) | The production server | Multi-arch container image `ghcr.io/flowcatalyst/fc-server:<version>` and `:latest`, tagged with each `fcdev` release (or build from `Dockerfile`) | Pull `ghcr.io/flowcatalyst/fc-server:0.44.1`. See [Images and binaries](/operations/container-images/) | 0.44.1 |
+| Ingestor runtime | The Java and Camel runtime that reads ingestion sources and hosts JVM functions | GitHub Release (jar and checksum) and container image `ghcr.io/flowcatalyst/ingestor:<version>` and `:latest`, tag `ingestor/vX.Y.Z` | Pull `ghcr.io/flowcatalyst/ingestor:0.6.1` | 0.6.1 |
+| Ingestor API | What Java functions and runtime extensions compile against (`ingestor-contract`, `ingestor-extension`, `function-api`); released only when the API changes | Tag `ingestor-api/vX.Y.Z`; nothing is published, a build installs the API from the tag | Build the three modules at the tag (`./mvnw -B -DskipTests install -pl ingestor-contract,ingestor-extension,function-api -am` in `ingestor/`). See [Java functions](/sdks/functions/java/) | 1.3.1 |
 | PostGIS add-on | Pre-built PostGIS bundle for `fcdev`'s embedded PostgreSQL | GitHub Release, tag `postgis-addon/v...` | Installed by `fcdev` when PostGIS is enabled. See [Add PostGIS](/guides/local/postgis/) | 3.6.4-pg18-1 |
 
 ## SDKs for applications
 
 | Package | Language | Channel | Install | Current |
 |---|---|---|---|---|
-| `github.com/flowcatalyst/go-sdk` | Go | Its own public repository; one commit per release tagged `vX.Y.Z`, served by the Go module proxy | `go get github.com/flowcatalyst/go-sdk@v0.12.1` | 0.12.1 |
-| `@flowcatalyst/sdk` | TypeScript | Split repository `flowcatalyst/typescript-sdk`, tag `vX.Y.Z` (the workflow splits `clients/typescript-sdk`, builds `dist/`, and tags the split commit) | A git dependency on the tag, for example `"@flowcatalyst/sdk": "github:flowcatalyst/typescript-sdk#v0.34.0"` | 0.34.0 |
-| `flowcatalyst/laravel-sdk` | PHP (Laravel) | Split repository `flowcatalyst/laravel-sdk`, tag `vX.Y.Z` | Add the repository as a Composer VCS source and require the tag, for example `composer require flowcatalyst/laravel-sdk:^0.32` | 0.32.0 |
-| `io.flowcatalyst:flowcatalyst-sdk` | Java 25 | GitHub Packages (Maven), `https://maven.pkg.github.com/flowcatalyst/flowcatalyst`, deployed by a workflow on the tag `java-sdk/vX.Y.Z`, from 0.0.30. Not on Maven Central | A Maven dependency at `0.4.0` from GitHub Packages (needs a token with `read:packages`), or build the tag (`mvn install` in `clients/java-sdk`) | 0.4.0 |
-| `flowcatalyst-sdk` | Rust | Not released. A `VERSION` file exists (0.2.0) but there is no release line | None yet | unreleased |
+| `github.com/flowcatalyst/go-sdk` | Go | Its own public repository; one commit per release tagged `vX.Y.Z`, served by the Go module proxy | `go get github.com/flowcatalyst/go-sdk@v0.13.0` | 0.13.0 |
+| `@flowcatalyst/sdk` | TypeScript | Split repository `flowcatalyst/typescript-sdk`, tag `vX.Y.Z` (the workflow splits `clients/typescript-sdk`, builds `dist/`, and tags the split commit) | A git dependency on the tag, for example `"@flowcatalyst/sdk": "github:flowcatalyst/typescript-sdk#v0.35.0"` | 0.35.0 |
+| `flowcatalyst/laravel-sdk` | PHP (Laravel) | Split repository `flowcatalyst/laravel-sdk`, tag `vX.Y.Z` | Add the repository as a Composer VCS source and require the tag, for example `composer require flowcatalyst/laravel-sdk:^0.33` | 0.33.0 |
+| `io.flowcatalyst:flowcatalyst-sdk` | Java 25 | GitHub Packages (Maven), `https://maven.pkg.github.com/flowcatalyst/flowcatalyst`, deployed by a workflow on the tag `java-sdk/vX.Y.Z`, from 0.0.30. Not on Maven Central | A Maven dependency at `0.5.0` from GitHub Packages (needs a token with `read:packages`), or build the tag (`mvn install` in `clients/java-sdk`) | 0.5.0 |
+| `flowcatalyst-sdk` | Rust | Git tag `rust-sdk/vX.Y.Z` in the platform repository; `publish = false`, not on crates.io | A git dependency on the tag: `flowcatalyst-sdk = { git = "https://github.com/flowcatalyst/flowcatalyst", tag = "rust-sdk/v0.3.0" }`. See [Rust SDK](/sdks/rust/) | 0.3.0 |
 | Python SDK | Python | Not released. Nothing is tagged | None yet | unreleased |
 
 ## Function SDKs (guest libraries)
 
 | Package | Language | Channel | Current |
 |---|---|---|---|
-| `github.com/flowcatalyst/flowcatalyst/clients/fn-go` | Go | The main repository's tags `clients/fn-go/vX.Y.Z`, served by the Go module proxy (the repository must be public, or consumers set `GOPRIVATE`) | 0.5.0 |
-| `@flowcatalyst/fn` | TypeScript | Split to `flowcatalyst/fn-ts-sdk` by a workflow that is switched off unless `SPLIT_FN_SDKS=true`; npm publishing is a further opt-in | 0.7.0 (tag `fn-ts-sdk/v0.7.0`) |
+| `github.com/flowcatalyst/flowcatalyst/clients/fn-go` | Go | The main repository's tags `clients/fn-go/vX.Y.Z`, served by the Go module proxy (the repository must be public, or consumers set `GOPRIVATE`) | 0.6.0 |
+| `@flowcatalyst/fn` | TypeScript | Split to `flowcatalyst/fn-ts-sdk` by a workflow that is switched off unless `SPLIT_FN_SDKS=true`; npm publishing is a further opt-in | 0.8.0 (tag `fn-ts-sdk/v0.8.0`) |
 | `flowcatalyst-fn` | Rust | Split to `flowcatalyst/fn-rust-sdk`, same switch; crates.io publishing is a further opt-in | not yet released (0.0.0 `VERSION`, crate 0.1.0) |
 
 The embedded JavaScript engine (`clients/fn-js-engine`) is an internal artifact compiled into the runner and versioned by the `fcdev` release. See [Your first function](/start/first-function/).
@@ -73,14 +74,14 @@ The framework lives in `flowcatalyst/flowcatalyst-framework` and has one release
 
 | Package | Channel | Install | Current |
 |---|---|---|---|
-| Java modules `io.flowcatalyst.framework:framework-*` (`framework-bom`, optional `framework-app-parent`, 12 modules + `framework-testing`) | GitHub Packages (Maven). Pushing a tag `vX.Y.Z` runs the `publish` workflow: it sets that version on every module, runs the full build (embedded PostgreSQL 18, no Docker required) and deploys with sources jars | Inherit `framework-app-parent` or import `framework-bom` in `dependencyManagement` at `0.9.0`, then list the modules without versions; configure the GitHub Packages repository with a token. Contract: [build and publishing](/framework/specs/build/) | 0.9.0 |
-| Go core module `github.com/flowcatalyst/framework/go` | Go module proxy, tag `go/vX.Y.Z` (`make -C go release-go BUMP=...`) | `go get github.com/flowcatalyst/framework/go@v0.10.0` | 0.10.0 |
+| Java modules `io.flowcatalyst.framework:framework-*` (`framework-bom`, optional `framework-app-parent`, 12 modules + `framework-testing`) | GitHub Packages (Maven). Pushing a tag `vX.Y.Z` runs the `publish` workflow: it sets that version on every module, runs the full build (embedded PostgreSQL 18, no Docker required) and deploys with sources jars | Inherit `framework-app-parent` or import `framework-bom` in `dependencyManagement` at `0.10.3`, then list the modules without versions; configure the GitHub Packages repository with a token. Contract: [build and publishing](/framework/specs/build/) | 0.10.3 |
+| Go core module `github.com/flowcatalyst/framework/go` | Go module proxy, tag `go/vX.Y.Z` (`make -C go release-go BUMP=...`) | `go get github.com/flowcatalyst/framework/go@v0.10.3` | 0.10.3 |
 | Go UI module `github.com/flowcatalyst/framework/go/ui` | Tag `go/ui/vX.Y.Z` (`make -C go release-go-ui BUMP=...`) | `go get github.com/flowcatalyst/framework/go/ui@v0.10.0` | 0.10.0 |
-| Go platform integration `github.com/flowcatalyst/framework/go/flowcatalyst` | Tag `go/flowcatalyst/vX.Y.Z`, released on its own | `go get github.com/flowcatalyst/framework/go/flowcatalyst@v0.7.0` | 0.7.0 |
+| Go platform integration `github.com/flowcatalyst/framework/go/flowcatalyst` | Tag `go/flowcatalyst/vX.Y.Z`, released on its own | `go get github.com/flowcatalyst/framework/go/flowcatalyst@v0.8.2` | 0.8.2 |
 | Go UI wiring `github.com/flowcatalyst/framework/go/ui/fwui` | Tag `go/ui/fwui/vX.Y.Z`, released on its own | `go get github.com/flowcatalyst/framework/go/ui/fwui@v0.4.0` | 0.4.0 |
-| `fw` CLI `github.com/flowcatalyst/framework/go/fwcli` | Tag `go/fwcli/vX.Y.Z`, released on its own (scaffolds Go, Java and Rust services) | `go run github.com/flowcatalyst/framework/go/fwcli/cmd/fw@v0.6.0 new ...` | 0.6.0 |
+| `fw` CLI `github.com/flowcatalyst/framework/go/fwcli` | Tag `go/fwcli/vX.Y.Z`, released on its own (scaffolds Go, Java and Rust services) | `go run github.com/flowcatalyst/framework/go/fwcli/cmd/fw@v0.7.2 new ...` | 0.7.2 |
 | `@flowcatalyst/ui`, `@flowcatalyst/api-runtime`, `@flowcatalyst/push` | Private workspace packages of the framework (`private: true`) | Link by path from a framework checkout | unreleased |
-| Rust crates (`rust/crates/fw-*`, 30 workspace crates, plus `cargo-fw`) | Git tag `rust-vX.Y.Z` on `flowcatalyst/framework` (`scripts/release-rust.sh`; not on crates.io). Contract: [the Rust build](/framework/specs/rust-build/) | `fw-core = { git = "https://github.com/flowcatalyst/framework", tag = "rust-v0.2.0" }` (same tag on every `fw-*` line); `cargo install --locked --git https://github.com/flowcatalyst/framework --tag rust-v0.2.0 cargo-fw` | rust-v0.2.0 |
+| Rust crates (`rust/crates/fw-*`, 30 workspace crates, plus `cargo-fw`) | Git tag `rust-vX.Y.Z` on `flowcatalyst/framework` (`scripts/release-rust.sh`; not on crates.io). Contract: [the Rust build](/framework/specs/rust-build/) | `fw-core = { git = "https://github.com/flowcatalyst/framework", tag = "rust-v0.3.1" }` (same tag on every `fw-*` line); `cargo install --locked --git https://github.com/flowcatalyst/framework --tag rust-v0.3.1 cargo-fw` | rust-v0.3.1 |
 
 The Go FlowCatalyst module of the framework depends on the released Go SDK, not on the platform.
 

@@ -14,7 +14,7 @@ The Go SDK is the Go member of the [SDK family](/sdks/). It is a separate Go mod
 `github.com/flowcatalyst/go-sdk`, and it is also what the Go application framework's FlowCatalyst
 module builds on: the framework does not talk to the platform itself, it uses this module.
 
-Current version: **v0.7.0**. The version is pre-1.0, so a minor or patch release can still change an
+Current version: **v0.13.0**. The version is pre-1.0, so a minor or patch release can still change an
 API. Read the [changelog](/sdks/go/changelog/) before you move.
 
 ## What it gives an application
@@ -39,7 +39,7 @@ The SDK imports nothing from the platform. Its wire shapes follow the platform's
 Go 1.27 or later (the module declares `go 1.27`).
 
 ```sh
-go get github.com/flowcatalyst/go-sdk@v0.7.0
+go get github.com/flowcatalyst/go-sdk@v0.13.0
 ```
 
 **Breaking since v0.0.20.** The SDK uses `github.com/lestrrat-go/jwx/v4` (v2 is deprecated), which needs Go 1.27. The key

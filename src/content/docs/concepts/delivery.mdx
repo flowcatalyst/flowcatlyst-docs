@@ -70,6 +70,7 @@ Each job is delivered in one of two shapes, chosen by its `dataOnly` flag.
 | `dataContentType` | The payload's content type, when the job has one |
 | `source`, `subject`, `correlationId`, `messageGroup` | Present when the job has them |
 | `clientId`, `clientCode` | The job's client. `clientCode` is left out when the client cannot be resolved. |
+| `contextData` | The job's context data, a list of `{"key", "value"}` strings in order (a key may repeat). For a job an event raised it is the event's `contextData`; for a job created directly (the API, an outbox `DISPATCH_JOB` row, a function's dispatch, an ingestion) it is the metadata its creator gave it. Left out when there is none, and from a platform older than 0.44.0. See [context data](/concepts/events/#context-data). |
 | `data` | The payload: parsed JSON when it parses, otherwise the text as a string |
 
 **Data only** (`dataOnly` true) sends the payload **byte for byte**, with the job's own

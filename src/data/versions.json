@@ -1,44 +1,54 @@
 {
   "platform": {
     "fcdev": {
-      "version": "0.43.0",
-      "tag": "fcdev/v0.43.0",
+      "version": "0.44.1",
+      "tag": "fcdev/v0.44.1",
       "date": "2026-12-10"
     },
     "ingestor": {
-      "version": "0.6.0",
-      "tag": "ingestor/v0.6.0",
+      "version": "0.6.1",
+      "tag": "ingestor/v0.6.1",
+      "date": "2026-12-10"
+    },
+    "ingestor-api": {
+      "version": "1.3.1",
+      "tag": "ingestor-api/v1.3.1",
       "date": "2026-12-10"
     },
     "go-sdk": {
-      "version": "0.12.1",
-      "tag": "go-sdk/v0.12.1",
+      "version": "0.13.0",
+      "tag": "go-sdk/v0.13.0",
       "date": "2026-12-10"
     },
     "typescript-sdk": {
-      "version": "0.34.0",
-      "tag": "typescript-sdk/v0.34.0",
+      "version": "0.35.0",
+      "tag": "typescript-sdk/v0.35.0",
       "date": "2026-12-10"
     },
     "laravel-sdk": {
-      "version": "0.32.0",
-      "tag": "laravel-sdk/v0.32.0",
+      "version": "0.33.0",
+      "tag": "laravel-sdk/v0.33.0",
       "date": "2026-12-10"
     },
     "java-sdk": {
-      "version": "0.4.0",
-      "tag": "java-sdk/v0.4.0",
+      "version": "0.5.0",
+      "tag": "java-sdk/v0.5.0",
+      "date": "2026-12-10"
+    },
+    "rust-sdk": {
+      "version": "0.3.0",
+      "tag": "rust-sdk/v0.3.0",
       "date": "2026-12-10"
     },
     "fn-go": {
-      "version": "0.5.0",
-      "tag": "clients/fn-go/v0.5.0",
-      "date": "2026-11-13"
+      "version": "0.6.0",
+      "tag": "clients/fn-go/v0.6.0",
+      "date": "2026-12-10"
     },
     "fn-ts": {
-      "version": "0.7.0",
-      "tag": "fn-ts-sdk/v0.7.0",
-      "date": "2026-11-13"
+      "version": "0.8.0",
+      "tag": "fn-ts-sdk/v0.8.0",
+      "date": "2026-12-10"
     },
     "field-js": {
       "version": "0.6.0",
@@ -68,13 +78,13 @@
   },
   "framework": {
     "java": {
-      "version": "0.9.0",
-      "tag": "v0.9.0",
+      "version": "0.10.3",
+      "tag": "v0.10.3",
       "date": "2026-12-10"
     },
     "go": {
-      "version": "0.10.0",
-      "tag": "go/v0.10.0",
+      "version": "0.10.3",
+      "tag": "go/v0.10.3",
       "date": "2026-12-10"
     },
     "go-ui": {
@@ -83,8 +93,8 @@
       "date": "2026-12-07"
     },
     "go-flowcatalyst": {
-      "version": "0.7.0",
-      "tag": "go/flowcatalyst/v0.7.0",
+      "version": "0.8.2",
+      "tag": "go/flowcatalyst/v0.8.2",
       "date": "2026-12-10"
     },
     "go-ui-fwui": {
@@ -93,13 +103,13 @@
       "date": "2026-12-08"
     },
     "go-fwcli": {
-      "version": "0.6.0",
-      "tag": "go/fwcli/v0.6.0",
+      "version": "0.7.2",
+      "tag": "go/fwcli/v0.7.2",
       "date": "2026-12-10"
     },
     "rust": {
-      "version": "0.2.0",
-      "tag": "rust-v0.2.0",
+      "version": "0.3.1",
+      "tag": "rust-v0.3.1",
       "date": "2026-12-10"
     }
   }

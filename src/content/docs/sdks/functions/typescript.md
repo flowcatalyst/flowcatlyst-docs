@@ -36,12 +36,12 @@ call deadline behaviour in [JavaScript deadlines](/decisions/0032-javascript-dea
 
 The package ships TypeScript source (`main` and `types` are `src/index.ts`) and the `fc-fn-build`
 bundler. It is released as tags `fn-ts-sdk/vX.Y.Z` in the platform repository (the current release
-is `v0.7.0`), and the release process splits it to the standalone repository
+is `v0.8.0`), and the release process splits it to the standalone repository
 `flowcatalyst/fn-ts-sdk` with plain `vX.Y.Z` tags. The package is marked `private`, so it is **not on
 npm**. Install it from the git tag:
 
 ```sh
-npm install github:flowcatalyst/fn-ts-sdk#v0.7.0
+npm install github:flowcatalyst/fn-ts-sdk#v0.8.0
 npm install --save-dev esbuild typescript
 ```
 
@@ -107,7 +107,7 @@ must be pure JavaScript that does not need browser or Node globals (see the envi
 | `fn.webhook(pattern, handler, opts?)` | Webhook endpoint (signed delivery); POST only, any other method throws |
 | `fn.platform(pattern, handler, opts?)` | Endpoint needing a verified platform token |
 | `fn.open(pattern, handler, opts?)` | Unauthenticated endpoint |
-| `fn.subscribe(eventType, path, opts?)` | Deliveries of an event type go to the webhook at `path`. `opts`: `mode`, `maxRetries`, `dataOnly`, `timeoutSeconds` |
+| `fn.subscribe(eventType, path, opts?)` | Deliveries of an event type go to the webhook at `path`. `opts`: `mode`, `maxRetries`, `dataOnly`, `timeoutSeconds`, `pool`, `connection` |
 | `fn.schedule(cron, path, opts?)` | Six-field cron (seconds first) firing at the webhook at `path`. `opts`: `timezone`, `payload` |
 | `fn.config(key)`, `fn.secret(key)`, `fn.db(name)` | Config key, secret key, database binding |
 | `fn.httpAllow(...hosts)` | Hosts `fn.fetch` may reach |

@@ -19,7 +19,7 @@ optional peer dependency (`effect` ^4.0.0-beta.70); Effect 4 is still in beta, s
 yourself until it ships stable.
 
 ```bash
-npm install github:flowcatalyst/typescript-sdk#v0.29.0 effect@^4.0.0-beta.70
+npm install github:flowcatalyst/typescript-sdk#v0.35.0 effect@^4.0.0-beta.70
 ```
 
 ## What it covers

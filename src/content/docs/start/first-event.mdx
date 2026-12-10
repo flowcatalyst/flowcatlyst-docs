@@ -66,7 +66,7 @@ sequenceDiagram
 <LangTabs>
   <TabItem label="Go">
     ```sh
-    go get github.com/flowcatalyst/go-sdk@v0.8.0
+    go get github.com/flowcatalyst/go-sdk@v0.13.0
     ```
     Go 1.27 or later. The module is served by the Go module proxy.
   </TabItem>
@@ -80,13 +80,13 @@ sequenceDiagram
       <url>https://maven.pkg.github.com/flowcatalyst/flowcatalyst</url>
     </repository>
     ```
-    Then depend on `io.flowcatalyst:flowcatalyst-sdk:0.0.39` (Java 25 or later). To build it yourself instead,
-    clone the tag `java-sdk/v0.0.39` and run `mvn install -DskipTests` in `clients/java-sdk`. This tutorial also
+    Then depend on `io.flowcatalyst:flowcatalyst-sdk:0.5.0` (Java 25 or later). To build it yourself instead,
+    clone the tag `java-sdk/v0.5.0` and run `mvn install -DskipTests` in `clients/java-sdk`. This tutorial also
     uses the PostgreSQL JDBC driver (`org.postgresql:postgresql`).
   </TabItem>
   <TabItem label="TypeScript">
     ```sh
-    npm install github:flowcatalyst/typescript-sdk#v0.30.0 pg
+    npm install github:flowcatalyst/typescript-sdk#v0.35.0 pg
     ```
     The package is `@flowcatalyst/sdk`, installed from its repository's tag, not from the npm
     registry.
@@ -94,7 +94,7 @@ sequenceDiagram
   <TabItem label="PHP">
     ```sh
     composer config repositories.flowcatalyst vcs https://github.com/flowcatalyst/laravel-sdk
-    composer require flowcatalyst/laravel-sdk:^0.28
+    composer require flowcatalyst/laravel-sdk:^0.33
     php artisan vendor:publish --tag=flowcatalyst-config
     ```
     Laravel 10 to 13 on PHP 8.1 or later. The package comes from its repository's tags, not from

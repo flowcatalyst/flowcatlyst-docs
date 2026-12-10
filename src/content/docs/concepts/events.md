@@ -6,7 +6,7 @@ sources:
   - "go:docs/wire-contract.md (Payloads in the payload table)"
   - "go:docs/environment-variables.md (FC_PAYLOAD_*)"
   - "go:docs/published/20-messaging-and-delivery.md"
-  - "go:docs/wire-contract.md (Encoded data at batch ingest; SDK ingest: client and source)"
+  - "go:docs/wire-contract.md (Encoded data at batch ingest; SDK ingest: client and source; Event context data; contextData in the delivery envelope)"
   - "go:internal/platform/event/entity.go"
   - "go:internal/platform/event/repository.go"
   - "go:internal/platform/event/api/api.go"
@@ -43,10 +43,35 @@ Events follow the CloudEvents 1.0 vocabulary.
 | `causationId` | The id of the event or command that caused this one. |
 | `deduplicationId` | The idempotency key. An event whose `deduplicationId` is already stored is dropped. Every SDK (Go, Java, TypeScript, PHP, Rust) sets it to the outbox row id unless you set your own. |
 | `clientId` / `clientCode` | The [client](/concepts/tenancy/) the event belongs to, by id or by identifier slug. |
-| `contextData` | Key and value pairs such as `principalId` and `executionId`. Copied onto the raised jobs as their metadata. |
+| `contextData` | Key and value pairs such as `principalId` and `executionId`. Copied onto the raised jobs as their metadata, and delivered to subscribers. See [context data](#context-data). |
 
 Applications normally publish through [the outbox](/concepts/outbox/), whose relay calls
 `POST /api/events/batch`. A single event can also be posted to `POST /api/events`.
+
+### Context data
+
+An event's `contextData` is a list of `{"key", "value"}` string pairs that travel beside its payload:
+who or what caused it (`principalId`, `executionId`), the id of the record in another system, anything a
+subscriber should be able to read without parsing the payload. The platform copies it onto every
+dispatch job the event raises, and the delivery envelope carries it to the subscriber as `contextData`,
+in order ([delivery](/concepts/delivery/#the-body-envelope-or-data-only)). A data-only delivery has no
+envelope, so it does not carry it.
+
+Because every job and every delivery carries a copy, it is capped when the event is accepted:
+
+| Limit | Value |
+|---|---|
+| Entries | at most 50 |
+| A key | at most 100 characters |
+| A value | at most 1,000 characters |
+
+Characters are Unicode code points. A key may repeat, and an empty key or value is allowed. These are
+the limits a dispatch job's metadata already had. An event over a limit is refused: `POST /api/events`
+answers `400 VALIDATION` (for example `contextData has 51 entries; at most 50 are allowed`) and stores
+nothing; in `POST /api/events/batch` only that item is refused (`BAD_REQUEST`, with the same message)
+and the rest of the batch is stored, so the outbox relay marks that row as failed for good. Context data
+is not authorisation: it is whatever the publisher wrote, so use it to correlate and look things up,
+not to decide what a caller may do.
 
 ## Event types
 

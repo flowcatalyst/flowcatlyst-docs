@@ -99,6 +99,7 @@ The artifact is the `cdylib` `.wasm` under `target/wasm32-unknown-unknown/releas
 | `platform(pattern, handler)` | An endpoint needing a verified platform token |
 | `open(pattern, handler)` | An endpoint with no authentication |
 | `subscribe(event_type, path)` | Deliveries of an event type go to the webhook at `path` |
+| `subscribe_with(event_type, path, SubOpts::new().pool("pool-code").connection("conn-code"))` | The same, naming the dispatch pool and the connection ([a subscription's pool and connection](/guides/functions/declare/#a-subscriptions-pool-and-connection)) |
 | `schedule(cron, path)` | A six-field cron firing (seconds first) at the webhook at `path` |
 | `config(key)`, `secret(key)`, `db(name)` | Config key, secret key, database binding |
 | `http_allow(host)` | A host outbound HTTP may reach |

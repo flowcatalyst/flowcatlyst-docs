@@ -6,6 +6,7 @@ sources:
   - "go:internal/functions/abi/describe.go"
   - "go:clients/fn-go/endpoint.go"
   - "go:clients/fn-go/subscribe.go"
+  - "go:docs/published/60-functions.md (Subscriptions and schedules)"
   - "go:clients/fn-go/schedule.go"
   - "go:clients/fn-ts/src/registry.ts"
   - "go:clients/fn-rust/src/app.rs"
@@ -42,7 +43,8 @@ func init() {
 func main() {}
 ```
 Handlers are plain `net/http` handlers. Endpoint options: `fn.Timeout`, `fn.MaxBody`, `fn.CORS`.
-Subscription options: `fn.Mode`, `fn.MaxRetries`, `fn.DataOnly`, `fn.SubTimeout`. Schedule options:
+Subscription options: `fn.Mode`, `fn.MaxRetries`, `fn.DataOnly`, `fn.SubTimeout`, and (from
+`clients/fn-go/v0.6.0`) `fn.SubPool` and `fn.SubConnection`. Schedule options:
 `fn.Timezone`, `fn.Payload`.
 </TabItem>
 <TabItem label="Java">
@@ -71,6 +73,7 @@ A JVM function has no registration API. Its describe document is a file in the j
   "emits": ["shop:orders:order:invoiced"]
 }
 ```
+A subscription may also carry `"pool"` and `"connection"` ([below](#a-subscriptions-pool-and-connection)).
 The other keys are `dispatches`, `platformToken` and `traceContexts`. A method-less endpoint matches
 every method; list one endpoint per method otherwise. Publishing reads this entry without running
 anything (at most 1 MiB, at most 50,000 jar entries, the jar itself at most 64 MiB) and refuses a jar
@@ -93,7 +96,7 @@ fn.httpAllow("api.stripe.com");
 fn.emits("shop:orders:order:invoiced");
 ```
 Endpoint options: `timeoutMs`, `maxBodyBytes`, `cors`. Subscription options: `mode`, `maxRetries`,
-`dataOnly`, `timeoutSeconds`. Schedule options: `timezone`, `payload`.
+`dataOnly`, `timeoutSeconds`, and (from `fn-ts-sdk/v0.8.0`) `pool` and `connection`. Schedule options: `timezone`, `payload`.
 </TabItem>
 <TabItem label="Rust">
 ```rust
@@ -111,7 +114,8 @@ flowcatalyst_fn::export!(|app: &mut App| {
 });
 ```
 The Rust builder declares subscriptions and schedules with the platform defaults; it has no
-per-subscription mode, retry or timeout options and no per-endpoint limit options.
+per-subscription mode, retry or timeout options and no per-endpoint limit options. A subscription's
+pool and connection are set with `subscribe_with(event_type, path, SubOpts::new().pool(..).connection(..))`.
 </TabItem>
 </LangTabs>
 
@@ -180,6 +184,35 @@ lands on a **webhook** endpoint.
 Subscriptions and schedules are **not created when you publish**. They are created, updated or removed
 when you **promote** a version to `live`, to match what that version declares. Promoting an older
 version back restores its wiring. See [Publish, promote and use aliases](/guides/functions/deploy/).
+
+### A subscription's pool and connection
+
+A subscription may name, by code, the **dispatch pool** its jobs run in and the **connection** they go
+through. Without a pool the subscription uses the function's own pool, `fn-<address>`, which is made
+only when something needs it. Name a pool when the function's deliveries should share a rate limit or
+a concurrency limit with other work, or should be paced on their own terms.
+
+Name a connection when an operator should be able to hold or switch off the function's deliveries
+without touching the function: **pausing** the connection holds the subscription's jobs until it is
+activated, and **disabling** it stops the subscription making jobs until it is enabled (see
+[subscription and connection states](/concepts/subscriptions-and-connections/#subscription-and-connection-states)).
+The connection's service account signs the deliveries, so it must be the account the function verifies
+webhook deliveries with: its own (`fcdev fn set <address> --service-account`) or, when it has none, its
+application's.
+
+Publish, and each promote to `live`, check both:
+
+| Refusal | When |
+|---|---|
+| `400 SUBSCRIPTION_POOL_NOT_FOUND` | no pool of that code is visible to the function (its client's, then a global one) |
+| `409 POOL_ARCHIVED` | the pool is archived (a suspended pool is fine: it holds the jobs) |
+| `403 DISPATCH_POOL_NOT_ALLOWED` | the pool belongs to another application |
+| `400 SUBSCRIPTION_CONNECTION_NOT_FOUND` | no connection of that code is visible to the function |
+| `403 DISPATCH_SIGNER_NOT_ALLOWED` | the connection signs as an account the function may not sign as |
+| `409 SUBSCRIPTION_SIGNER_MISMATCH` | the connection signs as another account than the one the function verifies with |
+
+A promote never changes a subscription's status, so an operator's pause or disable outlives a new
+version.
 
 ## Capabilities
 

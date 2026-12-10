@@ -3,7 +3,7 @@ title: Status and maturity
 description: Current release versions and status across the FlowCatalyst platform, SDKs, libraries, and frameworks.
 sources:
   - "go:docs/releasing.md"
-  - "go: git tags (fcdev, typescript-sdk, laravel-sdk, java-sdk, go-sdk, ingestor, clients/fn-go, fn-ts-sdk, field-*)"
+  - "go: git tags (fcdev, typescript-sdk, laravel-sdk, java-sdk, go-sdk, rust-sdk, ingestor, ingestor-api, clients/fn-go, fn-ts-sdk, field-*)"
   - "go:.github/workflows/"
   - "go:docs/push-gateway-spec.md (Build status)"
   - "notes:spikes/function-runtime-decision-2026-10-25.md"
@@ -15,17 +15,17 @@ sources:
   - "go:clients/*/README.md"
   - "go:clients/*/VERSION"
   - "fw:docs/STATUS.md"
-  - "fw: git tags (v0.1.x to v0.7.0, go/v0.8.1, go/flowcatalyst/v0.6.0, go/ui/v0.10.0, go/ui/fwui/v0.4.0, go/fwcli/v0.5.0, rust-v0.1.0)"
+  - "fw: git tags (v0.1.x to v0.10.3, go/v0.10.3, go/flowcatalyst/v0.8.2, go/ui/v0.10.0, go/ui/fwui/v0.4.0, go/fwcli/v0.7.2, rust-v0.3.1)"
 ---
 
 :::note[Updated 2026-12-10]
 Checked against the live release tags and CI workflows. Everything is actively shipping pre-1.0,
 with HTTP API compatibility guarded by the [wire contract](/concepts/api-surfaces/). Latest
-releases as of **10 December 2026**: platform (`fcdev/v0.43.0`, `ingestor/v0.6.0`), SDKs
-(`go-sdk v0.12.1`, `typescript-sdk v0.34.0`, `laravel-sdk v0.32.0`, `java-sdk v0.4.0`,
-`rust-sdk v0.2.0`), field libraries (`field-ios v0.5.0`), and application frameworks (Java `v0.10.1`,
-`go/v0.10.1`, `go/flowcatalyst/v0.8.0`, `go/ui/v0.10.0`, `go/ui/fwui/v0.4.0`, `go/fwcli/v0.7.0`,
-and Rust `rust-v0.3.0` across all 30 workspace crates).
+releases as of **10 December 2026**: platform (`fcdev/v0.44.1`, `ingestor/v0.6.1`, `ingestor-api/v1.3.1`), SDKs
+(`go-sdk v0.13.0`, `typescript-sdk v0.35.0`, `laravel-sdk v0.33.0`, `java-sdk v0.5.0`,
+`rust-sdk v0.3.0`), function SDKs (`clients/fn-go v0.6.0`, `fn-ts-sdk v0.8.0`), field libraries (`field-ios v0.5.0`), and application frameworks (Java `v0.10.3`,
+`go/v0.10.3`, `go/flowcatalyst/v0.8.2`, `go/ui/v0.10.0`, `go/ui/fwui/v0.4.0`, `go/fwcli/v0.7.2`,
+and Rust `rust-v0.3.1` across all 30 workspace crates).
 :::
 
 **Status values**
@@ -52,7 +52,7 @@ and Rust `rust-v0.3.0` across all 30 workspace crates).
 | External secret references (`aws-sm://`, `aws-ps://`) | **Built** | Part of `fc-server` | AWS only; off unless `FC_SECRET_REFERENCE_ALLOW` is set |
 | Definition export and import (JSON) | **Built** | Console | |
 | MCP server (read only, 12 tools) | **Built** | Part of `fc-server` and `fcdev mcp` | |
-| `fcdev` | **Built** | GitHub Releases of `flowcatalyst/flowcatalyst` (tag `fcdev/v0.43.0`), install scripts for macOS, Linux and Windows, `fcdev upgrade` | Linux archives are signed with cosign; macOS and Windows archives are not code-signed |
+| `fcdev` | **Built** | GitHub Releases of `flowcatalyst/flowcatalyst` (tag `fcdev/v0.44.1`), install scripts for macOS, Linux and Windows, `fcdev upgrade` | Linux archives are signed with cosign; macOS and Windows archives are not code-signed |
 
 ## Functions
 
@@ -71,7 +71,8 @@ and Rust `rust-v0.3.0` across all 30 workspace crates).
 |---|---|---|---|
 | Ingestion, platform side (definitions, versions, sets, leases, runtime API, console pages) | **Built** | Part of `fc-server`, behind `FC_INGESTION_ENABLED` | |
 | Ingestion traces | **Built** | Platform and ingestor runtime | |
-| Ingestor runtime (Java 25, Apache Camel) | **Built** | GitHub Release `ingestor/vX.Y.Z` (runtime jar with a SHA-256 checksum) and the container image `ghcr.io/flowcatalyst/ingestor` | v0.6.0; `fcdev` downloads the released jar unless it finds a locally built one |
+| Ingestor runtime (Java 25, Apache Camel) | **Built** | GitHub Release `ingestor/vX.Y.Z` (runtime jar with a SHA-256 checksum) and the container image `ghcr.io/flowcatalyst/ingestor` | v0.6.1; `fcdev` downloads the released jar unless it finds a locally built one |
+| Ingestor API (`ingestor-contract`, `ingestor-extension`, `function-api`: what Java functions and runtime extensions compile against) | **Built** | Git tag `ingestor-api/vX.Y.Z`; nothing is published, a build installs the API from the tag | v1.3.1; released only when the API changes, separately from the runtime |
 | Push module, app-hosted (framework, Go, Java and Rust; PostgreSQL and Redis log drivers) | **Built** | With the frameworks | |
 | Push gateway in `fc-server` | **Preview** | Part of `fc-server` (`FC_PUSH_ENABLED`) | Built: subscribing, streams, ticket verification, authentication (session, bearer, field tokens with their application's topics only, single-use device proofs), revocation, CORS, per-application limits and pause, publishing from applications (outbox `PUSH` rows with instant wake-up, `POST /api/push/batch`), rules and ticket-key sync, the console's Push pages, `PUSH` rows in the Go, TypeScript, PHP, Java and Rust SDKs, the Go framework's `push.driver=platform`. **Not built yet:** the Java framework's platform driver, portal users as subscribers, a snapshot cursor from the gateway; not yet deployed or load-tested as a separate service |
 
@@ -79,11 +80,11 @@ and Rust `rust-v0.3.0` across all 30 workspace crates).
 
 | SDK | Status | Distribution | Latest |
 |---|---|---|---|
-| Go | **Built** | Go module `github.com/flowcatalyst/go-sdk` (on the Go module proxy) | v0.12.1 |
-| TypeScript | **Built** | Tags on the public repository `flowcatalyst/typescript-sdk`, built `dist/` included | v0.34.0 |
-| PHP / Laravel | **Built** | Tags on the public repository `flowcatalyst/laravel-sdk` | v0.32.0 |
-| Java | **Built** | GitHub Packages (`https://maven.pkg.github.com/flowcatalyst/flowcatalyst`), artifact `io.flowcatalyst:flowcatalyst-sdk`; versions before 0.0.30 exist only as `java-sdk/vX.Y.Z` tags | v0.4.0 |
-| Rust | **Preview** | Git tag `rust-sdk/v0.2.0` (not published to crates.io) | 0.2.0 |
+| Go | **Built** | Go module `github.com/flowcatalyst/go-sdk` (on the Go module proxy) | v0.13.0 |
+| TypeScript | **Built** | Tags on the public repository `flowcatalyst/typescript-sdk`, built `dist/` included | v0.35.0 |
+| PHP / Laravel | **Built** | Tags on the public repository `flowcatalyst/laravel-sdk` | v0.33.0 |
+| Java | **Built** | GitHub Packages (`https://maven.pkg.github.com/flowcatalyst/flowcatalyst`), artifact `io.flowcatalyst:flowcatalyst-sdk`; versions before 0.0.30 exist only as `java-sdk/vX.Y.Z` tags | v0.5.0 |
+| Rust | **Preview** | Git tag `rust-sdk/v0.3.0` (not published to crates.io; `publish = false`): `flowcatalyst-sdk = { git = "https://github.com/flowcatalyst/flowcatalyst", tag = "rust-sdk/v0.3.0" }` | 0.3.0 |
 | Python | **Preview** | Not published; first milestone (an async client) only | untagged |
 
 :::caution
@@ -96,10 +97,10 @@ registry release is confirmed.
 
 | SDK | Status | Distribution | Latest |
 |---|---|---|---|
-| Go (`clients/fn-go`) | **Built** | Go module `github.com/flowcatalyst/flowcatalyst/clients/fn-go`, tags `clients/fn-go/vX.Y.Z` | v0.5.0 |
-| TypeScript (`@flowcatalyst/fn`) | **Built** | Tags on the public repository `flowcatalyst/fn-ts-sdk`; not on npm (the package is still marked private) | v0.7.0 |
+| Go (`clients/fn-go`) | **Built** | Go module `github.com/flowcatalyst/flowcatalyst/clients/fn-go`, tags `clients/fn-go/vX.Y.Z` | v0.6.0 |
+| TypeScript (`@flowcatalyst/fn`) | **Built** | Tags on the public repository `flowcatalyst/fn-ts-sdk`; not on npm (the package is still marked private) | v0.8.0 |
 | Rust (`flowcatalyst-fn`) | **Built**, not released | Use from a checkout | 0.0.0, untagged |
-| Java (function API) | **Built**, not released | Ships with the ingestor runtime | |
+| Java (function API, `function-api`) | **Built** | Part of the ingestor API, tag `ingestor-api/vX.Y.Z` (a function build installs it from the tag; not on a registry) | v1.3.1 |
 
 ## Field libraries
 
@@ -114,12 +115,12 @@ registry release is confirmed.
 
 | Part | Status | Distribution | Latest |
 |---|---|---|---|
-| Java framework | **Built** (pre-release) | GitHub Packages, `https://maven.pkg.github.com/flowcatalyst/framework`; import `framework-bom` or inherit `framework-app-parent` | v0.10.1 (13 Maven modules + `framework-testing` plain JAR; Vert.x 5; linear `App.create` -> `Boot` API; Error Prone guardrails; `flowcatalyst-sdk` `0.4.0`). Do not use v0.1.0 (partly uploaded) or v0.1.3 (its publish failed) |
-| Go framework | **Built** (pre-release) | Go module `github.com/flowcatalyst/framework/go` | go/v0.10.1; `go/flowcatalyst` is v0.8.0; `fw` CLI (`go/fwcli`) is v0.7.0 (supports Go, Java and Rust via `fw new --lang`) |
+| Java framework | **Built** (pre-release) | GitHub Packages, `https://maven.pkg.github.com/flowcatalyst/framework`; import `framework-bom` or inherit `framework-app-parent` | v0.10.3 (13 Maven modules + `framework-testing` plain JAR; Vert.x 5; linear `App.create` -> `Boot` API; Error Prone guardrails; `flowcatalyst-sdk` `0.5.0`). Do not use v0.1.0 (partly uploaded) or v0.1.3 (its publish failed) |
+| Go framework | **Built** (pre-release) | Go module `github.com/flowcatalyst/framework/go` | go/v0.10.3; `go/flowcatalyst` is v0.8.2 (`go-sdk` v0.13.0); `fw` CLI (`go/fwcli`) is v0.7.2 (supports Go, Java and Rust via `fw new --lang`) |
 | Go server-rendered UI (`go/ui`, `go/ui/fwui`) | **Built** | Go modules `github.com/flowcatalyst/framework/go/ui` and `github.com/flowcatalyst/framework/go/ui/fwui` | go/ui/v0.10.0; go/ui/fwui/v0.4.0 |
-| Java server-rendered UI (`framework-ui`, JTE) | **Built** | With the Java framework (`v0.10.1`) | |
+| Java server-rendered UI (`framework-ui`, JTE) | **Built** | With the Java framework (`v0.10.3`) | |
 | `@flowcatalyst/ui`, `@flowcatalyst/api-runtime` and `@flowcatalyst/push` | **Built** | Not published; link by path from a checkout of the framework repository | `@flowcatalyst/push` is the push reader core (the field libraries carry copies of it); `@flowcatalyst/ui/push` keeps lists and records current over push |
-| Rust framework (30 workspace crates `rust/crates/fw-*`, plus `cargo-fw`) | **Built** (pre-release) | Git tags `rust-vX.Y.Z` on `https://github.com/flowcatalyst/framework` (not on crates.io; depend via `git = "https://github.com/flowcatalyst/framework", tag = "rust-v0.3.0"`) | `rust-v0.3.0` — full peer capability parity across R0–R7 alongside Go and Java: foundation, PostgreSQL & migrations, Redis, locks, object stores, write path/outbox, HTTP/OpenAPI, auth & field workers, FlowCatalyst integration (13-category `sync` + `flowcatalyst.sync.on-boot`), partitioned push, server-rendered UI & themes, tracing, data protection, MCP, long-running operations, client lifecycle, metering, mail, doclinks, checked SQL in `fw new --lang rust`, and all 17 coding-agent skills |
+| Rust framework (30 workspace crates `rust/crates/fw-*`, plus `cargo-fw`) | **Built** (pre-release) | Git tags `rust-vX.Y.Z` on `https://github.com/flowcatalyst/framework` (not on crates.io; depend via `git = "https://github.com/flowcatalyst/framework", tag = "rust-v0.3.1"`) | `rust-v0.3.1` — full peer capability parity across R0–R7 alongside Go and Java: foundation, PostgreSQL & migrations, Redis, locks, object stores, write path/outbox, HTTP/OpenAPI, auth & field workers, FlowCatalyst integration (13-category `sync` + `flowcatalyst.sync.on-boot`), partitioned push, server-rendered UI & themes, tracing, data protection, MCP, long-running operations, client lifecycle, metering, mail, doclinks, checked SQL in `fw new --lang rust`, and all 17 coding-agent skills |
 | TypeScript framework | **Parked** (2026-10-13) | | Design only; nothing built |
 
 **Still planned or pending platform release** for the frameworks (everything else from the 3 December

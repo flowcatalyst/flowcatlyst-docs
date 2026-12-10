@@ -1,6 +1,6 @@
 ---
 title: "Rust SDK"
-description: "The Rust SDK (flowcatalyst-sdk): status (not yet released), how to depend on it from git, cargo features, the outbox, platform client, definition sync, webhook verification, push tickets and OAuth, with the gaps against the other SDKs."
+description: "The Rust SDK (flowcatalyst-sdk): status (tagged, not published), how to depend on it from a git tag, cargo features, the outbox, platform client, definition sync, webhook verification, push tickets and OAuth, with the gaps against the other SDKs."
 sources:
   - "go:clients/rust-sdk/README.md"
   - "go:clients/rust-sdk/Cargo.toml"
@@ -16,11 +16,11 @@ sources:
   - "go:clients/rust-sdk/examples"
 ---
 
-:::caution[Not released]
-The Rust SDK is **not released**. Its crate version is `0.1.0`, `Cargo.toml` sets `publish = false`,
-there is no `rust-sdk/v*` tag and no release line wired in the repository's tooling. It is not on
-crates.io, and the crate name is not settled. Depend on it from git at a commit you have reviewed, and
-expect its API to change.
+:::caution[Tagged, not published]
+The Rust SDK is **tagged but not published**. The current version is `0.3.0`, tagged `rust-sdk/v0.3.0`
+in the platform repository (the first tag was `rust-sdk/v0.2.0`; 0.1.0 was never tagged). `Cargo.toml`
+sets `publish = false`, so it is not on crates.io, and the crate name is not settled. Depend on it from
+git at a tag, and expect its API to change: it is pre-1.0, so a minor release can change an API.
 :::
 
 `flowcatalyst-sdk` is the Rust member of the [SDK family](/sdks/). It writes the same outbox rows as the
@@ -35,10 +35,12 @@ git repository, so a git dependency needs no path:
 
 ```toml
 [dependencies]
-flowcatalyst-sdk = { git = "<platform repository URL>", rev = "<commit>" }
+flowcatalyst-sdk = { git = "https://github.com/flowcatalyst/flowcatalyst", tag = "rust-sdk/v0.3.0" }
 ```
 
-- **Pin a `rev`.** There is no tag to pin. Use a commit you have read.
+- **Pin a tag.** `rust-sdk/vX.Y.Z` names one release; Cargo records the commit it resolved to in
+  `Cargo.lock`. Read the crate's `CHANGELOG.md` before you move to a newer tag. A `rev` (a commit) works
+  too, for a change that is not tagged yet.
 - Your build needs read access to that repository (an SSH key or a token, as for any private git
   dependency). The platform repository is not guaranteed to stay publicly readable.
 - To avoid depending on repository access at build time, vendor the crate (`cargo vendor`) or copy
@@ -47,7 +49,7 @@ flowcatalyst-sdk = { git = "<platform repository URL>", rev = "<commit>" }
 Choose features to keep the dependency graph small:
 
 ```toml
-flowcatalyst-sdk = { git = "...", rev = "...", default-features = false, features = ["outbox-postgres", "webhook"] }
+flowcatalyst-sdk = { git = "...", tag = "rust-sdk/v0.3.0", default-features = false, features = ["outbox-postgres", "webhook"] }
 ```
 
 ## Features
@@ -204,8 +206,8 @@ With the `auth` feature the crate validates RS256 access tokens by JWKS (an unkn
 refetch, an empty key set is an error) and HS256 tokens, and provides an OAuth authorization-code client
 with PKCE, refresh, revoke, introspect, userinfo and `logout_url`.
 
-:::note[Not released yet]
-On the development line `auth::TokenValidator` accepts platform access tokens signed RS256 or ML-DSA-65 (FIPS 204, RFC 9964; verification only, with the RustCrypto `ml-dsa` crate) and refuses every other algorithm, EdDSA included, before looking up a key. An ML-DSA-65 key must be an `AKP` JWK with `alg` `ML-DSA-65`, a 1952-byte `pub` and no `priv`, and the signature must be exactly 3309 bytes. An RS256 token must name an RSA key. The `auth` feature then also depends on `ml-dsa`. ML-DSA-65 tokens exist only when the platform sets `FC_JWT_MLDSA_ENABLED=true` and an OAuth client selects the algorithm. This is not in a released version yet (checked 2026-12-03).
+:::note[ML-DSA-65 tokens]
+From `rust-sdk/v0.2.0`, `auth::TokenValidator` accepts platform access tokens signed RS256 or ML-DSA-65 (FIPS 204, RFC 9964; verification only, with the RustCrypto `ml-dsa` crate) and refuses every other algorithm, EdDSA included, before looking up a key. An ML-DSA-65 key must be an `AKP` JWK with `alg` `ML-DSA-65`, a 1952-byte `pub` and no `priv`, and the signature must be exactly 3309 bytes. An RS256 token must name an RSA key. The `auth` feature then also depends on `ml-dsa`. ML-DSA-65 tokens exist only when the platform sets `FC_JWT_MLDSA_ENABLED=true` and an OAuth client selects the algorithm.
 :::
 
 ## What this SDK leaves out

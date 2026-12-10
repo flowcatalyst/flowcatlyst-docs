@@ -22,11 +22,12 @@ sources:
 | Line | Versioned how | Current |
 |---|---|---|
 | Platform (`fc-server`) | Image `ghcr.io/flowcatalyst/fc-server:X.Y.Z` and `:latest`, published with each `fcdev` release (same tag and commit); or build from a commit of the platform repository, in which case `GET /health` reports the commit you stamped as `VERSION` | the `fcdev` release version, from v0.17.0 |
-| fcdev | Tags `fcdev/vX.Y.Z`, with GitHub release archives | v0.36.0 |
-| Go SDK | Tags, served by the Go module proxy | v0.7.0 (from v0.1.0 it needs Go 1.27; `auth.JwksCache.Get` now returns jwx v4's `jwk.Set`) |
-| TypeScript, Laravel SDKs | Tags in their split repositories | v0.29.0, v0.27.0 |
-| Java SDK | Tags `java-sdk/vX.Y.Z`; the jar is published to GitHub Packages (Maven) from 0.0.30 | 0.0.38 |
-| Ingestor runtime | Tags `ingestor/vX.Y.Z`: image `ghcr.io/flowcatalyst/ingestor:X.Y.Z` and `:latest`, and the jar on a GitHub Release | 0.3.0 |
+| fcdev | Tags `fcdev/vX.Y.Z`, with GitHub release archives | v0.44.1 |
+| Go SDK | Tags, served by the Go module proxy | v0.13.0 (from v0.1.0 it needs Go 1.27; `auth.JwksCache.Get` now returns jwx v4's `jwk.Set`) |
+| TypeScript, Laravel SDKs | Tags in their split repositories | v0.35.0, v0.33.0 |
+| Java SDK | Tags `java-sdk/vX.Y.Z`; the jar is published to GitHub Packages (Maven) from 0.0.30 | 0.5.0 |
+| Ingestor runtime | Tags `ingestor/vX.Y.Z`: image `ghcr.io/flowcatalyst/ingestor:X.Y.Z` and `:latest`, and the jar on a GitHub Release | 0.6.1 |
+| Ingestor API (what Java functions and extensions compile against) | Tags `ingestor-api/vX.Y.Z`, released only when the API changes; a build installs it from the tag | 1.3.1 |
 | Function SDKs, field libraries | Their own tags | see [SDKs](/sdks/) |
 
 Each line is released on its own, when it changes. The platform moves continuously; treat each

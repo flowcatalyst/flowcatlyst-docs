@@ -1,6 +1,6 @@
 ---
 title: "Subscriptions and connections"
-description: "A subscription binds event types to an endpoint and says how to deliver; a connection names the service account that signs and can pause delivery. Global or client-scoped, shared or application-owned, synced from code by code, and who signs each delivery."
+description: "A subscription binds event types to an endpoint and says how to deliver; a connection names the service account that signs. Active, paused (held) and disabled states for both. Global or client-scoped, shared or application-owned, synced from code by code, and who signs each delivery."
 sources:
   - "go:internal/platform/subscription/operations/sync.go (SyncSubscriptionInput.Mode, INVALID_MODE)"
   - "go:internal/platform/subscription/entity.go"
@@ -15,12 +15,13 @@ sources:
   - "go:internal/server/delivery_creds.go"
   - "notes:handoffs/java-handoff-2026-09-21-code-first-connections.md"
   - "notes:handoffs/java-handoff-2026-09-22-delivery-credentials.md"
-  - "go:docs/wire-contract.md (Dispatch-processing delivery request; dispatch-job connection)"
+  - "go:docs/wire-contract.md (Dispatch-processing delivery request; dispatch-job connection; Subscription and connection states)"
+  - "go:docs/published/20-messaging-and-delivery.md (Pausing and disabling subscriptions and connections)"
 ---
 
 A **subscription** (`sub_`) says "when an event of these types happens, deliver it there, like
 this". A **connection** (`con_`) says "deliveries through me are signed by this service account, and
-can be paused together". The fan-out reads subscriptions to create
+can be paused or switched off together". The fan-out reads subscriptions to create
 [dispatch jobs](/concepts/dispatch-jobs/); the delivery callback reads the connection to decide who
 signs each delivery.
 
@@ -41,7 +42,7 @@ signs each delivery.
 | `delaySeconds`, `maxAgeSeconds` | Hold each delivery until `delaySeconds` after the event, and give up (the job becomes `EXPIRED`) when it is still undelivered `maxAgeSeconds` after the event. Default age limit 24 hours. Fixed on each job when the event fans out; editing the subscription affects later events only. |
 | `queue` | `DEFAULT` or `HIGH_PRIORITY`: which of the client's two queues the jobs travel on. |
 | `clientId` | Absent for a **global** subscription; set for a **client-scoped** one. |
-| `status` | `ACTIVE` or `PAUSED`. |
+| `status` | `ACTIVE`, `PAUSED` (jobs are made and held) or `DISABLED` (no jobs are made). See [states](#subscription-and-connection-states). |
 | `source` | `CODE` or `API` (definition sync and the API), `UI` (the console), or `FUNCTION` (created when a function is promoted). |
 
 A global subscription receives matching events of every client; a client-scoped one receives only
@@ -70,7 +71,7 @@ A connection has no endpoint of its own. It holds:
 |---|---|
 | `code`, `name`, `description`, `externalId` | Identity. The code is unique within its application and client. |
 | `serviceAccountId` | **Required.** The service account whose bearer token and HMAC signing secret go on every delivery through this connection. |
-| `status` | `ACTIVE` or `PAUSED`. |
+| `status` | `ACTIVE`, `PAUSED` (its jobs are held) or `DISABLED` (its subscriptions make no jobs). See [states](#subscription-and-connection-states). |
 | `clientId` | Absent for a **global** connection; set for a **client-scoped** one. |
 | `applicationCode` | Absent for a **shared** connection; set for an **application-owned** one. |
 | `source` | `CODE`, `API` or `UI`, as for subscriptions. |
@@ -94,17 +95,64 @@ application. Definition sync and the dispatch-job APIs refuse a mismatch with
 `CONNECTION_SCOPE_MISMATCH`; a lookup by code searches only the allowed connections in the first
 place.
 
-## Pausing: subscription or connection
+## Subscription and connection states
 
-The two pause switches do different things, and the difference matters:
+A subscription and a connection each have three states. **Paused** holds work back; **disabled**
+turns it off for a while.
 
-| Paused | Effect |
-|---|---|
-| A **subscription** | The fan-out stops creating jobs for it. Events that happen while it is paused are **not** delivered to it later; resuming only affects new events. |
-| A **connection** | Jobs are still created, but the dispatch scheduler holds them `PENDING`. When the connection is active again (picked up within a minute), they are delivered, in order. |
+| | Subscription | Connection |
+|---|---|---|
+| **Active** | Its events make dispatch jobs, which are delivered. | Its jobs are delivered. |
+| **Paused** | Its events still make jobs; they wait (`PENDING`) until it is **resumed**. | Its subscriptions' jobs, and jobs that name it, are made and wait until it is **activated**. |
+| **Disabled** | Its events make no jobs until it is **enabled**. | Its subscriptions make no jobs, and a new job that names it is refused (`409 CONNECTION_DISABLED`), until it is **enabled**. |
 
-Pause a connection to hold deliveries while a consumer is down or being changed. Pause a
-subscription to stop a consumer from receiving a kind of event at all.
+Pause when a receiving system is down for a while and should get everything when it is back: nothing
+is lost, and the held jobs are delivered in order when the pause ends (the dispatch scheduler picks up a
+connection's change within a minute). Disable when a subscriber should be off completely for a while.
+
+- **Nothing is deleted.** Jobs made before a pause or a disable stay `PENDING`, held, and are
+  delivered when the hold ends, unless they expire first (a subscription's `maxAgeSeconds`).
+- **A disabled subscription misses events.** Events that happen while it is disabled make no jobs for
+  it, and enabling it affects only new events. Give it the missed ones afterwards with a replay from its
+  console page (at most 7 days back by default). A paused subscription can be replayed; a disabled one
+  cannot until it is enabled.
+- **A disabled connection stops its subscriptions too.** A subscription makes jobs only when it is
+  active or paused *and* its connection, if it has one, is not disabled. A job created directly (the
+  API, an outbox `DISPATCH_JOB` row, a function's dispatch, an ingestion) that names a disabled
+  connection is refused with `409 CONNECTION_DISABLED`; in a batch only that item is refused. The
+  ingestion runtime retries such a refusal, so the source keeps its records. Saving a definition that
+  names a disabled connection is allowed.
+
+**The routes.** Each needs the subscription's or connection's update permission, and each answers `404`
+for one that is unknown or outside the caller's scope. The console's subscription and connection pages
+have the same actions, and every SDK client has the calls (`pause`, `resume`, `disable`, `enable` on
+subscriptions; `pause`, `activate`, `disable`, `enable` on connections).
+
+| Route | Moves | Refuses |
+|---|---|---|
+| `POST /api/subscriptions/{id}/pause` | any state to `PAUSED` (`204`) | |
+| `POST /api/subscriptions/{id}/resume` | `PAUSED` to `ACTIVE` (`204`) | a disabled one, `409 SUBSCRIPTION_DISABLED` |
+| `POST /api/subscriptions/{id}/disable` | any state to `DISABLED` (`204`) | |
+| `POST /api/subscriptions/{id}/enable` | `DISABLED` to `ACTIVE` (`204`) | a paused one, `409 SUBSCRIPTION_PAUSED` |
+| `POST /api/connections/{id}/pause` | to `PAUSED` (`200`, the connection) | |
+| `POST /api/connections/{id}/activate` | `PAUSED` to `ACTIVE` (`200`) | a disabled one, `409 CONNECTION_DISABLED` |
+| `POST /api/connections/{id}/disable` | to `DISABLED` (`200`) | |
+| `POST /api/connections/{id}/enable` | `DISABLED` to `ACTIVE` (`200`) | a paused one, `409 CONNECTION_PAUSED` |
+
+Resume and activate undo only a pause, and enable only a disable, so a person who resumes a
+subscription cannot switch on one that someone else turned off. Repeating a transition succeeds and
+emits its event again (`platform:admin:subscription:paused`, `:resumed`, `:disabled`, `:enabled`, and
+`platform:admin:connection:paused`, `:activated`, `:disabled`, `:enabled`). A connection's `status` can
+also be set to `DISABLED` with `PUT /api/connections/{id}`, but the routes above are the way to do it.
+
+:::caution[The meaning of pause changed]
+Before platform release 0.44.0 (`fc-server` and `fcdev`), pausing a **subscription** stopped it from making jobs,
+and events during the pause were never delivered to it. That is now **disable**. The upgrade to 0.44.0
+turns every subscription that was paused into a **disabled** one, so it still makes no jobs. Pause now
+holds the jobs instead. Code that paused a subscription to switch it off must call `disable` instead
+(and `enable` to switch it back on). Connections kept their status: a paused connection always held its
+jobs.
+:::
 
 ## Who signs a delivery
 

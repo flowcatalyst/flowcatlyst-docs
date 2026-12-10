@@ -51,7 +51,7 @@ deploy it to your local `fcdev`, and call it.
 
 :::note[Where the function SDKs come from]
 The Go function SDK is a module served by the Go module proxy
-(`github.com/flowcatalyst/flowcatalyst/clients/fn-go`, tag `clients/fn-go/v0.5.0`). The TypeScript
+(`github.com/flowcatalyst/flowcatalyst/clients/fn-go`, tag `clients/fn-go/v0.6.0`). The TypeScript
 (`@flowcatalyst/fn`) and Rust (`flowcatalyst-fn`) function SDKs are not published yet: scaffold
 with `--sdk-path <checkout>/clients` so the project uses them from a checkout of the platform
 repository.
@@ -67,7 +67,7 @@ name is the function name (lower-case letters, digits and hyphens).
     ```sh
     fcdev fn init hello --lang go --app orders
     cd hello
-    go get github.com/flowcatalyst/flowcatalyst/clients/fn-go@v0.5.0
+    go get github.com/flowcatalyst/flowcatalyst/clients/fn-go@v0.6.0
     go mod tidy
     ```
     The template's `go.mod` requires the SDK at a placeholder version (`v0.0.0`); `go get` pins a

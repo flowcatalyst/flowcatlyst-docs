@@ -84,10 +84,12 @@ export function generate({ platformDir, frameworkDir }) {
 	const platform = {
 		fcdev: latestTag(platformDir, 'fcdev'),
 		ingestor: latestTag(platformDir, 'ingestor'),
+		'ingestor-api': latestTag(platformDir, 'ingestor-api'),
 		'go-sdk': latestTag(platformDir, 'go-sdk'),
 		'typescript-sdk': latestTag(platformDir, 'typescript-sdk'),
 		'laravel-sdk': latestTag(platformDir, 'laravel-sdk'),
 		'java-sdk': latestTag(platformDir, 'java-sdk'),
+		'rust-sdk': latestTag(platformDir, 'rust-sdk'),
 		'fn-go': latestTag(platformDir, 'clients/fn-go'),
 		'fn-ts': latestTag(platformDir, 'fn-ts-sdk'),
 		'field-js': latestTag(platformDir, 'field-js'),
@@ -114,7 +116,6 @@ export function generate({ platformDir, frameworkDir }) {
 		if (!v) throw new Error(`versions: no git tag found in flowcatalyst-framework for "${k}"`);
 	}
 
-	const rustSdkVersion = readVersionFile(platformDir, 'clients/rust-sdk/VERSION') ?? '0.1.0';
 	const fnRustVersion = readVersionFile(platformDir, 'clients/fn-rust/VERSION') ?? '0.0.0';
 
 	const data = { platform, framework };
@@ -157,6 +158,7 @@ Versions below are read directly from the latest release tags in the platform an
 | \`fcdev\` | The developer and single-binary platform (embedded Postgres, every subsystem, the console, \`fn\`, \`ingest\`, \`login\` and more) | GitHub Releases of \`flowcatalyst/flowcatalyst\`, tag \`fcdev/vX.Y.Z\`. Archives for macOS (arm64, amd64), Linux (amd64, arm64) and Windows (amd64), with SHA-256 sidecars; Linux archives are cosign-signed (keyless) | \`curl -fsSL https://raw.githubusercontent.com/flowcatalyst/flowcatalyst/main/install.sh \\| sh\` (macOS, Linux); \`install.ps1\` on Windows; \`fcdev upgrade\` afterwards. See [Install and run fcdev](/start/install-fcdev/) | ${p.fcdev.version} |
 | \`fc-server\` (platform image) | The production server | Multi-arch container image \`ghcr.io/flowcatalyst/fc-server:<version>\` and \`:latest\`, tagged with each \`fcdev\` release (or build from \`Dockerfile\`) | Pull \`ghcr.io/flowcatalyst/fc-server:${p.fcdev.version}\`. See [Images and binaries](/operations/container-images/) | ${p.fcdev.version} |
 | Ingestor runtime | The Java and Camel runtime that reads ingestion sources and hosts JVM functions | GitHub Release (jar and checksum) and container image \`ghcr.io/flowcatalyst/ingestor:<version>\` and \`:latest\`, tag \`ingestor/vX.Y.Z\` | Pull \`ghcr.io/flowcatalyst/ingestor:${p.ingestor.version}\` | ${p.ingestor.version} |
+| Ingestor API | What Java functions and runtime extensions compile against (\`ingestor-contract\`, \`ingestor-extension\`, \`function-api\`); released only when the API changes | Tag \`ingestor-api/vX.Y.Z\`; nothing is published, a build installs the API from the tag | Build the three modules at the tag (\`./mvnw -B -DskipTests install -pl ingestor-contract,ingestor-extension,function-api -am\` in \`ingestor/\`). See [Java functions](/sdks/functions/java/) | ${p['ingestor-api'].version} |
 | PostGIS add-on | Pre-built PostGIS bundle for \`fcdev\`'s embedded PostgreSQL | GitHub Release, tag \`postgis-addon/v...\` | Installed by \`fcdev\` when PostGIS is enabled. See [Add PostGIS](/guides/local/postgis/) | ${p['postgis-addon'].version} |
 
 ## SDKs for applications
@@ -167,7 +169,7 @@ Versions below are read directly from the latest release tags in the platform an
 | \`@flowcatalyst/sdk\` | TypeScript | Split repository \`flowcatalyst/typescript-sdk\`, tag \`vX.Y.Z\` (the workflow splits \`clients/typescript-sdk\`, builds \`dist/\`, and tags the split commit) | A git dependency on the tag, for example \`"@flowcatalyst/sdk": "github:flowcatalyst/typescript-sdk#v${p['typescript-sdk'].version}"\` | ${p['typescript-sdk'].version} |
 | \`flowcatalyst/laravel-sdk\` | PHP (Laravel) | Split repository \`flowcatalyst/laravel-sdk\`, tag \`vX.Y.Z\` | Add the repository as a Composer VCS source and require the tag, for example \`composer require flowcatalyst/laravel-sdk:${minorCaret(p['laravel-sdk'].version)}\` | ${p['laravel-sdk'].version} |
 | \`io.flowcatalyst:flowcatalyst-sdk\` | Java 25 | GitHub Packages (Maven), \`https://maven.pkg.github.com/flowcatalyst/flowcatalyst\`, deployed by a workflow on the tag \`java-sdk/vX.Y.Z\`, from 0.0.30. Not on Maven Central | A Maven dependency at \`${p['java-sdk'].version}\` from GitHub Packages (needs a token with \`read:packages\`), or build the tag (\`mvn install\` in \`clients/java-sdk\`) | ${p['java-sdk'].version} |
-| \`flowcatalyst-sdk\` | Rust | Not released. A \`VERSION\` file exists (${rustSdkVersion}) but there is no release line | None yet | unreleased |
+| \`flowcatalyst-sdk\` | Rust | Git tag \`rust-sdk/vX.Y.Z\` in the platform repository; \`publish = false\`, not on crates.io | A git dependency on the tag: \`flowcatalyst-sdk = { git = "https://github.com/flowcatalyst/flowcatalyst", tag = "${p['rust-sdk'].tag}" }\`. See [Rust SDK](/sdks/rust/) | ${p['rust-sdk'].version} |
 | Python SDK | Python | Not released. Nothing is tagged | None yet | unreleased |
 
 ## Function SDKs (guest libraries)
