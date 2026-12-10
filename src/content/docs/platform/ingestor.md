@@ -4,6 +4,7 @@ description: "The Java and Apache Camel process that reads ingestion sources: th
 sources:
   - "go:ingestor/README.md"
   - "go:ingestor/docs/extensions.md"
+  - "go:ingestor/docs/kamelets.md"
   - "go:ingestor/docs/camel-routes.md"
   - "go:ingestor/ingestor-runtime/src/main/java/io/flowcatalyst/ingestor/runtime/TraceRedactor.java"
   - "go:internal/platform/ingestion/runtime.go (DefaultLease, MinLease, fairShares)"
@@ -71,7 +72,7 @@ run. Exact shapes are in the [runtime contract reference](/reference/ingestion/r
 
 | Kind | Runs on | Notes |
 |---|---|---|
-| `sftp`, `s3`, `database-poll`, `api-poll`, extension kinds, `camel-route` | **One runtime at a time**, under a lease | Polled sources: two readers would duplicate work and fight over cursors |
+| `sftp`, `s3`, `database-poll`, `api-poll`, extension kinds, `kamelet-*`, `camel-route` | **One runtime at a time**, under a lease | Polled sources: two readers would duplicate work and fight over cursors |
 | `http`, `sqs`, `rabbitmq` | **Every runtime** that carries the kind | Push or competing-consumer sources: the broker or the load balancer spreads the work |
 
 `camel-route` runs only where `INGEST_CAMEL_ROUTES_ENABLED=true`, and only anchor users can write one,
@@ -157,7 +158,7 @@ a file not moved, the ingestion moving to another runtime) makes its jobs once.
 | `database-poll` | The ingestion and the key column value (status track), or the watermark value and position (watermark track) |
 | `api-poll` | The request with its cursor; no key without a cursor |
 | `http` | The caller's `Idempotency-Key` header; no key without one |
-| Extension kinds, `camel-route` | Whatever the extension or route supplies |
+| Extension kinds, `kamelet-*`, `camel-route` | Whatever the extension, `flowcatalyst.io/payload-identity` annotation (or built-in Kafka/SMB/Debezium rule) or route supplies |
 
 The key is made from where the payload came from, never from its content alone. The jobs of one
 payload also share a message group, `<ingestion id>:` plus the start of the identity's hash, so a
@@ -231,13 +232,18 @@ fails to log in 20 times in a minute against one ingestion is answered `429` wit
 being checked. Readiness fails while the platform has not answered a poll for three intervals. See
 [accept data over HTTP](/guides/ingestion/http/).
 
-## Extensions
+## Extensions and Kamelets
 
-A jar in `INGEST_EXTENSIONS_DIR` (or pinned by `INGEST_EXTENSIONS_MANIFEST` in S3, checksummed) adds a
-source kind. Each jar has its own class loader that sees the runtime's contract, extension API and
-Camel, and must declare `Ingestor-Extension-Api: 1` in its manifest; the runtime refuses to start with a
-jar of another major version. A polled extension source is suspended, not interrupted, when its route
-stops. See [write an extension](/guides/ingestion/extensions/).
+A jar or standalone `*.kamelet.yaml` file in `INGEST_EXTENSIONS_DIR` (or pinned by
+`INGEST_EXTENSIONS_MANIFEST` in S3, checksummed) adds source kinds. Each jar has its own class loader
+that sees the runtime's contract, extension API and Camel, and must declare `Ingestor-Extension-Api: 1`
+in its manifest; the runtime refuses to start with a jar of another major version. A jar may provide
+Java `IngestExtension`s, Apache Camel 4.24 source Kamelets under `META-INF/kamelets/` (bundled with
+their Camel components, no Kubernetes required), or both. Kamelet properties marked `format: password`
+become `SECRET` fields injected via per-route properties rather than endpoint URIs, rotated and
+redacted like built-in secrets. A polled extension source is suspended, not interrupted, when its route
+stops. See [use Camel Kamelets](/guides/ingestion/kamelets/) and
+[write an extension](/guides/ingestion/extensions/).
 
 ## JVM functions
 
@@ -259,7 +265,8 @@ also needs `platform:function-runner`, and the platform routes `jvm` deliveries 
 | `INGEST_RUNTIME_ID` | `runtime-<hostname>` | This runtime's name; never shared by two live processes |
 | `INGEST_POLL_INTERVAL` | `PT1M` | Poll and report cadence |
 | `INGEST_CAMEL_ROUTES_ENABLED` | `false` | Run `camel-route` ingestions |
-| `INGEST_EXTENSIONS_DIR`, `INGEST_EXTENSIONS_MANIFEST` | unset | Extension jars |
+| `INGEST_KAMELETS_REQUIRED_PERMISSION` | unset | Optional default platform permission required to author `kamelet-*` ingestions |
+| `INGEST_EXTENSIONS_DIR`, `INGEST_EXTENSIONS_MANIFEST` | unset | Extension jars and/or standalone `*.kamelet.yaml` source Kamelets |
 | `INGEST_SECRETS_CACHE_TTL` | `PT1M` | Secret cache and re-read cadence |
 | `INGEST_TRACE_QUEUE` | `2000` | Trace records waiting to ship (at most 16 MiB) |
 | `INGEST_FUNCTIONS_ENABLED`, `INGEST_FUNCTIONS_POOL`, `INGEST_INGESTION_ENABLED` | `true`, `default`, `true` | Roles of this process |

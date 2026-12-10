@@ -72,8 +72,9 @@ key can be overridden by an environment variable named after its path. The ones 
 | `INGEST_POLL_INTERVAL` | `PT1M` | How often the runtime polls and reports |
 | `INGEST_INGESTION_ENABLED`, `INGEST_FUNCTIONS_ENABLED` | `true`, `true` | The two roles; see below |
 | `INGEST_FUNCTIONS_POOL` | `default` | The function pool this process serves |
-| `INGEST_EXTENSIONS_DIR`, `INGEST_EXTENSIONS_MANIFEST` | image: `/opt/ingestor/extensions`; unset | Extension jars; see below |
+| `INGEST_EXTENSIONS_DIR`, `INGEST_EXTENSIONS_MANIFEST` | image: `/opt/ingestor/extensions`; unset | Extension jars and/or standalone `*.kamelet.yaml` source Kamelets; see below |
 | `INGEST_CAMEL_ROUTES_ENABLED` | `false` | Run the `camel-route` kind (routes run with the runtime's own network and identity; only anchor users can write them) |
+| `INGEST_KAMELETS_REQUIRED_PERMISSION` | unset | Optional default platform permission required to author `kamelet-*` ingestions (unset: same RBAC as Java extensions) |
 | `INGEST_SECRETS_CACHE_TTL` | `PT1M` | How long a fetched secret is kept and how often running routes re-read theirs |
 | `INGEST_ADVERTISED_URL` | unset | Shown on the platform for information |
 | `FLOWCATALYST_TIMEOUT` | `PT30S` | Longest wait for a platform call (polls and reports wait at most a sixth of the lease) |
@@ -83,18 +84,27 @@ key can be overridden by an environment variable named after its path. The ones 
 
 The `s3` and `sqs` source kinds use the standard AWS credential chain of the runtime's environment.
 
-## Sizing a fleet
+## Sizing and scaling a fleet
 
-- **Polled sources** (`sftp`, `s3`, `database-poll`, `api-poll`, extension kinds, `camel-route`) run
+- **Polled sources** (`sftp`, `s3`, `database-poll`, `api-poll`, extension kinds, `kamelet-*`, `camel-route`) run
   on one runtime at a time, under a lease. The platform spreads them evenly over the live runtimes
-  that carry each kind.
-- **Push sources** (`http`, `sqs`, `rabbitmq`) run on every runtime that carries them; put a load
-  balancer in front of the runtimes for HTTP ingestions.
-- **Run at least two** so that a crash or a deploy moves polled ingestions instead of stopping them.
-  Add more when polled sources are slow (each poll occupies its route) or when push traffic needs the
-  capacity.
-- **Memory.** The JVM may use 75 % of the container's memory. Ingestions that read large files or
-  host many functions need more.
+  that carry each kind. Scaling past the number of active single-owner ingestions does not speed up a
+  single hot source, and aggressive scale-in causes unnecessary lease hand-overs: keep a fixed
+  minimum floor (at least two tasks across availability zones) and a long scale-in cooldown (5–10 minutes).
+- **Push and queue sources** (`http`, `sqs`, `rabbitmq`) run on every runtime that carries them. Put a
+  load balancer in front of the runtimes for HTTP ingestions. Because the runtime is mostly I/O-bound on
+  virtual threads, CPU and memory alone are a poor primary scaling signal: scale HTTP push and JVM
+  functions on ALB request count per target and p95 latency (plus CPU as a guardrail), and scale SQS
+  or broker workloads on queue depth / oldest-message age. If JVM functions are spiky, run a separate
+  functions-only service (`INGEST_INGESTION_ENABLED=false`) so function traffic does not churn
+  ingestion leases.
+- **Unique task IDs and graceful stop timeout.** Leave `INGEST_RUNTIME_ID` unset on ECS/Fargate so each
+  task derives a unique `runtime-<hostname>`, and set ECS `stopTimeout` to 60 seconds so graceful route
+  draining and `POST /leases/release` (`goodbye: true`) always finish cleanly on deployments and
+  scale-in.
+- **Memory.** The JVM may use 75 % of the container's memory (`-XX:MaxRAMPercentage=75` and
+  `-XX:+ExitOnOutOfMemoryError`). Ingestions that verify large signed files or host many JVM functions
+  need more.
 
 ## Leases and failover
 

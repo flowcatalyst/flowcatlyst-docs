@@ -15,7 +15,10 @@ endpoint belongs to the runtime, as for a built-in kind: the split, the jobs, th
 `FAILING`, and the lease that keeps a polled source on one runtime at a time.
 
 Write an extension when a source needs Java: a vendor API with state of its own (a feed token, a call per
-asset), a client SDK, a protocol. For what a few Camel steps can do, a
+asset), a client SDK, a protocol. When an Apache Camel 4.24 source Kamelet already covers the protocol
+(Kafka, Debezium PostgreSQL CDC, SMB, SOAP and more), you can deploy a standalone `.kamelet.yaml` or
+Kamelet bundle jar through the same directory or S3 manifest without writing Java — see
+[use Camel Kamelets](/guides/ingestion/kamelets/). For what a few Camel steps can do, a
 [Camel route](/guides/ingestion/camel-routes/) is lighter. The worked example in the repository is
 `ingestor/ingestor-extensions/generator`, which makes up records on a schedule.
 

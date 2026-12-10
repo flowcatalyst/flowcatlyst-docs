@@ -15,8 +15,11 @@ exchange, a body to reshape before it is split, a component the other kinds do n
 
 **Prefer a built-in kind when one fits.** Built-ins keep a payload until its jobs exist (a file moved to
 `.done/` only then, a message acknowledged only then), set unreadable ones aside, keep watermarks and
-cursors, and read the ingestion's secrets for its client. A route does what its own steps say and nothing
-more. If you need Java, write an [extension](/guides/ingestion/extensions/) instead.
+cursors, and read the ingestion's secrets for its client. When you want a reusable, form-driven source
+for a protocol with platform config and client secrets, deploy a standalone
+[Camel Kamelet](/guides/ingestion/kamelets/). If you need Java, write an
+[extension](/guides/ingestion/extensions/) instead. A route does what its own steps say and nothing
+more.
 
 ## Switching it on
 

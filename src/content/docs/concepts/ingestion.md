@@ -50,7 +50,7 @@ wrong thing hard to do: there is no ingestion that quietly writes across tenants
 | `sqs`, `rabbitmq` | Messages from a queue | Every runtime that carries it |
 | `sftp`, `s3` | Files in a directory or bucket, polled | One runtime at a time, under a lease |
 | `database-poll`, `api-poll` | A table or an HTTP API, polled on an interval | One runtime at a time, under a lease |
-| `custom` | A kind that a runtime extension adds (a vendor's API, for example), or a Camel route | One runtime at a time, under a lease |
+| `custom` | A kind that a runtime extension adds (a Java extension, a standalone Apache Camel 4.24 source Kamelet `kamelet-<name>`, or a Camel route) | One runtime at a time, under a lease |
 
 A source never holds a secret, only a secret's **name**. Every address a source makes the runtime
 connect to is checked when it is saved and tested: private networks are allowed (an on-premises
@@ -60,9 +60,13 @@ where the runtime presents a secret, pointing secrets somewhere new needs its ow
 (`bind-secrets`), and so does reading a queue or bucket with the runtime fleet's own AWS identity
 (`runtime-identity`).
 
-A **Camel route** (`camel-route`) is the escape hatch: a route in Camel's YAML DSL for a component
-or a reshaping step that does not justify an extension. It runs with the runtime's own network and
-identity, so only an anchor-tier pipeline account or an ingestion administrator may write one.
+A **Camel Kamelet** (`kamelet-<name>`) lets an organisation deploy standalone Apache Camel 4.24 source
+Kamelets (such as Kafka, Debezium PostgreSQL CDC, SMB or SOAP) through the same extension directory or
+S3 manifest as Java extensions — with no Kubernetes required and full platform config and secret
+injection. A **Camel route** (`camel-route`) is the escape hatch: a route in Camel's YAML DSL for a
+component or a reshaping step that does not justify an extension. It runs with the runtime's own
+network and identity, so only an anchor-tier pipeline account or an ingestion administrator may write
+one.
 
 ### Split and target
 

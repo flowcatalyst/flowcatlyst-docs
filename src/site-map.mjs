@@ -170,6 +170,7 @@ export const sections = [
 					p('guides/ingestion/http', 'Accept data over HTTP', 'Auth, accept, headers and rate limits for HTTP ingestions.', ['go:docs/published/80']),
 					p('guides/ingestion/definitions-and-sets', 'Definition files and sets for many clients', 'Manage ingestions for many clients with definition files and sets.', ['go:docs/published/80']),
 					p('guides/ingestion/camel-routes', 'Custom Camel routes', 'Write custom Camel routes.', ['go:ingestor/docs/camel-routes.md']),
+					p('guides/ingestion/kamelets', 'Use Camel Kamelets', 'Add typed source kinds using standalone Apache Camel 4.24 source Kamelets.', ['go:ingestor/docs/kamelets.md']),
 					p('guides/ingestion/extensions', 'Write an extension', 'A new source kind.', ['go:ingestor/docs/extensions.md']),
 					p('guides/ingestion/troubleshoot', 'Troubleshoot ingestion', 'Failures, notices and traces.', ['go:docs/published/80', 'go:docs/ingestion-trace-design.md', 'go:docs/ingestor-failure-pacing.md']),
 					p('guides/ingestion/fcdev', 'Ingestion under fcdev', 'fcdev ingest and the ingestor child.', ['go:docs/fcdev-ingestor.md', 'go:docs/published/80']),
