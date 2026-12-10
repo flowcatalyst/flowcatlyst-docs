@@ -43,10 +43,25 @@ Tokens carry permissions from when they were minted, so sign in again after a ro
 
 Every list is held to a `created_at` window. With nothing chosen you see the **last 24 hours**, and the
 page says so ("Showing the last 24 hours", with a "default window" tag when the server chose it). Use the
-window buttons (`1h`, `3d`, `7d`, `31d`), or **Created from** and **Created to** dates. The dates are UTC
-days. The maximum is 31 days (`FC_DISPATCH_JOB_MAX_WINDOW_DAYS`); a wider range is refused with
-`WINDOW_TOO_LARGE`. A job older than the window is not in the list, even if you search for it by name:
-widen the window.
+preset buttons (**Last hour**, **Last 24 hours**, **Last week**), or pick **From** and **To** dates
+anywhere inside the retention, up to **7 days** wide by default (`FC_DISPATCH_JOB_MAX_WINDOW_DAYS`);
+a wider range is refused with `WINDOW_TOO_LARGE`. List reads and key searches stop after 10 seconds with
+a prompt to narrow the filters.
+
+### Find by key
+
+When an application declares **searchable keys** (up to 20 per application, in the console or via
+`POST /api/applications/{appCode}/searchable-keys/sync`), the projections index matching tag values from
+then on. Use the **Find by key** tab on **Events** or **Dispatch Jobs** to search by client (or "no
+client"), key, and exact value across the whole retention without choosing a 7-day window.
+
+### Subscription replay
+
+From a subscription's detail page, an operator with subscription-update permission can replay events
+from a chosen start time (up to 7 days back by default, `FC_SUBSCRIPTION_REPLAY_MAX_DAYS`): jobs are
+raised for events that have none for that subscription, events past the subscription's max age are
+counted and skipped, and delivered events are left alone. One live replay runs per subscription while
+the scheduler holds that subscription's jobs in order.
 
 ### Filter
 

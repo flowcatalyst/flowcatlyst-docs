@@ -32,6 +32,8 @@ environment.
 |---|---|---|
 | Roles | `roles/sync` | Short names become `app:name`. Permissions are four segments, `app:context:aggregate:action`, inside the application. Permissions reach the platform only through the roles that grant them. See [permissions in code](/guides/apps/permissions-in-code/). |
 | Event types | `event-types/sync` | Codes are four segments starting with the application code. |
+| Searchable keys | `searchable-keys/sync` | Tag keys indexed for **Find by key** on Events and Dispatch Jobs (at most 20 per application; `removeUnlisted` removes only keys created by sync, leaving console-declared keys intact). |
+| Feature flags | `flags/sync` | Typed `BOOL` and closed `ENUM` flag declarations; never overwrites runtime state (`killed`, overrides, rules) and marks omitted keys orphaned (`inCode = false`). |
 | Dispatch pools | `dispatch-pools/sync` | Concurrency and rate limit (per minute). |
 | Connections | `connections/sync` | Application-owned; the platform assigns the application's service account, so the definition carries no credentials. |
 | Subscriptions | `subscriptions/sync` | Name the connection by **code**, the pool by **code**. |
@@ -42,8 +44,9 @@ environment.
 | Docs | `docs/sync` | Markdown pages for administrators; always a full replace. |
 | Push | `push/sync` | Push topic rules and ticket keys; see [topics and tickets](/guides/push/topics-and-tickets/). |
 
-The SDKs call them **in dependency order**: roles, event types, dispatch pools, connections,
-subscriptions, processes, scheduled jobs, principals, OpenAPI, docs. That way a subscription can name
+The SDKs call them **in dependency order**: roles, event types, searchable keys, dispatch pools,
+connections, subscriptions, processes, scheduled jobs, principals, OpenAPI, docs (and feature flags
+through the dedicated `flags/sync` client). That way a subscription can name
 a connection, pool and event type created earlier in the same run. Each category is its own call: a
 failure in one does not undo the others, but subscriptions are not sent when their connections
 failed (their codes could not resolve).

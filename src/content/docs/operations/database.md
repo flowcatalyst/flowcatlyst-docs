@@ -108,7 +108,13 @@ The **partition manager**, part of the stream processor, keeps them:
   (30) for the scheduled-job history. Dropping a partition is instant and leaves no bloat, unlike
   deleting rows.
 - **When:** at start-up and every `FC_STREAM_PARTITION_TICK_HOURS` (24), on the stream processor's
-  leader only.
+  leader only. Each pass records its applied retention, lookahead, created/dropped counts, and any
+  error per table in `app_partition_passes`.
+
+Anchor operators can inspect every partitioned table, its coverage (flagging missing current or next
+periods, stuck concurrent detaches, invalid/unattached partitioned indexes, and failed manager passes),
+table/index sizes, and per-partition drop dates in the console at **Platform → Partitions**
+(`/ui/partitions`, read-only).
 
 Because whole months are dropped, the data on disk spans between the retention and the retention plus
 a month. With the defaults, between about 90 and 120 days of events and jobs.

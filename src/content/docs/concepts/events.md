@@ -157,8 +157,9 @@ present.
 ## Retention
 
 Events live in a table partitioned by month. Partitions older than the retention window are dropped
-(90 days by default, `FC_STREAM_PARTITION_RETENTION_DAYS`). Deduplication works across the events the
-platform still holds.
+(90 days by default, `FC_STREAM_PARTITION_RETENTION_DAYS`). Event deduplication (`deduplicationId`)
+is recognised for **seven days** after the first event was stored (matching the default subscription
+replay limit); a repeat after seven days is stored as a new event.
 
 ## Read next
 

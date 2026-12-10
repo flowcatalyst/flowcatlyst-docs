@@ -193,10 +193,14 @@ pins), refusing MD5, SHA-1 (unless opted in), and unsigned trailing text after c
 - **Platform signed exports**: Set `FC_EXPORT_SIGNING_KEY_PATH` (Ed25519 or RSA PKCS#8 PEM) — and
   optionally `FC_EXPORT_SIGNING_MLDSA_KEY_PATH` for hybrid signatures — to publish
   `GET /.well-known/file-signing-keys.json` and sign exports from `GET /api/audit-logs/export`
-  (`format=zip` or `format=json`) and `GET /api/usage/statements/{clientId}/{period}/csv`.
+  (`format=zip` or `format=json`, with client-scope enforcement and `hasMore` / `truncated` metadata)
+  and `GET /api/usage/statements/{clientId}/{period}/csv`.
 - **Ingestion verification**: Add an optional `signatureVerification` block (`format`: `fcsig-v1`, `cms`,
-  or `pgp`) to an ingestion definition, binding partner certificates/keyrings via `trustSecret` or
-  `jwksUrl`.
-- **CLI (`fcdev filesign`)**: Generate keys (`keygen`), emit JWKS (`jwks`), sign files or multi-file
-  ZIP bundles (`sign`), verify `fcsig-v1` / SAP CMS / OpenPGP (`verify`), and inspect manifests
-  (`inspect`).
+  or `pgp`) to an ingestion definition, binding partner certificates/keyrings via `trustSecret` or an
+  `https://` `jwksUrl` (enforced against SSRF). The ingestor runtime (`ingestor v0.4.0+`) enforces
+  `signatureVerification` fail-closed before splitting payloads via
+  `POST /api/ingestion-runtime/v1/ingestions/{id}/verify-signature` across HTTP headers
+  (`X-FC-Signature-Manifest` / `X-FC-Signature`) and file/SFTP/S3 attached bundles or detached sidecars.
+- **CLI (`fcdev filesign`)**: Generate keys (`keygen`, guarding existing files unless `--force` is
+  passed), sign files or multi-file ZIP bundles (`sign`), and verify `fc-file-sig/v1` (`verify`),
+  SAP CMS/PKCS#7 (`verify-cms`), and OpenPGP (`verify-pgp`, with optional `--allow-legacy-sha1`).

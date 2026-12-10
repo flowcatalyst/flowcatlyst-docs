@@ -30,19 +30,19 @@ Versions below are read directly from the latest release tags in the platform an
 
 | Package | What it is | Channel | Install | Current |
 |---|---|---|---|---|
-| `fcdev` | The developer and single-binary platform (embedded Postgres, every subsystem, the console, `fn`, `ingest`, `login` and more) | GitHub Releases of `flowcatalyst/flowcatalyst`, tag `fcdev/vX.Y.Z`. Archives for macOS (arm64, amd64), Linux (amd64, arm64) and Windows (amd64), with SHA-256 sidecars; Linux archives are cosign-signed (keyless) | `curl -fsSL https://raw.githubusercontent.com/flowcatalyst/flowcatalyst/main/install.sh \| sh` (macOS, Linux); `install.ps1` on Windows; `fcdev upgrade` afterwards. See [Install and run fcdev](/start/install-fcdev/) | 0.41.0 |
-| `fc-server` (platform image) | The production server | Multi-arch container image `ghcr.io/flowcatalyst/fc-server:<version>` and `:latest`, tagged with each `fcdev` release (or build from `Dockerfile`) | Pull `ghcr.io/flowcatalyst/fc-server:0.41.0`. See [Images and binaries](/operations/container-images/) | 0.41.0 |
-| Ingestor runtime | The Java and Camel runtime that reads ingestion sources and hosts JVM functions | GitHub Release (jar and checksum) and container image `ghcr.io/flowcatalyst/ingestor:<version>` and `:latest`, tag `ingestor/vX.Y.Z` | Pull `ghcr.io/flowcatalyst/ingestor:0.3.0` | 0.3.0 |
+| `fcdev` | The developer and single-binary platform (embedded Postgres, every subsystem, the console, `fn`, `ingest`, `login` and more) | GitHub Releases of `flowcatalyst/flowcatalyst`, tag `fcdev/vX.Y.Z`. Archives for macOS (arm64, amd64), Linux (amd64, arm64) and Windows (amd64), with SHA-256 sidecars; Linux archives are cosign-signed (keyless) | `curl -fsSL https://raw.githubusercontent.com/flowcatalyst/flowcatalyst/main/install.sh \| sh` (macOS, Linux); `install.ps1` on Windows; `fcdev upgrade` afterwards. See [Install and run fcdev](/start/install-fcdev/) | 0.43.0 |
+| `fc-server` (platform image) | The production server | Multi-arch container image `ghcr.io/flowcatalyst/fc-server:<version>` and `:latest`, tagged with each `fcdev` release (or build from `Dockerfile`) | Pull `ghcr.io/flowcatalyst/fc-server:0.43.0`. See [Images and binaries](/operations/container-images/) | 0.43.0 |
+| Ingestor runtime | The Java and Camel runtime that reads ingestion sources and hosts JVM functions | GitHub Release (jar and checksum) and container image `ghcr.io/flowcatalyst/ingestor:<version>` and `:latest`, tag `ingestor/vX.Y.Z` | Pull `ghcr.io/flowcatalyst/ingestor:0.4.0` | 0.4.0 |
 | PostGIS add-on | Pre-built PostGIS bundle for `fcdev`'s embedded PostgreSQL | GitHub Release, tag `postgis-addon/v...` | Installed by `fcdev` when PostGIS is enabled. See [Add PostGIS](/guides/local/postgis/) | 3.6.4-pg18-1 |
 
 ## SDKs for applications
 
 | Package | Language | Channel | Install | Current |
 |---|---|---|---|---|
-| `github.com/flowcatalyst/go-sdk` | Go | Its own public repository; one commit per release tagged `vX.Y.Z`, served by the Go module proxy | `go get github.com/flowcatalyst/go-sdk@v0.10.0` | 0.10.0 |
-| `@flowcatalyst/sdk` | TypeScript | Split repository `flowcatalyst/typescript-sdk`, tag `vX.Y.Z` (the workflow splits `clients/typescript-sdk`, builds `dist/`, and tags the split commit) | A git dependency on the tag, for example `"@flowcatalyst/sdk": "github:flowcatalyst/typescript-sdk#v0.32.0"` | 0.32.0 |
-| `flowcatalyst/laravel-sdk` | PHP (Laravel) | Split repository `flowcatalyst/laravel-sdk`, tag `vX.Y.Z` | Add the repository as a Composer VCS source and require the tag, for example `composer require flowcatalyst/laravel-sdk:^0.30` | 0.30.0 |
-| `io.flowcatalyst:flowcatalyst-sdk` | Java 25 | GitHub Packages (Maven), `https://maven.pkg.github.com/flowcatalyst/flowcatalyst`, deployed by a workflow on the tag `java-sdk/vX.Y.Z`, from 0.0.30. Not on Maven Central | A Maven dependency at `0.2.0` from GitHub Packages (needs a token with `read:packages`), or build the tag (`mvn install` in `clients/java-sdk`) | 0.2.0 |
+| `github.com/flowcatalyst/go-sdk` | Go | Its own public repository; one commit per release tagged `vX.Y.Z`, served by the Go module proxy | `go get github.com/flowcatalyst/go-sdk@v0.12.0` | 0.12.0 |
+| `@flowcatalyst/sdk` | TypeScript | Split repository `flowcatalyst/typescript-sdk`, tag `vX.Y.Z` (the workflow splits `clients/typescript-sdk`, builds `dist/`, and tags the split commit) | A git dependency on the tag, for example `"@flowcatalyst/sdk": "github:flowcatalyst/typescript-sdk#v0.34.0"` | 0.34.0 |
+| `flowcatalyst/laravel-sdk` | PHP (Laravel) | Split repository `flowcatalyst/laravel-sdk`, tag `vX.Y.Z` | Add the repository as a Composer VCS source and require the tag, for example `composer require flowcatalyst/laravel-sdk:^0.32` | 0.32.0 |
+| `io.flowcatalyst:flowcatalyst-sdk` | Java 25 | GitHub Packages (Maven), `https://maven.pkg.github.com/flowcatalyst/flowcatalyst`, deployed by a workflow on the tag `java-sdk/vX.Y.Z`, from 0.0.30. Not on Maven Central | A Maven dependency at `0.4.0` from GitHub Packages (needs a token with `read:packages`), or build the tag (`mvn install` in `clients/java-sdk`) | 0.4.0 |
 | `flowcatalyst-sdk` | Rust | Not released. A `VERSION` file exists (0.1.0) but there is no release line | None yet | unreleased |
 | Python SDK | Python | Not released. Nothing is tagged | None yet | unreleased |
 
