@@ -39,11 +39,11 @@ Versions below are read directly from the latest release tags in the platform an
 
 | Package | Language | Channel | Install | Current |
 |---|---|---|---|---|
-| `github.com/flowcatalyst/go-sdk` | Go | Its own public repository; one commit per release tagged `vX.Y.Z`, served by the Go module proxy | `go get github.com/flowcatalyst/go-sdk@v0.12.0` | 0.12.0 |
+| `github.com/flowcatalyst/go-sdk` | Go | Its own public repository; one commit per release tagged `vX.Y.Z`, served by the Go module proxy | `go get github.com/flowcatalyst/go-sdk@v0.12.1` | 0.12.1 |
 | `@flowcatalyst/sdk` | TypeScript | Split repository `flowcatalyst/typescript-sdk`, tag `vX.Y.Z` (the workflow splits `clients/typescript-sdk`, builds `dist/`, and tags the split commit) | A git dependency on the tag, for example `"@flowcatalyst/sdk": "github:flowcatalyst/typescript-sdk#v0.34.0"` | 0.34.0 |
 | `flowcatalyst/laravel-sdk` | PHP (Laravel) | Split repository `flowcatalyst/laravel-sdk`, tag `vX.Y.Z` | Add the repository as a Composer VCS source and require the tag, for example `composer require flowcatalyst/laravel-sdk:^0.32` | 0.32.0 |
 | `io.flowcatalyst:flowcatalyst-sdk` | Java 25 | GitHub Packages (Maven), `https://maven.pkg.github.com/flowcatalyst/flowcatalyst`, deployed by a workflow on the tag `java-sdk/vX.Y.Z`, from 0.0.30. Not on Maven Central | A Maven dependency at `0.4.0` from GitHub Packages (needs a token with `read:packages`), or build the tag (`mvn install` in `clients/java-sdk`) | 0.4.0 |
-| `flowcatalyst-sdk` | Rust | Not released. A `VERSION` file exists (0.1.0) but there is no release line | None yet | unreleased |
+| `flowcatalyst-sdk` | Rust | Not released. A `VERSION` file exists (0.2.0) but there is no release line | None yet | unreleased |
 | Python SDK | Python | Not released. Nothing is tagged | None yet | unreleased |
 
 ## Function SDKs (guest libraries)
@@ -73,14 +73,14 @@ The framework lives in `flowcatalyst/flowcatalyst-framework` and has one release
 
 | Package | Channel | Install | Current |
 |---|---|---|---|
-| Java modules `io.flowcatalyst.framework:framework-*` (`framework-bom`, optional `framework-app-parent`, 12 modules + `framework-testing`) | GitHub Packages (Maven). Pushing a tag `vX.Y.Z` runs the `publish` workflow: it sets that version on every module, runs the full build (embedded PostgreSQL 18, no Docker required) and deploys with sources jars | Inherit `framework-app-parent` or import `framework-bom` in `dependencyManagement` at `0.8.0`, then list the modules without versions; configure the GitHub Packages repository with a token. Contract: [build and publishing](/framework/specs/build/) | 0.8.0 |
-| Go core module `github.com/flowcatalyst/framework/go` | Go module proxy, tag `go/vX.Y.Z` (`make -C go release-go BUMP=...`) | `go get github.com/flowcatalyst/framework/go@v0.9.0` | 0.9.0 |
+| Java modules `io.flowcatalyst.framework:framework-*` (`framework-bom`, optional `framework-app-parent`, 12 modules + `framework-testing`) | GitHub Packages (Maven). Pushing a tag `vX.Y.Z` runs the `publish` workflow: it sets that version on every module, runs the full build (embedded PostgreSQL 18, no Docker required) and deploys with sources jars | Inherit `framework-app-parent` or import `framework-bom` in `dependencyManagement` at `0.9.0`, then list the modules without versions; configure the GitHub Packages repository with a token. Contract: [build and publishing](/framework/specs/build/) | 0.9.0 |
+| Go core module `github.com/flowcatalyst/framework/go` | Go module proxy, tag `go/vX.Y.Z` (`make -C go release-go BUMP=...`) | `go get github.com/flowcatalyst/framework/go@v0.10.0` | 0.10.0 |
 | Go UI module `github.com/flowcatalyst/framework/go/ui` | Tag `go/ui/vX.Y.Z` (`make -C go release-go-ui BUMP=...`) | `go get github.com/flowcatalyst/framework/go/ui@v0.10.0` | 0.10.0 |
-| Go platform integration `github.com/flowcatalyst/framework/go/flowcatalyst` | Tag `go/flowcatalyst/vX.Y.Z`, released on its own | `go get github.com/flowcatalyst/framework/go/flowcatalyst@v0.6.0` | 0.6.0 |
+| Go platform integration `github.com/flowcatalyst/framework/go/flowcatalyst` | Tag `go/flowcatalyst/vX.Y.Z`, released on its own | `go get github.com/flowcatalyst/framework/go/flowcatalyst@v0.7.0` | 0.7.0 |
 | Go UI wiring `github.com/flowcatalyst/framework/go/ui/fwui` | Tag `go/ui/fwui/vX.Y.Z`, released on its own | `go get github.com/flowcatalyst/framework/go/ui/fwui@v0.4.0` | 0.4.0 |
 | `fw` CLI `github.com/flowcatalyst/framework/go/fwcli` | Tag `go/fwcli/vX.Y.Z`, released on its own (scaffolds Go, Java and Rust services) | `go run github.com/flowcatalyst/framework/go/fwcli/cmd/fw@v0.5.0 new ...` | 0.5.0 |
 | `@flowcatalyst/ui`, `@flowcatalyst/api-runtime`, `@flowcatalyst/push` | Private workspace packages of the framework (`private: true`) | Link by path from a framework checkout | unreleased |
-| Rust crates (`rust/crates/fw-*`, 30 workspace crates, plus `cargo-fw`) | Git tag `rust-vX.Y.Z` on `flowcatalyst/framework` (`scripts/release-rust.sh`; not on crates.io). Contract: [the Rust build](/framework/specs/rust-build/) | `fw-core = { git = "https://github.com/flowcatalyst/framework", tag = "rust-v0.1.0" }` (same tag on every `fw-*` line); `cargo install --locked --git https://github.com/flowcatalyst/framework --tag rust-v0.1.0 cargo-fw` | rust-v0.1.0 |
+| Rust crates (`rust/crates/fw-*`, 30 workspace crates, plus `cargo-fw`) | Git tag `rust-vX.Y.Z` on `flowcatalyst/framework` (`scripts/release-rust.sh`; not on crates.io). Contract: [the Rust build](/framework/specs/rust-build/) | `fw-core = { git = "https://github.com/flowcatalyst/framework", tag = "rust-v0.2.0" }` (same tag on every `fw-*` line); `cargo install --locked --git https://github.com/flowcatalyst/framework --tag rust-v0.2.0 cargo-fw` | rust-v0.2.0 |
 
 The Go FlowCatalyst module of the framework depends on the released Go SDK, not on the platform.
 
