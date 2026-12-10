@@ -21,7 +21,7 @@ sources:
 :::note[Updated 2026-12-10]
 Checked against the live release tags and CI workflows. Everything is actively shipping pre-1.0,
 with HTTP API compatibility guarded by the [wire contract](/concepts/api-surfaces/). Latest
-releases as of **10 December 2026**: platform (`fcdev/v0.43.0`, `ingestor/v0.4.0`), SDKs
+releases as of **10 December 2026**: platform (`fcdev/v0.43.0`, `ingestor/v0.5.0`), SDKs
 (`go-sdk v0.12.1`, `typescript-sdk v0.34.0`, `laravel-sdk v0.32.0`, `java-sdk v0.4.0`,
 `rust-sdk v0.2.0`), field libraries (`field-ios v0.5.0`), and application frameworks (Java `v0.9.0`,
 `go/v0.10.0`, `go/flowcatalyst/v0.7.0`, `go/ui/v0.10.0`, `go/ui/fwui/v0.4.0`, `go/fwcli/v0.6.0`,
@@ -71,7 +71,7 @@ and Rust `rust-v0.2.0` across all 30 workspace crates).
 |---|---|---|---|
 | Ingestion, platform side (definitions, versions, sets, leases, runtime API, console pages) | **Built** | Part of `fc-server`, behind `FC_INGESTION_ENABLED` | |
 | Ingestion traces | **Built** | Platform and ingestor runtime | |
-| Ingestor runtime (Java 25, Apache Camel) | **Built** | GitHub Release `ingestor/vX.Y.Z` (runtime jar with a SHA-256 checksum) and the container image `ghcr.io/flowcatalyst/ingestor` | v0.4.0; `fcdev` downloads the released jar unless it finds a locally built one |
+| Ingestor runtime (Java 25, Apache Camel) | **Built** | GitHub Release `ingestor/vX.Y.Z` (runtime jar with a SHA-256 checksum) and the container image `ghcr.io/flowcatalyst/ingestor` | v0.5.0; `fcdev` downloads the released jar unless it finds a locally built one |
 | Push module, app-hosted (framework, Go, Java and Rust; PostgreSQL and Redis log drivers) | **Built** | With the frameworks | |
 | Push gateway in `fc-server` | **Preview** | Part of `fc-server` (`FC_PUSH_ENABLED`) | Built: subscribing, streams, ticket verification, authentication (session, bearer, field tokens with their application's topics only, single-use device proofs), revocation, CORS, per-application limits and pause, publishing from applications (outbox `PUSH` rows with instant wake-up, `POST /api/push/batch`), rules and ticket-key sync, the console's Push pages, `PUSH` rows in the Go, TypeScript, PHP, Java and Rust SDKs, the Go framework's `push.driver=platform`. **Not built yet:** the Java framework's platform driver, portal users as subscribers, a snapshot cursor from the gateway; not yet deployed or load-tested as a separate service |
 
