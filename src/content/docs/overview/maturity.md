@@ -23,9 +23,9 @@ Checked against the live release tags and CI workflows. Everything is actively s
 with HTTP API compatibility guarded by the [wire contract](/concepts/api-surfaces/). Latest
 releases as of **10 December 2026**: platform (`fcdev/v0.43.0`, `ingestor/v0.5.0`), SDKs
 (`go-sdk v0.12.1`, `typescript-sdk v0.34.0`, `laravel-sdk v0.32.0`, `java-sdk v0.4.0`,
-`rust-sdk v0.2.0`), field libraries (`field-ios v0.5.0`), and application frameworks (Java `v0.9.0`,
-`go/v0.10.0`, `go/flowcatalyst/v0.7.0`, `go/ui/v0.10.0`, `go/ui/fwui/v0.4.0`, `go/fwcli/v0.6.0`,
-and Rust `rust-v0.2.0` across all 30 workspace crates).
+`rust-sdk v0.2.0`), field libraries (`field-ios v0.5.0`), and application frameworks (Java `v0.10.1`,
+`go/v0.10.1`, `go/flowcatalyst/v0.8.0`, `go/ui/v0.10.0`, `go/ui/fwui/v0.4.0`, `go/fwcli/v0.7.0`,
+and Rust `rust-v0.3.0` across all 30 workspace crates).
 :::
 
 **Status values**
@@ -114,12 +114,12 @@ registry release is confirmed.
 
 | Part | Status | Distribution | Latest |
 |---|---|---|---|
-| Java framework | **Built** (pre-release) | GitHub Packages, `https://maven.pkg.github.com/flowcatalyst/framework`; import `framework-bom` or inherit `framework-app-parent` | v0.9.0 (13 Maven modules + `framework-testing` plain JAR; Vert.x 5; linear `App.create` -> `Boot` API; Error Prone guardrails; `flowcatalyst-sdk` `0.4.0`). Do not use v0.1.0 (partly uploaded) or v0.1.3 (its publish failed) |
-| Go framework | **Built** (pre-release) | Go module `github.com/flowcatalyst/framework/go` | go/v0.10.0; `go/flowcatalyst` is v0.7.0; `fw` CLI (`go/fwcli`) is v0.6.0 (supports Go, Java and Rust via `fw new --lang`) |
+| Java framework | **Built** (pre-release) | GitHub Packages, `https://maven.pkg.github.com/flowcatalyst/framework`; import `framework-bom` or inherit `framework-app-parent` | v0.10.1 (13 Maven modules + `framework-testing` plain JAR; Vert.x 5; linear `App.create` -> `Boot` API; Error Prone guardrails; `flowcatalyst-sdk` `0.4.0`). Do not use v0.1.0 (partly uploaded) or v0.1.3 (its publish failed) |
+| Go framework | **Built** (pre-release) | Go module `github.com/flowcatalyst/framework/go` | go/v0.10.1; `go/flowcatalyst` is v0.8.0; `fw` CLI (`go/fwcli`) is v0.7.0 (supports Go, Java and Rust via `fw new --lang`) |
 | Go server-rendered UI (`go/ui`, `go/ui/fwui`) | **Built** | Go modules `github.com/flowcatalyst/framework/go/ui` and `github.com/flowcatalyst/framework/go/ui/fwui` | go/ui/v0.10.0; go/ui/fwui/v0.4.0 |
-| Java server-rendered UI (`framework-ui`, JTE) | **Built** | With the Java framework (`v0.9.0`) | |
+| Java server-rendered UI (`framework-ui`, JTE) | **Built** | With the Java framework (`v0.10.1`) | |
 | `@flowcatalyst/ui`, `@flowcatalyst/api-runtime` and `@flowcatalyst/push` | **Built** | Not published; link by path from a checkout of the framework repository | `@flowcatalyst/push` is the push reader core (the field libraries carry copies of it); `@flowcatalyst/ui/push` keeps lists and records current over push |
-| Rust framework (30 workspace crates `rust/crates/fw-*`, plus `cargo-fw`) | **Built** (pre-release) | Git tags `rust-vX.Y.Z` on `https://github.com/flowcatalyst/framework` (not on crates.io; depend via `git = "https://github.com/flowcatalyst/framework", tag = "rust-v0.2.0"`) | `rust-v0.2.0` — full peer capability parity across R0–R7 alongside Go and Java: foundation, PostgreSQL & migrations, Redis, locks, object stores, write path/outbox, HTTP/OpenAPI, auth & field workers, FlowCatalyst integration (13-category `sync` + `flowcatalyst.sync.on-boot`), partitioned push, server-rendered UI & themes, tracing, data protection, MCP, long-running operations, client lifecycle, metering, mail, doclinks, checked SQL in `fw new --lang rust`, and all 17 coding-agent skills |
+| Rust framework (30 workspace crates `rust/crates/fw-*`, plus `cargo-fw`) | **Built** (pre-release) | Git tags `rust-vX.Y.Z` on `https://github.com/flowcatalyst/framework` (not on crates.io; depend via `git = "https://github.com/flowcatalyst/framework", tag = "rust-v0.3.0"`) | `rust-v0.3.0` — full peer capability parity across R0–R7 alongside Go and Java: foundation, PostgreSQL & migrations, Redis, locks, object stores, write path/outbox, HTTP/OpenAPI, auth & field workers, FlowCatalyst integration (13-category `sync` + `flowcatalyst.sync.on-boot`), partitioned push, server-rendered UI & themes, tracing, data protection, MCP, long-running operations, client lifecycle, metering, mail, doclinks, checked SQL in `fw new --lang rust`, and all 17 coding-agent skills |
 | TypeScript framework | **Parked** (2026-10-13) | | Design only; nothing built |
 
 **Still planned or pending platform release** for the frameworks (everything else from the 3 December

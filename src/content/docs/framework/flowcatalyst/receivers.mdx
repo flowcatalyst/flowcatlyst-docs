@@ -672,7 +672,8 @@ such as the id another system gave the event, or the principal and execution the
 every event it writes. The platform copies an event's context data onto each dispatch job it makes for a
 subscription (a job created directly carries the metadata its creator gave it) and sends it in the
 envelope's `contextData` member, in order. The receiver hands it to the handler, so a subscriber can read
-a value the publisher put there without asking for it in the payload. Since 2026-12-10.
+a value the publisher put there without asking for it in the payload. Released in Go
+(`go/flowcatalyst/v0.8.0`+), Java (`v0.10.1`+) and Rust (`rust-v0.3.0`+).
 
 | | Go | Java | Rust |
 |---|---|---|---|
