@@ -88,7 +88,7 @@ session; the identity access token exists to satisfy the OAuth response shape an
 | `aud` | string | The platform audience (default `flowcatalyst`). |
 | `type` | string | `USER` or `SERVICE`. |
 | `tier` | string | Tenancy tier: `ANCHOR`, `PARTNER` or `CLIENT`. This was the `scope` claim in older tokens; `scope` now holds permissions. |
-| `scope` | string | Granted permission codes, space-delimited: the principal's permission ceiling (from its roles), narrowed to any permission scopes requested at the token endpoint. Omitted when no scope was computed, in which case permissions derive from `roles`. Requests for permissions the principal lacks are dropped, never granted; an explicit request that leaves nothing is `invalid_scope`. |
+| `scope` | string | Granted permission codes, space-delimited. Omitted on unscoped tokens (`client_credentials` or unscoped interactive logins) so large role sets never exceed load-balancer header limits (the platform middleware and applications resolve permissions from `roles`). Populated when permission scopes were explicitly requested at `/oauth/token`, or on single-app RFC 8707 `resource` / app-scoped `apiAccess` tokens. Requests for permissions the principal lacks are dropped, never granted; an explicit request that leaves nothing is `invalid_scope`. |
 | `email` | string | Omitted for service accounts. |
 | `name` | string | Display name. |
 | `clients` | string[] | `["*"]` for an anchor; otherwise `"<clt_ id>:<identifier>"` pairs (the bare id when the identifier is not known). Always present. |
@@ -105,6 +105,19 @@ When an OAuth client is flagged `apiAccess`, an interactive login gets an `api` 
 narrowed to the client: only roles bound to the client's applications, `applications` limited to the
 intersection of the user's and the client's, `all_applications` forced false, and `scope` derived from
 the narrowed roles. A client with no applications keeps the full role set.
+
+### Opaque platform bearer tokens (`fcdev-cli`)
+
+Interactive logins through the built-in `fcdev-cli` client receive a 49-character opaque bearer
+token (`fc_at_<43-char-base64url>`) stored hashed (SHA-256) in `iam_access_tokens` rather than a
+JWT. Keeping the credential opaque keeps the `Authorization` header fixed at 49 bytes regardless of
+how many roles or permissions a user holds. On each request the platform resolves live roles,
+permissions, clients, and applications through its in-process authority cache (`FC_AUTH_CACHE_TTL_SECS`,
+default 30 s, invalidated across replicas via PostgreSQL `LISTEN/NOTIFY` on `fc_auth_invalidate`),
+intersected with any explicit `scope_mask`. Role updates, deactivations, and `/oauth/revoke` (either
+on the `fc_at_...` token directly or on its refresh token) take effect immediately. `fc_at_...`
+tokens are accepted on `Authorization: Bearer`, `/oauth/introspect`, `/oauth/userinfo`, and
+`GET /auth/me`, and are refused in the `fc_session` cookie.
 
 ## id_token
 

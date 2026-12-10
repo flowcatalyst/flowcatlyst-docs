@@ -43,9 +43,15 @@ The platform sends the browser back to a listener `fcdev` started on `127.0.0.1`
 exchanges the code for tokens (authorization code with PKCE; there is no client secret) and stores
 the session in the OS keychain. It prints who you are and when the session ends.
 
-- **You act as yourself.** The access token carries the roles and permissions you hold, no more. A
-  role removed in the console, or a deactivated account, takes effect at the next refresh (within
-  the hour).
+- **You act as yourself.** `fcdev-cli` receives a 49-character opaque bearer token (`fc_at_...`,
+  stored hashed in `iam_access_tokens`) rather than a large JWT, so the `Authorization` header stays
+  tiny regardless of how many roles or permissions you hold. The platform resolves your live roles
+  and permissions through its authority cache (30 s TTL, invalidated across replicas via PostgreSQL
+  `LISTEN/NOTIFY`), so role changes, account deactivation, and `fcdev logout` take effect
+  immediately without waiting for a refresh.
+- **Inspect your live authority.** `fcdev whoami --profile np` (with optional `--permissions` or
+  `--json`) calls `GET /auth/me` using the profile's bearer token (works for both `--login` and
+  `--client-id` profiles) and prints your active principal, tier, roles, and effective permissions.
 - **The session ends 7 days after sign-in.** Refreshing does not extend it. The platform sets the
   length (`FC_FCDEV_LOGIN_REFRESH_TTL_SECS`, default 7 days); access tokens are refreshed silently in
   the meantime.
@@ -53,7 +59,8 @@ the session in the OS keychain. It prints who you are and when the session ends.
   `session expired: run fcdev login --profile NAME` (or `not logged in: ...`). It never prompts,
   never opens a browser by itself, never falls back to another credential, and never waits. That is
   why CI cannot use a login profile.
-- `fcdev logout --profile np` revokes the session at the platform and deletes the local copy.
+- `fcdev logout --profile np` revokes the refresh token (and cascades immediately to every opaque
+  `fc_at_...` access token in that session family) and deletes the local copy.
 - `fcdev profile list` shows who is signed in to each profile and until when, never a token.
 
 The platform must have the `fcdev-cli` OAuth client, which it creates on start (a public client:
@@ -167,6 +174,7 @@ Any key that looks like a secret (`client_secret`, `token`, `password`, ...) is 
 fcdev profile add <name> --platform URL --env np|prod|local (--login | --client-id ID [--secret-ref REF]) [--runner URL] [--allow-noninteractive]
 fcdev profile list | show <name> | test <name> | set-secret <name> | remove <name>
 fcdev login --profile <name>
+fcdev whoami [--profile <name>] [--permissions] [--json]
 fcdev logout --profile <name>
 ```
 

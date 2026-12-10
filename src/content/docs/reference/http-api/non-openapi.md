@@ -89,7 +89,10 @@ signing algorithms (`id_token_signing_alg_values_supported` lists the algorithms
 
 The built-in public client `fcdev-cli` (authorization code and refresh, PKCE `S256` required) may use
 any port on its registered `http://127.0.0.1/callback` and `http://[::1]/callback` redirects (RFC 8252).
-No other client may.
+No other client may. `fcdev-cli` receives a 49-character opaque bearer token (`fc_at_...`) backed by
+`iam_access_tokens`; it is accepted by `Authorization: Bearer`, `/oauth/introspect`, `/oauth/userinfo`,
+and `GET /auth/me`, and revoked immediately on `/oauth/revoke` (directly or via its refresh token's
+family).
 
 Two settings change the revocation and introspection behaviour: `FC_OAUTH_REVOKE_ENFORCE_CLIENT=false`
 restores revocation of tokens bound to other clients, and `FC_OAUTH_INTROSPECT_CLIENT_AUTH_ONLY=true`
@@ -109,7 +112,7 @@ These routes serve the console's sign-in pages and the SDK session helpers. They
 | POST | `/auth/login` | Password login: session cookie and principal. |
 | POST | `/auth/refresh` | Rotate a refresh token without an existing session (tokens in the JSON body, no cookie). |
 | POST, GET | `/auth/check-domain` | Resolve the sign-in method for an email's domain. |
-| GET | `/auth/me` | The current session cookie's principal. |
+| GET | `/auth/me` | The current session cookie's or Bearer token's principal, roles, effective permissions, tier, clients, and applications. |
 | POST | `/auth/logout` | Clear the session cookie. |
 | GET | `/auth/oidc/login`, `/auth/oidc/callback` | OIDC SSO through the bridge (email-domain path). |
 | GET | `/auth/oidc/session/end` | End the session (clears the cookie). |
