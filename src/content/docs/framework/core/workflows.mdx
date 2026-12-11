@@ -25,8 +25,43 @@ Many business processes do not finish inside a single request or even a single h
 
 **Durable workflows** provide one standard, explicit state-machine runtime across Go, Java 25 (both full services and standalone JVM functions), and Rust, built directly on PostgreSQL and FlowCatalyst dispatch jobs with no separate orchestration cluster to operate.
 
+<figure>
+  <Image
+    src={workflowsUiImg}
+    alt="FlowCatalyst Admin Workflows Inspector showing a live-highlighted Mermaid stateDiagram-v2 graph, run summary with active manager wait, transition history waterfall, audited operator controls, and the companion kit.WorkflowProgress live SSE milestone stepper."
+  />
+  <figcaption>
+    Top: the operator Workflows Inspector (<code>adminui.Workflows</code>) with a live-highlighted Mermaid state machine, active wait metadata, partitioned transition waterfall, and audited action controls. Bottom: the end-user milestone stepper (<code>kit.WorkflowProgress</code>) streaming live updates over Datastar SSE.
+  </figcaption>
+</figure>
+
+## Features and capabilities at a glance
+
+- **Explicit finite state machines (`TxState`, `ExternalState`, `WaitState`):** Transactional states commit your domain writes and events atomically with the transition; external states run strictly outside any DB transaction with retries, `RetryAfter` (`429`/`503`), deterministic idempotency keys, and `OnPermanentFailure` compensation edges; wait states park at zero compute for typed signals, human approvals, or timeouts.
+- **Deterministic Mermaid diagrams synced from code:** Registration validates reachability, declared edges, stage keys, and bounds, then generates a deterministic `stateDiagram-v2` graph synced automatically to FlowCatalyst as a `Process` definition and highlighted live per run in the operator console.
+- **First-class loops, escalations, and durable sleeps:** Cyclic transitions (`await-manager` → `escalate` → `await-manager`) stay O(1) in active state with an append-only weekly partitioned transition ledger and multi-week sleep hopping without ever blocking dispatch message groups.
+- **Built-in business inbox & live progress UI:** Index active waits by role or principal (`PendingWaits`), map internal states onto coarse customer-facing `Stages`, stream live updates with `kit.WorkflowProgress`, and inspect runs with granular RBAC (`view`, `inspect-payload` with `Cache-Control: no-store`, `retry`, `cancel`, `signal`).
+- **One schema across Go, Java 25 (services and JVM Functions), and Rust:** Every language shares the same weekly TSID-partitioned PostgreSQL tables (`fw_workflow_*`), JSON wire shapes, hourly self-healing repair loop, signed `POST` webhooks, client lifecycle export/purge hooks, and deterministic `WorkflowTestPlatform` testing.
+
+Here is the state machine for the Expense Approval example below — generated directly from the workflow definition in Go, Java, or Rust:
+
+```mermaid
+stateDiagram-v2
+    direction LR
+    [*] --> validate
+    validate: Validate expense
+    await_manager: Await manager
+    escalate: Escalate to director
+    disburse: Disburse payout
+    validate --> await_manager
+    await_manager --> disburse
+    await_manager --> escalate : 48h timeout
+    escalate --> await_manager
+    disburse --> [*]
+```
+
 :::note[Released across Go, Java 25, and Rust]
-Durable workflows are built in Go (`go/workflow`, `go/workflow/workflowadmin`, `go/flowcatalyst`, `go/ui/fwui`, `go/ui/fwui/adminui`, and the `workflowdet` analyzer in `fwvet`), Java 25 (`io.flowcatalyst.framework.workflow` in `framework-data` — supporting both services and JVM functions — plus `WorkflowReceiver` in `framework-flowcatalyst`), and Rust (`fw-workflow`). All three implementations share the same `V0001__create_workflows.sql` schema, JSON wire shapes, and deterministic Mermaid diagram output.
+Durable workflows are built in Go (`go/workflow`, `go/workflow/workflowadmin`, `go/flowcatalyst`, `go/ui/fwui`, `go/ui/fwui/adminui`, and the `workflowdet` analyzer in `fwvet`), Java 25 (`io.flowcatalyst.framework.workflow` in `framework-data` — supporting both services and JVM functions — plus `WorkflowReceiver` in `framework-flowcatalyst` and `Kit.workflowProgress` in `framework-ui`), and Rust (`fw-workflow`). All three implementations share the same `V0001__create_workflows.sql` schema, JSON wire shapes, and deterministic Mermaid diagram output.
 :::
 
 ## When to use a workflow, and when not to
@@ -76,19 +111,19 @@ FlowCatalyst deliberately chooses **explicit finite state machines** instead. In
 ```mermaid
 sequenceDiagram
   participant C as Caller / Use Case
-  participant S as Service (or JVM Function)
+  participant S as Service or JVM Function
   participant D as PostgreSQL
   participant P as FlowCatalyst Platform
   C->>S: Submit expense
-  S->>D: 1 tx: domain write + fw_workflow_runs (QUEUED) + wake job + deadline job
+  S->>D: 1 tx: domain write + fw_workflow_runs (QUEUED) + wake job
   D-->>P: outbox dispatch jobs (no messageGroup)
   P->>S: POST /fc/dispatch/workflows (wake, seq=1)
-  S->>D: advisory lock -> TxState(validate) -> WaitState(await-manager)
-  S-->>P: ack (run parked WAITING; 48h timeout job scheduled)
-  Note over S,D: 48h elapses OR manager approves via Resume(token)
+  S->>D: Advisory lock, TxState(validate), then WaitState(await-manager)
+  S-->>P: ack (run parked WAITING, 48h timeout scheduled)
+  Note over S,D: 48h elapses or manager approves via Resume(token)
   P->>S: POST /fc/dispatch/workflows (wake, seq=3)
-  S->>S: ExternalState(disburse) outside DB tx
-  S->>D: commit COMPLETED + {app}:workflow:run:ended event
+  S->>S: ExternalState(disburse) outside DB transaction
+  S->>D: commit COMPLETED + workflow run ended event
   S-->>P: ack
 ```
 
@@ -589,17 +624,7 @@ Because both full services and JVM functions write to the exact same `fw_workflo
 
 ## User interface and observability
 
-Durable workflows ship with two distinct UI surfaces — one for **operators** debugging production runs and one for **business users** following progress on a record — plus built-in telemetry and static checks.
-
-<figure>
-  <Image
-    src={workflowsUiImg}
-    alt="FlowCatalyst Admin Workflows Inspector showing a live-highlighted Mermaid stateDiagram-v2 graph, run summary with active manager wait, transition history waterfall, audited operator controls, and the companion kit.WorkflowProgress live SSE milestone stepper."
-  />
-  <figcaption>
-    Top: the operator Workflows Inspector (<code>adminui.Workflows</code>) with a live-highlighted Mermaid state machine, active wait metadata, partitioned transition waterfall, and audited action controls. Bottom: the end-user milestone stepper (<code>kit.WorkflowProgress</code>) streaming live updates over Datastar SSE.
-  </figcaption>
-</figure>
+As shown at the top of this page, durable workflows ship with two distinct UI surfaces — one for **operators** debugging production runs and one for **business users** following progress on a record — plus built-in telemetry and static checks.
 
 ### Operator admin console (`workflows` admin section)
 
