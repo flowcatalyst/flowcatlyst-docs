@@ -1,10 +1,10 @@
 {
   "platform": {
     "repo": "flowcatalyst-go",
-    "commit": "9a498d3a6ae1"
+    "commit": "596fb46ac844"
   },
   "framework": {
     "repo": "flowcatalyst-framework",
-    "commit": "a28e098097d4"
+    "commit": "a6519cc6bcef"
   }
 }

@@ -21,13 +21,13 @@ capabilities are built in each peer implementation, and the current known limits
 
 | Artifact | Latest release | Where it is published |
 |---|---|---|
-| Java framework (12 consolidated Maven modules, `framework-bom`, optional `framework-app-parent`, `framework-testing`, `framework-errorprone`, checked-SQL Maven plugin) | **v0.10.3** | GitHub Packages (`https://maven.pkg.github.com/flowcatalyst/framework`, group `io.flowcatalyst.framework`) |
-| Go core module (`github.com/flowcatalyst/framework/go`) | **go/v0.10.3** | Go module proxy |
-| Go server-rendered UI (`github.com/flowcatalyst/framework/go/ui`) | **go/ui/v0.10.0** | Go module proxy |
-| Go platform integration (`github.com/flowcatalyst/framework/go/flowcatalyst`) | **go/flowcatalyst/v0.8.2** | Go module proxy |
-| Go server-rendered UI wiring (`github.com/flowcatalyst/framework/go/ui/fwui`) | **go/ui/fwui/v0.4.0** | Go module proxy |
-| `fw`, the application template and skills CLI (`github.com/flowcatalyst/framework/go/fwcli`) | **go/fwcli/v0.7.2** | Go module proxy (scaffolds Go, Java and Rust services via `fw new [--lang go\|java\|rust]`) |
-| Rust framework crates (30 workspace crates `rust/crates/fw-*`, plus `cargo-fw`) | **rust-v0.3.1** | Git tags `rust-vX.Y.Z` on `https://github.com/flowcatalyst/framework` (not on crates.io) |
+| Java framework (12 consolidated Maven modules, `framework-bom`, optional `framework-app-parent`, `framework-testing`, `framework-errorprone`, checked-SQL Maven plugin) | **v0.11.0** | GitHub Packages (`https://maven.pkg.github.com/flowcatalyst/framework`, group `io.flowcatalyst.framework`) |
+| Go core module (`github.com/flowcatalyst/framework/go`) | **go/v0.11.0** | Go module proxy |
+| Go server-rendered UI (`github.com/flowcatalyst/framework/go/ui`) | **go/ui/v0.11.0** | Go module proxy |
+| Go platform integration (`github.com/flowcatalyst/framework/go/flowcatalyst`) | **go/flowcatalyst/v0.9.0** | Go module proxy |
+| Go server-rendered UI wiring (`github.com/flowcatalyst/framework/go/ui/fwui`) | **go/ui/fwui/v0.5.0** | Go module proxy |
+| `fw`, the application template and skills CLI (`github.com/flowcatalyst/framework/go/fwcli`) | **go/fwcli/v0.8.0** | Go module proxy (scaffolds Go, Java and Rust services via `fw new [--lang go\|java\|rust]`) |
+| Rust framework crates (31 workspace crates `rust/crates/fw-*`, plus `cargo-fw`) | **rust-v0.4.0** | Git tags `rust-vX.Y.Z` on `https://github.com/flowcatalyst/framework` (not on crates.io) |
 
 Use Java `v0.1.1` or later (**do not use `v0.1.0`**: its upload is incomplete). From `v0.4.0`, Java
 uses 12 consolidated Maven modules, Vert.x 5 on virtual threads (Jetty removed), the linear
@@ -40,9 +40,9 @@ PostgreSQL 18 (zero Docker required). Java and Go are tagged separately and are 
 
 - The Nuxt UI packages (`@flowcatalyst/ui`, `@flowcatalyst/api-runtime`, `@flowcatalyst/push`): link
   by path from a checkout of the framework repository.
-- Rust framework crates (`rust/crates/fw-*`): released by git tag (**`rust-v0.1.0`**) on
+- Rust framework crates (`rust/crates/fw-*`): released by git tag (**`rust-v0.4.0`**) on
   `https://github.com/flowcatalyst/framework` rather than crates.io (`publish = false` stays on
-  every crate by design; depend via `git = "https://github.com/flowcatalyst/framework", tag = "rust-v0.1.0"`,
+  every crate by design; depend via `git = "https://github.com/flowcatalyst/framework", tag = "rust-v0.4.0"`,
   or use `[patch."https://github.com/flowcatalyst/framework"]` for a local checkout). See
   [the Rust build contract](/framework/specs/rust-build/).
 - TypeScript: **parked** (design only; nothing built).
@@ -60,7 +60,7 @@ field workers, FlowCatalyst platform integration, partitioned push, server-rende
 tokens & themes, tracing, data protection, MCP tools, long-running operations, client lifecycle,
 `fw new --lang rust`, and all 17 coding-agent skills.
 
-| Area | Go (`go/v0.8.1`) | Java (`v0.7.0`) | Rust (`rust-v0.1.0`, 30 crates) |
+| Area | Go (`go/v0.11.0`) | Java (`v0.11.0`) | Rust (`rust-v0.4.0`, 31 crates) |
 |---|---|---|---|
 | Linear Declare -> Build lifecycle, configuration, secrets, `Context`, health, background loops, metrics | Built (`go/fw`, `go/config`, `go/secrets`) | Built (`framework-core`) | Built (`fw-core`, `fw-secrets`) |
 | Compile-time guardrails | Built (`fwvet`: 6 `go vet` analyzers + NilAway) | Built (`framework-errorprone`: 5 Error Prone checkers + `@CheckReturnValue` + NullAway via `framework-app-parent`) | Built (`deny(unsafe_code)` + strict Clippy lints + typestate `Valid`/`Authorized`/`Committed`) |
@@ -93,7 +93,7 @@ tokens & themes, tracing, data protection, MCP tools, long-running operations, c
 | Application's own copy of the server-rendered kit (`look.Look`) | Built | **Not built** | **Not built** |
 | Server-rendered UI (templ / JTE / Rust `fw-ui` and Datastar) with design tokens & per-client themes | Built (`go/ui`, `go/ui/fwui`), optional | Built (`framework-ui`), optional | Built (`fw-ui`: 100 components / 382 fixtures, Datastar SSE, 164 design tokens & themes, `PushLive`), optional |
 | i18n for server-rendered pages | Built (`go/ui/i18n`) | Built (`framework-ui`) | Built (`fw-i18n`) |
-| Service scaffolding (`fw new`) and coding-agent skills | Built (`fw new`, `go/fwcli/v0.5.0`; 17 skills) | Built (`fw new --lang java`, `go/fwcli/v0.5.0`; 17 skills) | Built (`fw new --lang rust`; 17 skills) |
+| Service scaffolding (`fw new`) and coding-agent skills | Built (`fw new`, `go/fwcli/v0.8.0`; 17 skills) | Built (`fw new --lang java`, `go/fwcli/v0.8.0`; 17 skills) | Built (`fw new --lang rust`, `go/fwcli/v0.8.0`; 17 skills) |
 | Test fixtures & browser end-to-end kit | Built (`go/fwtest`; zero Docker) | Built (`framework-testing` plain JAR; zero Docker) | Built (`fw-test`: per-test PostgreSQL 18 + Redis via URL or Testcontainers) |
 
 Server-rendered pages (templ on Go, JTE on Java, `fw-ui` on Rust, all with Datastar) are the default
