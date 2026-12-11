@@ -82,7 +82,7 @@ A run is more machinery than most background work needs. These are the near miss
 | Do one thing later: send a reminder in an hour, time out an approval tomorrow | A durable timer: a dispatch job with `usecase.ScheduledFor` ([the write path](/framework/core/write-path/)) | There is no progress to show and nothing to resume; the handler decides from the record it finds |
 | Do something on a schedule: a nightly clean-up | A scheduled job ([receivers](/framework/flowcatalyst/receivers/)) | Nobody asked for it and nobody watches it. If the nightly work is itself long, the scheduled job starts a run |
 | React to an event after the request: send a notification, update another system | A plain dispatch job or a subscription on its own named endpoint | It is one short piece of work; the platform's own retry is enough |
-| Coordinate several steps that wait for outside events: an order waits for payment, then for stock | A process manager on its own named dispatch endpoint | A run is one function repeated over a checkpoint. It does not wait for events and has no branches |
+| Coordinate several steps that wait for outside events or approvals: an order waits for payment, an expense escalates after 48 hours | [Durable workflows](/framework/core/workflows/) | A run is one function repeated over a checkpoint. A workflow models explicit states, signals, timeouts, retries, and live Mermaid diagrams |
 | Do several things at once inside one request | An `errgroup` with a limit, written out | That is concurrency inside one piece of work, not work that outlives the request |
 | Work that takes two seconds | Do it in the request | A record, two outbox rows and a delivery are a poor trade for two seconds |
 
