@@ -60,6 +60,35 @@ Use [Durable workflows](/framework/core/workflows/) for imperative, command-star
 
 ---
 
+## Where to run a Process Manager: Declarative vs. Functions vs. In-App
+
+Every Process Manager shares the same graph schema, correlation engine, Mermaid renderer, and Scenario binding model — so you can choose the execution tier per flow (and even mix Declarative triggers with Function or Service triggers inside one Process Manager):
+
+| Dimension | Platform Declarative | JVM Function (Ingestor Runner) | In-App / Dedicated Service (Go, Java, Rust) |
+|---|---|---|---|
+| **Best for** | Event routing, operational notices/alerts, join barriers, SLA timers, simple field guards | Most custom & cross-system flows, and **per-client Scenario overrides** (`client_code`) | Heavyweight / very high-volume processes, or flows tightly coupled to rich in-app domain rules |
+| **Deployment footprint** | Zero — runs inline inside `fc-server` | Stateless JAR promoted via `fcdev fn promote` onto the shared ingestor runner | Full service deployment (application's own binary/container and scaling envelope) |
+| **State & locking** | Platform coordinator (`pm_instances`) | Platform coordinator (`pm_instances`); function stays 100% stateless | Platform coordinator calls your service's `POST /fc/process/{code}/decide` endpoint (or service runs domain use cases alongside its own DB) |
+| **Throughput & latency** | Lowest latency (in-process) | Great for standard business throughput & custom client rules | Highest throughput; custom concurrency pools, local caches, or direct read-model queries |
+| **Client overrides (`Scenarios`)** | Shared defaults & declarative variants | **Primary choice** for `CLIENT_SCOPED` customer flows in `client_code` | Default/core application flow that customer Functions can override per client |
+| **Typical examples** | Operational notices (`raise`/`resolve`), simple alert escalation, multi-event join barriers | Custom QA holds, ERP/WMS cross-system integrations, customer-specific approval branches | High-volume multi-part order orchestration, real-time dispatch settlement |
+
+### Practical rules of thumb
+
+1. **Start Declarative whenever the decision is pure routing.** If the transition only needs correlation keys, `DEFER_IF_MISSING`, join barriers (`all(a, b)`), state timeouts, simple field guards (`==`, `!=`, `>`, `>=`, `<`, `<=`, `in`, `exists`), and `${...}` dispatch templates — keep it declarative. Zero extra deployment, instant Mermaid fidelity, and no cold start.
+2. **Default to JVM Functions for custom logic and customer overrides.** Whenever a transition needs branching logic, payload transformation, or customer-specific rules that do not belong in the core product, author a stateless `ProcessManagerSpec` JVM Function in `client_code` (or an `INTEGRATION` application) and promote it to the ingestor runner. Your core application declares the **Scenario**, and customers select their Function without redeploying the core service.
+3. **Use an In-App Service (Go, Java, Rust) when volume or domain coupling demands it.** If a process runs at very high event volume, needs direct access to in-app domain policies/aggregates during decision evaluation, or must scale independently with the core application, declare the Process Manager in the service (`go/process`, Java `ProcessManagerSpec`, or Rust `fw-process`) and serve its decision endpoint from the application itself — while still exposing a **Scenario** so individual customers can override the default flow with a Function later.
+
+### When *not* to use a Process Manager
+
+Not every event listener or multi-step flow should be a Process Manager:
+
+- **Step-by-step external API loops & retries inside one service** (e.g., walking a ranked list of carrier APIs, recording rejections, waiting on a driver offer timer, then walking the next carrier) → use a **[Durable workflow](/framework/core/workflows/)**. External HTTP calls belong in `ExternalState` with explicit local transactions and `WaitState` timers.
+- **Human-operated domain aggregates** (e.g., a warehouse picker claiming, scanning, and completing a pick task) → keep them as standard **domain aggregates + use cases**. Let the Process Manager orchestrate *between* aggregates, not replace them.
+- **Stateless fan-out / batch sweeps** (e.g., subscribing to 30 configuration-change events to re-evaluate fleet coverage across a client under a single client lock) → keep as a **standard subscription receiver**. There is no per-entity correlation lifecycle to track.
+
+---
+
 ## How cross-system & per-client routing works
 
 ```mermaid
