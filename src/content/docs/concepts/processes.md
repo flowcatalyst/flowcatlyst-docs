@@ -58,19 +58,17 @@ subscriptions. A sync matches processes by code and:
 Keeping the description next to the code that implements the flow means it changes in the same pull
 request, and the version on the platform matches what is deployed.
 
-## What processes are for, and what they are not
+## What processes are for
 
-A process is **documentation of a flow**, shared where operators, support staff and other teams
-already look: in the console, next to the events and dispatch jobs the flow produces. It answers
-"which events make up this flow, and which applications take part?" without anyone opening the
-code.
+A process (`prc_`) is **shared visibility of a business flow**, living in the console next to the events and dispatch jobs the flow produces. It supports two complementary roles:
 
-A process is not an engine. The platform does not run it, track instances of it, or enforce its
-steps: the steps happen because applications publish events and subscribe to them. To follow one
-run of a flow, follow its `correlationId` through the events and dispatch jobs it caused.
+1. **Flow documentation:** Static Mermaid diagrams synced from application code (`POST /api/applications/{appCode}/processes/sync`) or authored in the console, answering *"which events and applications take part?"*.
+2. **Executable Process Managers & Scenarios:** Event-driven [Process Managers](/framework/core/process-managers/) (declarative rules, JVM Functions, or Go/Java/Rust services owned by an `APPLICATION` or `INTEGRATION` application) automatically sync their deterministic Mermaid `stateDiagram-v2` into Processes and surface live **Runs** (with active correlated keys and clickable links to Events and Dispatch Jobs) plus **Scenarios** for per-client flow overrides right in `/ui/processes/runs` and `/ui/processes/scenarios`.
 
 ## Read next
 
+- [Process Managers](/framework/core/process-managers/): event-driven orchestration, Scenarios, per-client overrides, and JVM Function authoring.
+- [Durable workflows](/framework/core/workflows/): imperative, command-started multi-step flows inside an application.
 - [Declare definitions in code](/guides/apps/sync-definitions/), which covers processes.
 - [Events and event types](/concepts/events/): the steps a process usually names.
 - [Applications and integrations](/concepts/applications/): the footprint a process belongs to.
