@@ -233,7 +233,7 @@ export const sections = [
 			p('framework/new-service', 'Start a service with fw new', 'The fw command writes a new Go service the way the framework says a service should look: one aggregate, pages, an API, the platform, tests, CI and the agent skills.', ['fw:docs/contracts/application-template.md', 'fw:go/fwcli']),
 			p('framework/status', 'Framework status', 'Milestones and known gaps.', ['fw:docs/STATUS.md']),
 			p('framework/coding-agents', 'Skills for coding agents', 'The skills an application copies into its repository so that a coding agent knows how to do each task.', ['fw:skills/README.md']),
-			{ label: 'Core', items: q('framework/core', ['modules-and-lifecycle', 'config', 'context', 'database-and-redis', 'locks', 'object-stores', 'partitions', 'write-path', 'events-and-outbox', 'long-running-operations', 'workflows', 'checked-sql', 'background-and-metrics', 'tracing-and-logging', 'secrets', 'data-protection', 'file-signing', 'client-lifecycle', 'client-settings', 'feature-flags', 'money-and-units'], 'Framework capability page (Java, Go, Rust tabs).', ['fw:docs/contracts/*.md'], 'mdx') },
+			{ label: 'Core', items: q('framework/core', ['modules-and-lifecycle', 'config', 'context', 'database-and-redis', 'locks', 'object-stores', 'partitions', 'write-path', 'events-and-outbox', 'long-running-operations', 'workflows', 'process-managers', 'checked-sql', 'background-and-metrics', 'tracing-and-logging', 'secrets', 'data-protection', 'file-signing', 'client-lifecycle', 'client-settings', 'feature-flags', 'money-and-units'], 'Framework capability page (Java, Go, Rust tabs).', ['fw:docs/contracts/*.md'], 'mdx') },
 			{
 				label: 'Web',
 				items: [
@@ -250,7 +250,7 @@ export const sections = [
 				label: 'Specifications',
 				items: q('framework/specs', [
 					'core', 'config-and-code', 'database-and-redis', 'migrations', 'locks', 'object-stores',
-					'partitions', 'write-path', 'checked-sql', 'long-running-operations', 'workflows',
+					'partitions', 'write-path', 'checked-sql', 'long-running-operations', 'workflows', 'process-managers',
 					'background-and-metrics', 'tracing', 'secrets', 'data-protection', 'file-signing', 'tenant-lifecycle',
 					'client-settings', 'flags', 'measure',
 					'http', 'http-client', 'rate-limiting', 'resilience', 'static-assets-and-spa',
