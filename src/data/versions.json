@@ -1,9 +1,9 @@
 {
   "platform": {
     "fcdev": {
-      "version": "0.46.0",
-      "tag": "fcdev/v0.46.0",
-      "date": "2026-12-11"
+      "version": "0.47.0",
+      "tag": "fcdev/v0.47.0",
+      "date": "2026-12-12"
     },
     "ingestor": {
       "version": "0.8.0",
@@ -16,24 +16,24 @@
       "date": "2026-12-10"
     },
     "go-sdk": {
-      "version": "0.13.0",
-      "tag": "go-sdk/v0.13.0",
-      "date": "2026-12-10"
+      "version": "0.14.0",
+      "tag": "go-sdk/v0.14.0",
+      "date": "2026-12-12"
     },
     "typescript-sdk": {
-      "version": "0.35.0",
-      "tag": "typescript-sdk/v0.35.0",
-      "date": "2026-12-10"
+      "version": "0.36.0",
+      "tag": "typescript-sdk/v0.36.0",
+      "date": "2026-12-12"
     },
     "laravel-sdk": {
-      "version": "0.33.0",
-      "tag": "laravel-sdk/v0.33.0",
-      "date": "2026-12-10"
+      "version": "0.34.0",
+      "tag": "laravel-sdk/v0.34.0",
+      "date": "2026-12-12"
     },
     "java-sdk": {
-      "version": "0.5.0",
-      "tag": "java-sdk/v0.5.0",
-      "date": "2026-12-10"
+      "version": "0.6.0",
+      "tag": "java-sdk/v0.6.0",
+      "date": "2026-12-12"
     },
     "rust-sdk": {
       "version": "0.3.0",
