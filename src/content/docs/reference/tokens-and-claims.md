@@ -187,6 +187,7 @@ for the sign-in flows and the proof that must accompany it.
 | `pcr` | `true` only while a PIN change is required. Accepted only at the PIN-change route. |
 | `act` | `{sub, typ, name}` when someone else is signed in as the worker; `typ` is `field_worker` or `principal`. |
 | `test` | `true` for a test identity. |
+| `shared` | `true` for a shared device-pool account (enrolled devices only, admin-managed PIN, 24-hour session cap). |
 | `linked_principal_id` | The platform user the worker is linked to. Audit correlation only; grants nothing. |
 
 A field token has no roles, scope, applications or clients claims.

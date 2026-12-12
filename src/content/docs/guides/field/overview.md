@@ -27,11 +27,11 @@ application never handles a PIN.
 
 | Your app is | Use | Key and storage | Version |
 |---|---|---|---|
-| A web page in a browser, or a PWA | `@flowcatalyst/field-js` | Non-extractable WebCrypto key and IndexedDB, in the browser | 0.6.0 |
-| A web page inside a React Native `WebView` | `@flowcatalyst/field-js` in the page, `@flowcatalyst/field-react-native` as the host | The page asks the host for the key and storage over the bridge (protocol v1) | 0.6.0 |
-| A React Native app with native screens | `@flowcatalyst/field-react-native` (`FieldClient`) | The native session owner: Android Keystore, or iOS Secure Enclave and Keychain | 0.7.0 |
-| A native Android app, or a foreground service | `io.flowcatalyst:field-android` (`FieldSession`) | Android Keystore (StrongBox first, then the TEE) | 0.7.0 |
-| A native iOS app | `field-ios` (Swift package; `FieldSession`) | Secure Enclave key and Keychain | 0.5.0 |
+| A web page in a browser, or a PWA | `@flowcatalyst/field-js` | Non-extractable WebCrypto key and IndexedDB, in the browser | 0.7.0 |
+| A web page inside a React Native `WebView` | `@flowcatalyst/field-js` in the page, `@flowcatalyst/field-react-native` as the host | The page asks the host for the key and storage over the bridge (protocol v1) | 0.7.0 |
+| A React Native app with native screens | `@flowcatalyst/field-react-native` (`FieldClient`) | The native session owner: Android Keystore, or iOS Secure Enclave and Keychain | 0.8.0 |
+| A native Android app, or a foreground service | `io.flowcatalyst:field-android` (`FieldSession`) | Android Keystore (StrongBox first, then the TEE) | 0.8.0 |
+| A native iOS app | `field-ios` (Swift package; `FieldSession`) | Secure Enclave key and Keychain | 0.6.0 |
 
 ```mermaid
 flowchart TD
@@ -165,14 +165,14 @@ either (the React Native app can offer them through `FieldClient`). See
 The field libraries are not on a package registry. Install them from their git tags:
 
 - `field-js` and `field-react-native`:
-  `"@flowcatalyst/field-js": "github:flowcatalyst/field-js#v0.6.0"` and
-  `"@flowcatalyst/field-react-native": "github:flowcatalyst/field-react-native#v0.7.0"`. The
-  published repositories hold the built packages. field-js is at v0.6.0 and field-react-native at v0.7.0; use the tag of the
+  `"@flowcatalyst/field-js": "github:flowcatalyst/field-js#v0.7.0"` and
+  `"@flowcatalyst/field-react-native": "github:flowcatalyst/field-react-native#v0.8.0"`. The
+  published repositories hold the built packages. field-js is at v0.7.0 and field-react-native at v0.8.0; use the tag of the
   release you want (each package's `VERSION` file shows the current number).
-- `field-android`: `io.flowcatalyst:field-android:0.7.0` from GitHub Packages
+- `field-android`: `io.flowcatalyst:field-android:0.8.0` from GitHub Packages
   (`https://maven.pkg.github.com/flowcatalyst/flowcatalyst`; reads need a token with
   `read:packages`). See [field-android](/sdks/field/field-android/) for the Gradle setup.
-- `field-ios`: the Swift package `https://github.com/flowcatalyst/field-ios.git`, version 0.5.0
+- `field-ios`: the Swift package `https://github.com/flowcatalyst/field-ios.git`, version 0.6.0
   (Swift Package Manager). A React Native app does not add it: `field-react-native` carries a copy.
 
 ## Next

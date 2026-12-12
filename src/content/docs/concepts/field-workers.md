@@ -99,7 +99,7 @@ treated as theft and revokes the whole family.
 | Device | Idle limit | Absolute limit |
 |---|---|---|
 | Enrolled, `PERSONAL` | 2 hours | the shift cap, 14 hours by default |
-| Enrolled, `SHARED` | 15 minutes | 12 hours |
+| Enrolled, `SHARED` | 15 minutes | 12 hours (or **24 hours** for a [shared device-pool account](#shared-device-pool-accounts-opt-in)) |
 | Not enrolled | 15 minutes | 12 hours |
 
 A worker hands a shared device over by ending the session.
@@ -278,6 +278,40 @@ session, and are revoked when the actor is suspended.
 An administrator can also **link** a field worker to a platform user, for example a dispatcher who
 also drives. The link is for audit correlation only (`linked_principal_id`) and grants nothing on
 either side.
+
+## Shared device-pool accounts (opt-in)
+
+By default every field worker represents one real person. In rare cases where a client insists on
+signing a pool of enrolled handhelds into a single shared account with one reusable PIN (for
+example, shared gate or yard tablets), a **platform administrator**
+(`platform:iam:field-policy:shared-workers`) may explicitly opt a specific `(client, application)`
+pair into shared device-pool accounts under **Field Policy → Shared device accounts**.
+
+- **High risk — Decision Register and audit trail required.** Shared accounts remove per-person
+  accountability: every action taken on every signed-in handheld appears under one shared worker
+  code (only `device_id` distinguishes devices), and a wrong-PIN lockout or leaked PIN affects every
+  handheld using it. Enabling requires a non-empty Decision Register reference (`decisionRef`) and
+  explicit risk acknowledgement, and enabling, disabling, and every sign-in are recorded in the
+  platform audit log.
+- **Scoped per `(client, application)`.** Client administrators and application service accounts
+  cannot enable or modify the opt-in. Disabling it immediately revokes all active shared-worker
+  sessions for that application without affecting individual workers.
+- **Guardrails on shared accounts:**
+  - **Enrolled devices only** — unenrolled devices are always refused, even if the client or
+    application allows unenrolled sign-ins for regular workers.
+  - **Reusable admin-managed PIN** — a PIN is always required (badge-only sign-in is refused), the
+    PIN is stored with `pinChangeRequired: false` so devices do not force rotation on first sign-in
+    or after a PIN reset, and devices cannot change the shared PIN themselves
+    (`SHARED_WORKER_PIN_IMMUTABLE`); administrators rotate it via PIN reset.
+  - **24-hour absolute session cap** — shared accounts on enrolled devices receive up to a 24-hour
+    absolute session lifetime (overriding the 12-hour shared-device cap; idle timeout follows the
+    effective policy).
+  - **Restricted features** — shared accounts cannot register biometric unlock keys, cannot set or
+    remove their own photo, cannot impersonate or be impersonated, cannot receive console sign-in
+    codes, cannot be marked as test identities, and cannot be linked to a platform user.
+  - **Marked in tokens** — access tokens carry `"shared": true` (surfaced as `FieldPrincipal.Shared`
+    / `shared` across backend SDKs and `session.shared` in device libraries) so applications can
+    flag shared-account activity in their own audit trails and UI.
 
 ## How applications use field tokens
 

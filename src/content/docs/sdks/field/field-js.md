@@ -23,7 +23,7 @@ sources:
 
 `@flowcatalyst/field-js` is the TypeScript library a web page or a WebView uses to sign a field
 worker in and to call your backend as that worker. It has no runtime dependencies and runs in any
-browser with Web Crypto and IndexedDB. Current version: 0.6.0.
+browser with Web Crypto and IndexedDB. Current version: 0.7.0.
 
 For what field-worker identity is and why sessions are bound to a device key, read
 [Field-worker identity](/concepts/field-workers/). The wire details (endpoints, token claims, error
@@ -52,7 +52,7 @@ The package is installed from a git tag of a split repository, not from a regist
 ```json
 {
   "dependencies": {
-    "@flowcatalyst/field-js": "github:flowcatalyst/field-js#v0.6.0"
+    "@flowcatalyst/field-js": "github:flowcatalyst/field-js#v0.7.0"
   }
 }
 ```
@@ -142,7 +142,8 @@ clock.
 | `appCode` | The application the session is for |
 | `expiresAt` | When the access token expires |
 | `idleExpiresAt`, `refreshExpiresAt` | The idle and absolute deadlines of the session |
-| `pinChangeRequired` | The worker must change the PIN before doing anything else |
+| `pinChangeRequired` | The worker must change the PIN before doing anything else (always `false` for shared device-pool accounts) |
+| `shared` | `true` for a [shared device-pool account](/concepts/field-workers/#shared-device-pool-accounts-opt-in) (since 0.7.0) |
 
 Other getters: `auth.enrolledDevice` (the `DeviceRecord` once restored or enrolled) and
 `auth.impersonating` (true while someone acts as the worker).

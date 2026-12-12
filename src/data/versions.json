@@ -1,8 +1,8 @@
 {
   "platform": {
     "fcdev": {
-      "version": "0.47.0",
-      "tag": "fcdev/v0.47.0",
+      "version": "0.47.1",
+      "tag": "fcdev/v0.47.1",
       "date": "2026-12-12"
     },
     "ingestor": {
@@ -51,24 +51,24 @@
       "date": "2026-12-10"
     },
     "field-js": {
-      "version": "0.6.0",
-      "tag": "field-js/v0.6.0",
-      "date": "2026-11-26"
+      "version": "0.7.0",
+      "tag": "field-js/v0.7.0",
+      "date": "2026-12-12"
     },
     "field-react-native": {
-      "version": "0.7.0",
-      "tag": "field-react-native/v0.7.0",
-      "date": "2026-11-26"
+      "version": "0.8.0",
+      "tag": "field-react-native/v0.8.0",
+      "date": "2026-12-12"
     },
     "field-ios": {
-      "version": "0.5.0",
-      "tag": "field-ios/v0.5.0",
-      "date": "2026-11-26"
+      "version": "0.6.0",
+      "tag": "field-ios/v0.6.0",
+      "date": "2026-12-12"
     },
     "field-android": {
-      "version": "0.7.0",
-      "tag": "field-android/v0.7.0",
-      "date": "2026-11-30"
+      "version": "0.8.0",
+      "tag": "field-android/v0.8.0",
+      "date": "2026-12-12"
     },
     "postgis-addon": {
       "version": "3.6.4-pg18-1",

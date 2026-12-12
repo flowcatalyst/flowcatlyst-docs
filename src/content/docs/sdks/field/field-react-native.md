@@ -25,7 +25,7 @@ sources:
 Android the single owner of keys, tokens, refresh and DPoP nonces is the Kotlin
 [`FieldSession`](/sdks/field/field-android/); on iOS it is the Swift `FieldSession` of
 [`field-ios`](/guides/field/overview/#field-ios-the-swift-session-owner-for-ios). Your JavaScript
-screens and native code in the same app share it. Current version: 0.7.0.
+screens and native code in the same app share it. Current version: 0.8.0.
 
 Read [Field-worker identity](/concepts/field-workers/) first for the model (device-bound sessions,
 PINs held by the platform, biometrics for unlock and, on native, platform-verified unlock keys). Wire details are in the
@@ -55,7 +55,7 @@ entry, and `lib/` carries JavaScript and `.d.ts` files for everything else.
 ```json
 {
   "dependencies": {
-    "@flowcatalyst/field-react-native": "github:flowcatalyst/field-react-native#v0.7.0"
+    "@flowcatalyst/field-react-native": "github:flowcatalyst/field-react-native#v0.8.0"
   }
 }
 ```
@@ -72,7 +72,7 @@ comes from.
   "expo": {
     "plugins": [["@flowcatalyst/field-react-native", {
       "faceIdPermission": "Unlock the app with Face ID",
-      "fieldAndroidVersion": "0.7.0"
+      "fieldAndroidVersion": "0.8.0"
     }]]
   }
 }
@@ -90,8 +90,8 @@ idempotent and needs a Groovy `android/build.gradle`, the Expo default.
 
 1. Set `minSdkVersion 26`. The host `Activity` must be a `FragmentActivity` (`ReactActivity` is).
 2. Add the Maven repository above to `allprojects.repositories`, with credentials.
-   `io.flowcatalyst:field-android` is published there; this bridge needs 0.6.0 or later, and its
-   default is the version it was built against (0.6.0). For local work on the library, a composite
+   `io.flowcatalyst:field-android` is published there; this bridge needs 0.8.0 or later, and its
+   default is the version it was built against (0.8.0). For local work on the library, a composite
    build in the app's `settings.gradle` also works: `includeBuild("../path/to/clients/field-android")`.
 3. Autolinking registers `FcFieldPackage`. Override the library version with
    `ext.fieldAndroidVersion` in the root `build.gradle`.
@@ -140,7 +140,7 @@ process, including the config a native service uses.
 
 The method names and the `Session` shape match field-js `FieldAuth` (`worker`, `actor`, `test`,
 `deviceMode`, `deviceId`, `appCode`, `expiresAt`, `idleExpiresAt`, `refreshExpiresAt`,
-`pinChangeRequired`; times are milliseconds since the epoch), plus `clientId`, `clientIdentifier`, `amr` and `unlockKeys` (below) and `worker.photoVersion` and `worker.canSetOwnPhoto`.
+`pinChangeRequired`; times are milliseconds since the epoch), plus `shared` (`true` for a [shared device-pool account](/concepts/field-workers/#shared-device-pool-accounts-opt-in), since 0.8.0), `clientId`, `clientIdentifier`, `amr` and `unlockKeys` (below) and `worker.photoVersion` and `worker.canSetOwnPhoto`.
 
 ```ts
 const { state, session, device } = await field.restore(); // state: SignedOut | SignedIn | Locked

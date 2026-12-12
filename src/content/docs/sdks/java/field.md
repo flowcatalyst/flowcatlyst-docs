@@ -84,7 +84,7 @@ rotation is picked up without waiting for the refresh interval.
 
 `FieldPrincipal` is a record with `workerId`, `clientId`, `clientIdentifier`, `workerCode`, `name`,
 `appCode`, `deviceId`, `deviceMode`, `sessionId`, `amr`, `authTime`, `expiresAt`, `jkt`, `tokenId`,
-`actor`, `test` and `linkedPrincipalId`.
+`actor`, `test`, `shared` and `linkedPrincipalId`.
 
 - `deviceMode` is `PERSONAL`, `SHARED` or `UNENROLLED`. For `UNENROLLED`, `deviceId` is empty: the
   token's key is not an enrolled device.
@@ -92,6 +92,7 @@ rotation is picked up without waiting for the refresh interval.
   console sign-in code). Its `type` is `field_worker` or `principal`. Every other component is still the
   worker's: record the worker as the subject of an action and `actor` as the operator.
 - `test` marks a test identity.
+- `shared` marks a [shared device-pool account](/concepts/field-workers/#shared-device-pool-accounts-opt-in).
 - `linkedPrincipalId` is the platform user the worker is linked to, empty when not linked. It is for audit
   correlation only and grants nothing on either side.
 

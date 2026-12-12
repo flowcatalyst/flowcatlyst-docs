@@ -172,6 +172,7 @@ expiry, the key thumbprint, and three optional extras:
   through a console sign-in code). The other fields still describe the **worker**. Record both when you
   audit.
 - `test`: true for a test identity.
+- `shared`: true for a [shared device-pool account](/concepts/field-workers/#shared-device-pool-accounts-opt-in) (record `deviceId` alongside `workerCode` in audit trails, since multiple devices share the account).
 - `linkedPrincipalId`: the platform user an administrator linked to the worker. For audit
   correlation only. It grants nothing, and no permission, role or tier comes from it.
 

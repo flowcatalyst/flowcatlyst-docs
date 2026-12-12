@@ -81,7 +81,8 @@ Route::post('/api/deliveries', function (Request $request) {
 A verified request carries a `FieldPrincipal` with `workerId`, `clientId`, `clientIdentifier`,
 `workerCode`, `name`, `appCode`, `deviceId`, `deviceMode`, `sessionId`, `amr`, `authTime`,
 `expiresAt`, `jkt`, `tokenId`, plus `actor` (a `FieldActor` with `id`, `type` and `name`, set when
-someone signs in as the worker), `test` and `linkedPrincipalId`. It is also the `Authenticatable` of
+someone signs in as the worker), `test`, `shared` (true for a [shared device-pool account](/concepts/field-workers/#shared-device-pool-accounts-opt-in))
+and `linkedPrincipalId`. It is also the `Authenticatable` of
 the `field` guard (identifier = worker id), so `auth:field` works, but the middleware gives proper
 error responses.
 

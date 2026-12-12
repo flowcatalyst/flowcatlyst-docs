@@ -154,8 +154,18 @@ verify and `401 INVALID_CREDENTIALS`); hard lock (`423 WORKER_LOCKED`); soft loc
 
 **Badge.** The token (`FWB1` plus 26 Crockford Base32 characters) is upper-cased and hashed. Unknown or
 revoked is `401 INVALID_CREDENTIALS`. With a badge the `pin` is also required (`400 PIN_REQUIRED`)
-unless the client's policy has `badgeOnlyLogin` **and** the device is enrolled. `amr` is
+unless the client's policy has `badgeOnlyLogin` **and** the device is enrolled **and** the worker is
+not a shared device-pool account (shared accounts always require their PIN). `amr` is
 `["badge","pin"]` or `["badge"]`.
+
+**Shared device-pool accounts.** A worker created with `isShared: true` must sign in from an
+**enrolled** device (an unenrolled key gets anti-oracle `401 INVALID_CREDENTIALS`, logged as
+`SHARED_REQUIRES_ENROLLED_DEVICE`), always requires its PIN, requires shared accounts to be enabled
+for `(client, application)` (else `403 NO_APP_ACCESS`, logged as `SHARED_WORKERS_DISABLED`), stores
+its PIN with `pinChangeRequired: false`, cannot change its own PIN (`403 SHARED_WORKER_PIN_IMMUTABLE`),
+cannot register an unlock key (`unlockKeys.allowed: false`), cannot set or remove its own photo
+(`canSetOwnPhoto: false`, `403 SHARED_WORKER_FORBIDDEN`), cannot act as or be acted as, and mints
+access tokens with `"shared": true`.
 
 Only after the PIN or badge verifies are the authorisation checks made: the worker holds a grant for
 the application, the application is active, the device (when enrolled) is enrolled for it, a
@@ -181,11 +191,14 @@ same family, `amr` and absolute deadline is issued with a new idle deadline.
 | Limit | Value |
 |---|---|
 | Idle | Policy `personalIdleSecs` (PERSONAL), `sharedIdleSecs` (SHARED) or `unenrolledIdleSecs` (unenrolled). |
-| Absolute | Policy `shiftMaxSecs` (PERSONAL) or 43 200 s (SHARED and unenrolled). |
+| Absolute | Policy `shiftMaxSecs` (PERSONAL), 43 200 s (SHARED and unenrolled), or **86 400 s (24 hours)** for a shared device-pool account on an enrolled device. |
 
-Past either, `401 SESSION_EXPIRED`. The worker, the grant and (enrolled sessions) the device are
-re-checked on every refresh. A session is bound to the proof key (`jkt`) it was created with; presenting
-the refresh token with any other key (or device) is theft and revokes the family.
+Past either, `401 SESSION_EXPIRED`. The worker, the grant, (for shared accounts) the shared-workers
+opt-in for `(client, application)`, and (enrolled sessions) the device are re-checked on every
+refresh; disabling shared accounts for the application revokes active shared-worker sessions
+(`SHARED_WORKERS_DISABLED`, so the next refresh answers `401 INVALID_GRANT`). A session is bound to
+the proof key (`jkt`) it was created with; presenting the refresh token with any other key (or
+device) is theft and revokes the family.
 
 **Reuse.** A `ROTATED` token presented again with a valid proof from the session's own key within
 **60 seconds** of its rotation is treated as a lost response: the family's live child is rotated and a
@@ -204,7 +217,8 @@ marked `pcr` (PIN change required) is accepted here and nowhere else. The curren
 same lockout accounting as a login (a PIN stored under a removed key is `403 PIN_RESET_REQUIRED`, with no lockout accounting). The new PIN must pass the client's policy (`422 PIN_POLICY` with
 `details.violations[]`) and differ from the current one. The worker's other families are revoked
 (`PIN_CHANGED`); the current one is kept, and the client refreshes to drop `pcr`. It works from an
-unenrolled key; an impersonated session gets `403 IMPERSONATING`.
+unenrolled key; an impersonated session gets `403 IMPERSONATING`, and a shared device-pool account
+gets `403 SHARED_WORKER_PIN_IMMUTABLE` (its PIN is rotated only by an administrator).
 
 PINs are digits only, at most 12, and may not be all one digit, a straight run (including wrap-around:
 `123456`, `890123`, `654321`), on the short common list, or the worker's own code.

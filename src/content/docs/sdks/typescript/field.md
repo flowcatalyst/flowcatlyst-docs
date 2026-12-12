@@ -123,7 +123,8 @@ protection: the proof's `iat` window is the replay bound.
 
 `FieldPrincipal` carries: `workerId`, `clientId`, `clientIdentifier`, `workerCode`, `name`, `appCode`,
 `deviceId` (empty on an unenrolled key), `deviceMode` (`PERSONAL`, `SHARED` or `UNENROLLED`),
-`sessionId`, `amr`, `authTime`, `expiresAt`, `jkt`, `tokenId`, `actor`, `test` and
+`sessionId`, `amr`, `authTime`, `expiresAt`, `jkt`, `tokenId`, `actor`, `test`, `shared` (true for a
+[shared device-pool account](/concepts/field-workers/#shared-device-pool-accounts-opt-in)) and
 `linkedPrincipalId`. When `actor` is set, someone else (a supervisor or a platform user) is signed in
 as the worker: every other field is still the worker's, so record the worker as the subject of the
 action and `actor` as the operator. `linkedPrincipalId` is for audit correlation and grants nothing.

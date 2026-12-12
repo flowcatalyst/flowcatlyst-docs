@@ -43,6 +43,7 @@ first. The API lives under `/api/field-workers`, `/api/field-devices` and `/api/
 | `platform:iam:field-device:manage` | Create enrolment codes, suspend, activate and revoke devices, change the policy. |
 | `platform:iam:field-token:introspect` | The online token check, for your application's service account. Not part of the role below. |
 | `platform:iam:field-policy:lock` | Lock policy members against application overrides. Held only by `platform:admin` (and `platform:super-admin`). Not part of the role below. |
+| `platform:iam:field-policy:shared-workers` | Enable or disable shared device-pool accounts for a `(client, application)` pair (requires Decision Register reference). Held only by `platform:admin` (and `platform:super-admin`). Not part of the role below. |
 
 The role `platform:field-administrator` holds the first five. It can be delegated to a client's own
 administrator, so a client runs its own workforce. Permission alone is not enough: every route also
@@ -61,8 +62,9 @@ In **Field Workers**, choose the client and press **New Field Worker**. The form
 | Name | Required. |
 | Email, Phone | Optional contact details. |
 | Applications | The applications the worker may sign in to. Only active applications you can grant are listed. |
-| Test identity | For application QA. Its tokens carry `test: true` and a console sign-in code for it needs only the manage permission. Applies only when the code is new. |
-| May act as other workers | Makes a supervisor. Shown only to someone with the impersonate permission. |
+| Test identity | For application QA. Its tokens carry `test: true` and a console sign-in code for it needs only the manage permission. Applies only when the code is new. Cannot be combined with Shared device account. |
+| May act as other workers | Makes a supervisor. Shown only to someone with the impersonate permission. Cannot be combined with Shared device account. |
+| Shared device account | Shown only when at least one application on this client has [shared device-pool accounts](#shared-device-pool-accounts) enabled. Immutable once created; requires at least one enabled application, keeps a fixed admin-managed PIN (`pinChangeRequired: false`), and cannot be linked, impersonated, or marked as test. |
 
 Creating a worker does not give them a PIN, so they cannot sign in yet. Use **Reset PIN** next.
 
@@ -106,8 +108,9 @@ answers `503 FIELD_IDENTITY_UNCONFIGURED`: the field plane never hashes without 
 ## The worker row and drawer
 
 The list shows Worker, Name, Status, Lock, Apps, Last sign-in and Created, and flags test identities
-(**TEST**) and supervisors (**SUPERVISOR**). Filters: Status (Active or Suspended), Identity (test
-identities or real workers) and Application. Open a worker (**View details**) for the drawer:
+(**TEST**), shared device accounts (**SHARED**) and supervisors (**SUPERVISOR**). Filters: Status
+(Active or Suspended), Identity (test identities or real workers), Account (shared accounts or
+individual workers) and Application. Open a worker (**View details**) for the drawer:
 
 - **Details**: code, name, email, phone, status, lock state, whether a PIN is set, failed attempts,
   last sign-in.
@@ -119,7 +122,7 @@ identities or real workers) and Application. Open a worker (**View details**) fo
 
 | Action | Effect |
 |---|---|
-| **Reset PIN…** | Sets a new temporary PIN, shown **once** in a dialog with a copy button, and ends every session of the worker. The worker must change it at next sign-in. The PIN is recorded nowhere readable, not in events or audit. It is also the fix for a worker who gets `PIN_RESET_REQUIRED` at sign-in after the platform's app key was rotated and the old key removed. |
+| **Reset PIN…** | Sets a new PIN, shown **once** in a dialog with a copy button, and ends every session of the worker. Individual workers receive a temporary PIN they must change at next sign-in; shared device accounts keep the PIN as their fixed reusable PIN (`pinChangeRequired: false`). The PIN is recorded nowhere readable, not in events or audit. It is also the fix for a worker who gets `PIN_RESET_REQUIRED` at sign-in after the platform's app key was rotated and the old key removed. |
 | **Unlock…** | Clears the soft and hard locks and the failed-attempt counter. The PIN is unchanged. |
 | **Suspend…** | The worker cannot sign in and all their sessions end (their next refresh fails). **Activate…** reverses it; the current PIN works again. |
 | **Edit…** | Name, email, phone, and the test and supervisor flags. Clearing the supervisor flag ends sessions the worker holds as an actor. |
@@ -332,6 +335,38 @@ Switching unlock keys off client-wide while an application's override keeps them
 in place and ends only the other applications' key-signed sessions. Events:
 `field-policy:application-overridden` and `field-policy:locks-changed`.
 
+## Shared device-pool accounts
+
+Disabled everywhere by default. Where a client insists on signing a pool of enrolled handhelds into
+a single shared account with one reusable PIN, a **platform administrator** holding
+`platform:iam:field-policy:shared-workers` opts in per `(client, application)` under **Field Policy
+→ Shared device accounts (ill-advised)**:
+
+- **Enabling** requires choosing an active application enabled for the client, entering a non-empty
+  **Decision Register reference** (`decisionRef`, stored in the audit log), optional notes
+  (`reason`), and ticking the risk acknowledgement (`acknowledged: true`).
+- **Disabling** immediately revokes every active session held by shared accounts in that
+  application (`SHARED_WORKERS_DISABLED`) without affecting individual workers, and removes the
+  opt-in. Disabling or removing the application for the client also removes the opt-in.
+- **Creating shared workers.** Once enabled for an application, **New Field Worker** shows the
+  **Shared device account** switch (`isShared: true` on `POST /api/field-workers`, immutable after
+  creation). Shared workers require enrolled devices, always require their PIN (no badge-only
+  sign-in), store their PIN with `pinChangeRequired: false` (including after **Reset PIN**), cannot
+  change their own PIN from a device, receive a 24-hour absolute session cap, cannot register unlock
+  keys or set their own photo, cannot impersonate or be impersonated, and carry `"shared": true` in
+  their access tokens.
+
+API, under `/api/field-policies/{clientId}`:
+
+| Call | Effect |
+|---|---|
+| `GET /shared-workers` | Lists the client's applications where shared accounts are enabled (with `decisionRef`, `reason`, `enabledBy`, `enabledAt`). |
+| `PUT /applications/{appCode}/shared-workers` | `{ "decisionRef": "DR-2026-042", "reason": "...", "acknowledged": true }`. Needs `platform:iam:field-policy:shared-workers`. |
+| `DELETE /applications/{appCode}/shared-workers` | Disables shared accounts for that application and revokes active shared-worker sessions (`{ clientId, applicationId, appCode, revokedSessions }`). |
+
+Filtering shared workers: `GET /api/field-workers?clientId=...&isShared=true|false`. Events:
+`field-policy:shared-workers-enabled` and `field-policy:shared-workers-disabled`.
+
 ## Impersonation and test identities
 
 Three ways let someone act as a worker. In each the token's subject stays the **worker** and an `act`
@@ -371,6 +406,6 @@ unlocked | app-granted | app-revoked | badge-issued | badge-revoked | impersonat
 sign-in-code-created | linked | unlinked | photo-set | photo-removed`,
 `field-device:enrolment-code-created | enrolled | suspended | activated | revoked | throttled`,
 `field-session:revoked`, `field-unlock-key:registered | revoked` and
-`field-policy:updated | photos-deleted | application-overridden | locks-changed`. Payloads never carry
+`field-policy:updated | photos-deleted | application-overridden | locks-changed | shared-workers-enabled | shared-workers-disabled`. Payloads never carry
 a PIN, code, badge token, image or key material. To react to revocations in your application see
 [Verify field tokens in your backend](/guides/field/backend/#revocation-events).

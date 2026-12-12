@@ -189,9 +189,11 @@ time it is shown, so a watcher cannot read finger positions), `disabled` and `la
 to an attribute, the DOM, storage or the console. Use it, or your own pad, but pass the PIN straight
 to `login`.
 
-The result is a `Session`: the worker (`id`, `workerCode`, `name`), the application, and the three
-deadlines `expiresAt` (the access token), `idleExpiresAt` and `refreshExpiresAt` (the absolute end of
-this login). `pinChangeRequired` is true when the worker has a temporary PIN.
+The result is a `Session`: the worker (`id`, `workerCode`, `name`), the application, `shared`
+(`true` when signed into a [shared device-pool account](/concepts/field-workers/#shared-device-pool-accounts-opt-in)),
+and the three deadlines `expiresAt` (the access token), `idleExpiresAt` and `refreshExpiresAt` (the
+absolute end of this login). `pinChangeRequired` is true when the worker has a temporary PIN (always
+false for shared device-pool accounts, whose PIN is administrator-managed).
 
 ## Sign in with a badge
 
@@ -242,7 +244,9 @@ field-react-native, `FieldAuthException` in field-android). The ones to handle o
 | `UNKNOWN_DEVICE` | The client requires enrolled devices and this key is not enrolled. | Enrol. |
 | `DEVICE_SUSPENDED`, `DEVICE_REVOKED` | An administrator disabled the device. | Contact the administrator. |
 | `CLIENT_MISMATCH` | The `clientIdentifier` names a different client from the enrolled device's. | Fix the config. |
-| `PIN_REQUIRED` | Badge sign-in needs the PIN here. | Ask for it. |
+| `PIN_REQUIRED` | Badge sign-in needs the PIN here (always true for shared device-pool accounts). | Ask for it. |
+| `SHARED_WORKER_PIN_IMMUTABLE` | A shared device-pool account's PIN cannot be changed from a device. | Ask an administrator to rotate it via PIN reset. |
+| `SHARED_WORKER_FORBIDDEN` | Action is not allowed for a shared device-pool account (e.g. setting own photo or unlock keys). | Hide the control when `session.shared` is true. |
 | `NETWORK` | The platform was not reached. | Retry. |
 
 Throttling and lock checks run before the PIN check and grant checks, so none of these answers lets

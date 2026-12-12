@@ -21,7 +21,7 @@ React Native dependency, and it never needs the main thread. Use it directly fro
 app, or through [`@flowcatalyst/field-react-native`](/sdks/field/field-react-native/), which is a thin
 bridge over it. The wire behaviour is a port of [`@flowcatalyst/field-js`](/sdks/field/field-js/).
 
-Current version: 0.7.0 (`VERSION`). Requirements: minSdk 26, compileSdk 35. Dependencies: OkHttp 4,
+Current version: 0.8.0 (`VERSION`). Requirements: minSdk 26, compileSdk 35. Dependencies: OkHttp 4,
 kotlinx-coroutines, and `androidx.biometric` (for unlock only).
 
 For the model, read [Field-worker identity](/concepts/field-workers/); for the wire, the
@@ -55,7 +55,7 @@ repositories {
 }
 
 dependencies {
-    implementation("io.flowcatalyst:field-android:0.7.0")
+    implementation("io.flowcatalyst:field-android:0.8.0")
 }
 ```
 
@@ -124,6 +124,7 @@ The `Session` inside `FieldState.SignedIn` and `FieldState.Locked` (`(session.st
 | `clientId` | The platform's id for the client (the `client_id` claim), or `null`. |
 | `worker.photoVersion`, `worker.canSetOwnPhoto` | See [The worker's own photo](#the-workers-own-photo). |
 | `amr` | How the login family was signed in (`["hwk","uv"]` after an unlock key); empty for a session stored by a version before 0.6.0. |
+| `shared` | `true` for a [shared device-pool account](/concepts/field-workers/#shared-device-pool-accounts-opt-in) (since 0.8.0). |
 | `unlockKeys` | `SessionUnlockKeys(allowed, attestationRequired, registerExpiresAt)` from the token answer, or `null` from a platform older than unlock keys. |
 
 `clientIdentifier` and `clientId` are read from the access token's claims at every sign-in, refresh, act-as
