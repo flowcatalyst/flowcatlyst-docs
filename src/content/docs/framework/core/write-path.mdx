@@ -797,6 +797,61 @@ A handler that still gets `CONFLICT` after the attempts can answer with a deferr
 `flowcatalyst.Defer{}`, Java `DispatchResult.defer()`) so the platform delivers the job again later,
 without spending its retry budget (see [Receivers](/framework/flowcatalyst/receivers/)).
 
+### Client-supplied expected versions
+
+The runner's `WHERE ... AND version = ?` check detects races between load and commit, but not
+two people submitting from the same stale edit screen (because the second request loads the fresh
+row inside `execute`). When a human edit form or API client sends the version it read, check it
+against the loaded aggregate with the framework helper so mismatches return `409 STALE_AGGREGATE`
+with `expected` and `current` in the error details:
+
+<LangTabs>
+<TabItem label="Go">
+
+```go
+// For a Loaded[A] aggregate:
+if err := loaded.RequireVersion(cmd.ExpectedVersion); err != nil {
+	return nil, err
+}
+// Or optional (*int64, nil skips the check; usecase.RequireVersion treats absent rows as version 0):
+if err := usecase.RequireVersion(cmd.Version, found, loaded.Version()); err != nil {
+	return nil, err
+}
+```
+
+In Go, `fwvet`'s `versioncheck` analyzer also checks at lint time that `Repository.Update` and
+`Repository.Delete` methods touching `pgx.Tx` honor `usecase.VersionCheck` instead of discarding it.
+
+</TabItem>
+<TabItem label="Java">
+
+```java
+// On an existing Aggregate (or Aggregate.requireVersion(expected, aggregate) for create-or-update):
+Optional<UseCaseError> stale = order.requireVersion(cmd.expectedVersion());
+if (stale.isPresent()) {
+    return Decision.rejected(stale.get());
+}
+```
+
+</TabItem>
+<TabItem label="Rust">
+
+```rust
+// On Loaded<A> (or fw_usecase::require_version(cmd.expected_version, loaded.map(|l| l.version()))):
+loaded.require_optional_version(cmd.expected_version)?;
+```
+
+</TabItem>
+</LangTabs>
+
+:::note[Why three-state `Patch<T>` is intentionally omitted]
+The framework deliberately does not ship a three-state `Patch<T>` (`Absent` / `Null` / `Value`)
+wrapper for partial resource updates. FlowCatalyst targets business-domain-centric, event-driven
+applications rather than CRUD `PATCH` APIs: express state changes as explicit task-based domain
+commands (`CancelOrder`, `ClearDeliveryNote`, `AssignDriver`), or submit the full representation
+with an expected version on master-data saves (`SaveSite`, `SaveCarrier`).
+:::
+
 ### Errors
 
 An error has a `kind`, a `code` (`UPPER_SNAKE`), a `message` (safe to show a caller) and `details` (a

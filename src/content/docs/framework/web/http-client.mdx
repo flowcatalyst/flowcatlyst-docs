@@ -676,8 +676,62 @@ let resp = orders.get("/health").await?;
 
 ## Testing
 
-The framework's own tests run the client against a fake server on a free local port (in Java, `FakeServer` on the
-JDK's `com.sun.net.httpserver`, in `framework-http`'s tests). In Rust, `rust/conformance/tests/circuit_breaker.rs`
-runs the shared `conformance/httpclient/circuit-breaker.json` vectors against `CircuitBreaker::with_clock` using a
-deterministic `MillisClock`. TLS is not covered by a test: `https` uses the
-runtime's TLS (Vert.x's in Java, `rustls` in Rust) with host verification and the default trust store.
+All three languages provide an in-memory outbound HTTP fake with **stray-request prevention enabled
+by default** — any outbound call that does not match a registered stub fails immediately instead of
+touching the network, while still exercising the real retry, circuit breaker, timeout, and header
+propagation stack without binding TCP sockets:
+
+<LangTabs>
+<TabItem label="Go">
+
+```go
+fake := httpclienttest.New().OnSequence("GET", "api.example.test/v1/rates/*",
+	httpclienttest.FailConnection(),
+	httpclienttest.Status(503),
+	httpclienttest.JSON(200, map[string]string{"rate": "18.50"}),
+)
+engine := fake.Engine(t)
+// ... wire engine into your client ...
+fake.AssertSentCount(t, 3)
+```
+
+</TabItem>
+<TabItem label="Java">
+
+```java
+FakeHttpClients fake = FakeHttpClients.create()
+    .onSequence("GET", "api.example.test/v1/rates/*",
+        FakeHttpClients.FakeResponse.failedConnection(),
+        FakeHttpClients.FakeResponse.status(503),
+        FakeHttpClients.FakeResponse.json(200, Map.of("rate", "18.50")));
+HttpClients engine = fake.engine();
+// ... wire engine into your client ...
+fake.assertSentCount(3);
+```
+
+</TabItem>
+<TabItem label="Rust">
+
+```rust
+let fake = fw_httpclient::testing::FakeHttp::new().on_sequence(
+    Some(http::Method::GET),
+    "api.example.test/v1/rates/*",
+    vec![
+        FakeResponse::failed_connection(),
+        FakeResponse::status(503),
+        FakeResponse::json(200, &serde_json::json!({ "rate": "18.50" }))?,
+    ],
+);
+let client = fake.client("rates", "https://api.example.test/v1")?;
+// ... call client ...
+fake.assert_sent_count(3);
+```
+
+</TabItem>
+</LangTabs>
+
+The framework's own tests also exercise the real transport stack against local loopback servers, and
+`rust/conformance/tests/circuit_breaker.rs` runs the shared `conformance/httpclient/circuit-breaker.json`
+vectors against `CircuitBreaker::with_clock` using a deterministic `MillisClock`. TLS is not covered
+by a test: `https` uses the runtime's TLS (Vert.x's in Java, `rustls` in Rust) with host
+verification and the default trust store.

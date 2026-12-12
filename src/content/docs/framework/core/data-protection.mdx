@@ -356,9 +356,12 @@ language reads what another sealed.
 `protect.Value` (Go), `ProtectedValue` (Java), and `ProtectedValue` (Rust) are how the program holds a
 plaintext. Printing it with any format verb, logging it (alone or inside a struct or record) and
 debugging it redact the value (`Protected[****]` in Go and Java; `[protected]` in Rust, which also
-compares values in constant time and zeroizes the buffer on drop). Encoding it as JSON fails, and in
-Java and Rust so does reading it from JSON (and Java serialisation). The plaintext comes out with one
-call, `Reveal` (Go) or `reveal()` (Java and Rust), which is what a reviewer searches for.
+compares values in constant time and zeroizes the buffer on drop). Encoding it as JSON fails at
+runtime in Go and Java (and in Java so do deserialisation and Java serialisation); in Rust
+(`rust-v0.6.0`), `ProtectedValue` does not implement `serde::Serialize` or `serde::Deserialize` at
+all, so embedding it in a derived response or event struct fails at **compile time**. The plaintext
+comes out with one call, `Reveal` (Go) or `reveal()` (Java and Rust), which is what a reviewer
+searches for.
 
 A response type therefore holds a plain string, filled with `Reveal` / `reveal()` after the permission check:
 

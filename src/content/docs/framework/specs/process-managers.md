@@ -1,14 +1,17 @@
 ---
-title: "Contract: Process Managers, Scenarios & Per-Client Flow Selection"
-description: "Normative specification for FlowCatalyst Process Managers, Scenarios, per-client overrides, Declarative + JVM Function + Full Service execution, PostgreSQL DDL, wire contracts, and Mermaid generation."
+title: "Specification: Process Managers, Scenarios & Per-Client Flow Selection"
+description: "Normative contract: specification: Process Managers, Scenarios & Per-Client Flow Selection."
 sources:
-  - "go:docs/process-managers-spec.md"
   - "fw:docs/contracts/process-managers.md"
+generated: true
 ---
 
+:::note[Source]
+This page mirrors the framework contract `docs/contracts/process-managers.md` and is normative. Requirement wording (MUST, SHOULD, MAY) is as in the source. Java names are given where the shape matters; the rules are language-neutral.
+:::
 
 Status: **Approved 2026-12-11 — implementation in progress**  
-Scope: `flowcatalyst-go` (platform coordinator, Scenarios, `INTEGRATION` ownership, console UI), `ingestor` / `function-api` (JVM Function SDK), `flowcatalyst-framework` (Go/Java/Rust in-app Process Managers & SDK client), `application admin libraries` (dedicated `Processes` admin pages & Scenario Picker UI).
+Scope: `flowcatalyst-go` (platform coordinator, Scenarios, `INTEGRATION` ownership, console UI), `ingestor` / `function-api` (JVM Function SDK), `flowcatalyst-framework` (Go/Java/Rust in-app Process Managers & SDK client), `acme/mono-repo` (dedicated `Processes` admin pages & Scenario Picker UI).
 
 ---
 
@@ -16,7 +19,7 @@ Scope: `flowcatalyst-go` (platform coordinator, Scenarios, `INTEGRATION` ownersh
 
 FlowCatalyst now ships **Durable Workflows** (`go/workflow`, Java `framework-data`, Rust `fw-workflow`) for **command-started, imperative** long-running flows owned by one application (approvals, onboarding, sagas started by `wf.Start(...)`).
 
-Real B2B operational systems — especially across logistics, order dispatch, billing, and partner integrations — also have a second, distinct orchestration pattern: the **Process Manager**.
+Real B2B operational systems — especially across logistics, fulfilment, billing, and partner integrations — also have a second, distinct orchestration pattern: the **Process Manager**.
 
 A Process Manager is **event-driven and correlation-based**:
 - It **listens** to domain events (and optional scheduled/timeout triggers) from one application or across many systems.
@@ -49,7 +52,7 @@ All new platform entities follow FlowCatalyst's 3-character TSID prefix conventi
 
 | Concept | Prefix | Code format | Meaning |
 |---|---|---|---|
-| **Scenario** | `pms_` | `{app}:{subdomain}:{scenario}` | A named orchestration slot / contract declared by an application (e.g., `orders:dispatch:order-lifecycle`). |
+| **Scenario** | `pms_` | `{app}:{subdomain}:{scenario}` | A named orchestration slot / contract declared by an application (e.g., `example:orders:fulfilment-lifecycle`). |
 | **Process Manager** | `pmm_` | `{ownerApp}:{subdomain}:{name}` | An executable event-driven state machine owned by an `APPLICATION` or `INTEGRATION` application. |
 | **Process Manager Version** | `pmv_` | — | Immutable snapshot of a Process Manager's graph, Mermaid body, and executor target. Active instances stay pinned to their version. |
 | **Process Instance** | `pmi_` | — | One live or historical execution of a Process Manager version for one `client_id`. |
@@ -98,34 +101,34 @@ An application declares its Scenarios in Definition Sync (`POST /api/application
 
 ```json
 {
-  "code": "orders:dispatch:order-lifecycle",
-  "name": "Order lifecycle",
+  "code": "example:orders:fulfilment-lifecycle",
+  "name": "Fulfilment lifecycle",
   "description": "Coordinates picking, packing, carrier booking, and delivery notifications after an order is released.",
   "inputEventTypes": [
-    "orders:dispatch:order:released",
+    "example:orders:order:released",
     "warehouse:picking:order:picked",
     "warehouse:picking:order:short-picked",
     "shipping:parcel:label:created",
     "shipping:parcel:delivery:completed",
-    "orders:dispatch:order:cancelled"
+    "example:orders:order:cancelled"
   ],
   "allowedDispatchCodes": [
     "warehouse:pick-order",
     "warehouse:cancel-pick",
     "shipping:create-label",
-    "orders:notify-customer",
+    "example:notify-customer",
     "ops:raise-exception"
   ],
-  "defaultManagerCode": "orders:dispatch:standard-order"
+  "defaultManagerCode": "example:orders:standard-fulfilment"
 }
 ```
 
 ### 3.2 Candidate Process Managers & Client Scoping
 
 Any Process Manager (declarative, JVM Function in `client_code` / an `INTEGRATION` app, or full deployment) may declare:
-- `scenarioCode`: `"orders:dispatch:order-lifecycle"` (optional — standalone cross-system processes don't have to belong to a Scenario).
+- `scenarioCode`: `"example:orders:fulfilment-lifecycle"` (optional — standalone cross-system processes don't have to belong to a Scenario).
 - `availability`:
-  - `GLOBAL` — available to any client entitled to the owning application (e.g., standard default or shared variants like *"Cold-chain order dispatch"*).
+  - `GLOBAL` — available to any client entitled to the owning application (e.g., standard default or shared variants like *"Cold-chain fulfilment"*).
   - `CLIENT_SCOPED` (`clientIds: ["clt_acme"]` or `clientCodes: ["acme"]`) — visible **only** as a selectable candidate for those specific client(s) (typical for `client_code` custom JVM Functions!).
 
 **Publish / Sync Validation against the Scenario Contract:**
@@ -145,7 +148,7 @@ GET /api/process-managers/scenarios/{scenarioCode}/candidates?clientId={clientId
 Response includes:
 - Scenario metadata (`code`, `name`, `description`)
 - Currently active binding (`managerCode`, `managerVersion`, `boundBy`, `boundAt`, `isDefault`)
-- Active draining summary (`drainingByManager`: e.g. `[{ managerCode: "orders:dispatch:standard-order", activeInstances: 12 }]`)
+- Active draining summary (`drainingByManager`: e.g. `[{ managerCode: "example:orders:standard-fulfilment", activeInstances: 12 }]`)
 - Candidate list visible to `clientId` (default + `GLOBAL` variants + `CLIENT_SCOPED` flows matching `clientId`), each carrying:
   - `managerCode`, `name`, `description`, `ownerApplication`, `ownerApplicationType` (`APPLICATION` | `INTEGRATION`)
   - `executorKind` (`DECLARATIVE` | `FUNCTION` | `REMOTE_HTTP` | `SELF_HOSTED`)
@@ -156,7 +159,7 @@ Selecting a flow calls:
 
 ```http
 PUT /api/clients/{clientId}/process-scenarios/{scenarioCode}
-{ "managerCode": "acme-int:orders:acme-qa-order" }
+{ "managerCode": "acme-int:example:acme-qa-fulfilment" }
 ```
 (Or `DELETE` to revert to the Scenario's `defaultManagerCode`.)
 
@@ -181,10 +184,10 @@ Every Process Manager version stores one validated JSON `graph` document (whethe
 ```json
 {
   "schemaVersion": 1,
-  "code": "acme-int:orders:acme-qa-order",
-  "name": "Acme QA-Hold Order Flow",
+  "code": "acme-int:example:acme-qa-fulfilment",
+  "name": "Acme QA-Hold Fulfilment",
   "description": "Adds mandatory QA inspection hold for high-value orders before carrier booking.",
-  "scenarioCode": "orders:dispatch:order-lifecycle",
+  "scenarioCode": "example:orders:fulfilment-lifecycle",
   "availability": "CLIENT_SCOPED",
   "clientCodes": ["acme"],
   "initialState": "awaiting_pick",
@@ -218,7 +221,7 @@ Every Process Manager version stores one validated JSON `graph` document (whethe
   },
   "triggers": [
     {
-      "eventType": "orders:dispatch:order:released",
+      "eventType": "example:orders:order:released",
       "from": ["*"],
       "whenMissing": "START_IF_MISSING",
       "correlate": [{ "key": "order_id", "path": "$.orderId" }],
@@ -274,15 +277,15 @@ Every Process Manager version stores one validated JSON `graph` document (whethe
         "to": "completed",
         "dispatch": [
           {
-            "code": "orders:notify-customer",
-            "connection": "orders-app",
+            "code": "example:notify-customer",
+            "connection": "example-app",
             "payload": { "orderId": "${keys.order_id}", "status": "DELIVERED" }
           }
         ]
       }
     },
     {
-      "eventType": "orders:dispatch:order:cancelled",
+      "eventType": "example:orders:order:cancelled",
       "from": ["ANY_ACTIVE"],
       "whenMissing": "IGNORE_IF_MISSING",
       "correlate": [{ "key": "order_id", "path": "$.orderId" }],
@@ -304,7 +307,7 @@ Every Process Manager version stores one validated JSON `graph` document (whethe
     { "code": "warehouse:cancel-pick", "connection": "warehouse-app", "pool": "default" },
     { "code": "acme-int:request-qa", "function": "acme-int.qa-adapter", "path": "/qa/request", "connection": "acme-qa" },
     { "code": "shipping:create-label", "connection": "shipping-app", "pool": "default" },
-    { "code": "orders:notify-customer", "connection": "orders-app", "pool": "default" }
+    { "code": "example:notify-customer", "connection": "example-app", "pool": "default" }
   ]
 }
 ```
@@ -341,13 +344,13 @@ Add an optional `processManagers` array to `abi.Describe` (`META-INF/flowcatalys
 ```json
 {
   "abi": 1,
-  "jvm": { "entrypoint": "com.acme.orders.AcmeQaOrderProcess" },
+  "jvm": { "entrypoint": "com.acme.example.AcmeQaFulfilmentProcess" },
   "endpoints": [
-    { "method": "POST", "path": "/pm/acme-qa-order dispatch", "auth": "webhook" }
+    { "method": "POST", "path": "/pm/acme-qa-fulfilment", "auth": "webhook" }
   ],
   "processManagers": [
     {
-      "endpointPath": "/pm/acme-qa-order dispatch",
+      "endpointPath": "/pm/acme-qa-fulfilment",
       "graph": { "...": "same canonical Process Graph JSON from Section 4" },
       "mermaid": "stateDiagram-v2\n  ..."
     }
@@ -368,9 +371,9 @@ When the version is **promoted to `live`**:
 ```json
 {
   "protocolVersion": 1,
-  "processCode": "acme-int:orders:acme-qa-order",
+  "processCode": "acme-int:example:acme-qa-fulfilment",
   "processVersion": 2,
-  "scenarioCode": "orders:dispatch:order-lifecycle",
+  "scenarioCode": "example:orders:fulfilment-lifecycle",
   "instance": {
     "id": "pmi_0H8XYZ1234567",
     "clientId": "clt_0H8ACME000001",
@@ -431,12 +434,12 @@ Other valid `outcome` values:
 In `framework-flowcatalyst` (already on the ingestor runtime classpath as of `ingestor/v0.7.0`), a developer writes one clean, strongly-typed Java class:
 
 ```java
-public final class AcmeQaOrderProcess extends ProcessManagerFunction<OrderState> {
+public final class AcmeQaFulfilmentProcess extends ProcessManagerFunction<OrderState> {
 
     public static final ProcessManagerSpec<OrderState> SPEC = ProcessManagerSpec
-        .builder("acme-int:orders:acme-qa-order", OrderState.class)
-        .name("Acme QA-Hold Order Flow")
-        .scenario("orders:dispatch:order-lifecycle")
+        .builder("acme-int:example:acme-qa-fulfilment", OrderState.class)
+        .name("Acme QA-Hold Fulfilment")
+        .scenario("example:orders:fulfilment-lifecycle")
         .clientScoped("acme")
         .initialState("awaiting_pick")
         .state("awaiting_pick", s -> s.stage("picking", "Picking").timeout(Duration.ofHours(4), "escalated"))
@@ -445,7 +448,7 @@ public final class AcmeQaOrderProcess extends ProcessManagerFunction<OrderState>
         .state("escalated", s -> s.stage("picking", "Escalated"))
         .terminal("completed", TerminalOutcome.COMPLETED, "delivered", "Delivered")
         .terminal("cancelled", TerminalOutcome.CANCELLED)
-        .onEvent("orders:dispatch:order:released", OrderReleased.class)
+        .onEvent("example:orders:order:released", OrderReleased.class)
             .startIfMissing()
             .correlate("order_id", OrderReleased::orderId)
             .transitionsTo("awaiting_pick", "qa_hold")
@@ -471,7 +474,7 @@ public final class AcmeQaOrderProcess extends ProcessManagerFunction<OrderState>
                 return Decision.goTo("awaiting_delivery", inst.data())
                     .dispatch("shipping:create-label", new LabelCmd(ev.orderId()), ev.orderId());
             })
-        .onAnyActive("orders:dispatch:order:cancelled", OrderCancelled.class)
+        .onAnyActive("example:orders:order:cancelled", OrderCancelled.class)
             .correlate("order_id", OrderCancelled::orderId)
             .transitionsTo("cancelled")
             .emits("warehouse:cancel-pick")
@@ -479,7 +482,7 @@ public final class AcmeQaOrderProcess extends ProcessManagerFunction<OrderState>
                 .dispatch("warehouse:cancel-pick", new CancelPick(ev.orderId()), ev.orderId()))
         .build();
 
-    public AcmeQaOrderProcess() { super(SPEC); }
+    public AcmeQaFulfilmentProcess() { super(SPEC); }
 }
 ```
 
@@ -619,9 +622,9 @@ Every Process Manager version deterministically generates a **Mermaid v12-safe**
      - Audited payload reveal + operator actions (**Retry Failed**, **Cancel Instance**, **Inject Test/Manual Event**).
 - **Scenarios (`/ui/processes/scenarios`)**: Lists all application-declared Scenarios, their default flow, and a matrix of which clients have custom overrides (including active draining run counts).
 
-### 9.2 Application Admin & Client Settings (`flowcatalyst-framework` + `application admin libraries`)
-- **Dedicated `Processes` admin section (`libs/go/adminpages/processpages`)**: Completely separate from `Workflows`, supporting both `ScopeClient` and `ScopeAllClients` (`ANCHOR` operator view), using the framework UI kit (`kit.GridPage`, `kit.EditDrawer`, `kit.StatusPill`, `kit.WorkflowProgress` / milestone stepper, Mermaid diagram).
-- **Embeddable Scenario Flow Picker (`processpages.ScenarioSettings`)**: Drop-in page/section for application Client Settings (e.g., downstream business applications) that lists the app's Scenarios, displays candidate flows (Default, Shared variants, `client_code` custom JVM Functions) with inline Mermaid previews, shows any draining counts, and saves the client's binding to the platform.
+### 9.2 Application Admin & Client Settings (`flowcatalyst-framework` + `acme/mono-repo`)
+- **Dedicated `Processes` admin section (`libs/go/adminpages/processpages`)**: Completely separate from `Workflows`, supporting both `ScopeClient` and `ScopeAllClients` (`ANCHOR` operator view), using the Acme UI kit (`kit.GridPage`, `kit.EditDrawer`, `kit.StatusPill`, `kit.WorkflowProgress` / milestone stepper, Mermaid diagram).
+- **Embeddable Scenario Flow Picker (`processpages.ScenarioSettings`)**: Drop-in page/section for application Client Settings (e.g., Example, Haul, Tower) that lists the app's Scenarios, displays candidate flows (Default, Shared variants, `client_code` custom JVM Functions) with inline Mermaid previews, shows any draining counts, and saves the client's binding to the platform.
 
 ---
 
@@ -635,9 +638,9 @@ Every Process Manager version deterministically generates a **Mermaid v12-safe**
 5. Platform Console UI: upgrade `/ui/processes` with **Runs** + drawer (linked to Events & Dispatch Jobs) and **Scenarios** client-override matrix.
 6. End-to-end test: real JVM Function Process Manager + Declarative Process Manager competing on one Scenario with per-client override, out-of-order `Defer`, dynamic key binding, join barrier, timeout, and in-flight draining on switch.
 
-### Phase 2 — Framework In-App Process Managers & Application UI (`flowcatalyst-framework` + `application admin libraries`)
+### Phase 2 — Framework In-App Process Managers & Acme UI (`flowcatalyst-framework` + `acme/mono-repo`)
 1. `go/process` (Go), Java `framework-data` (`ProcessManager`), and Rust `fw-process` for heavy/DB-coupled self-hosted in-app Process Managers + `flowcatalyst.ServeProcessManagers` + `Scenario` declaration sync + client-binding SDK methods.
-2. Dedicated `processpages` admin UI + embeddable `ScenarioSettings` flow picker in `application admin libraries` (`libs/go/adminpages/processpages`).
+2. Dedicated `processpages` admin UI + embeddable `ScenarioSettings` flow picker in `acme/mono-repo` (`libs/go/adminpages/processpages`).
 3. Docs & marketing updates (`docs.flowcatalyst.tech`, `flowcatalyst.tech`), conformance vectors (shared Mermaid + graph validation vectors across Go/Java/Rust), and releases.
 
 ---
@@ -645,5 +648,5 @@ Every Process Manager version deterministically generates a **Mermaid v12-safe**
 ## Open Questions to Confirm Before Phase 1
 
 1. **Manual / Non-Event Triggers:** Besides subscribed Events and state Timeouts, do you also want **Cron / Scheduled Triggers** (e.g., *"every morning at 06:00 start or poke a reconciliation process"*) and/or **HTTP/API Start Triggers** in Phase 1, or start with Events + Timeouts + Operator Inject/Retry?
-2. **Client-Specific Custom Flows (`client_code`) Ownership:** Should a customer's custom JVM Function Process Manager live under a per-customer `INTEGRATION` application (e.g. `acme-integration`) with `clientScoped("acme")`, OR also allow a shared `INTEGRATION` app (e.g. `shared-client-flows`) to publish multiple client-scoped functions each tagged with its own `clientScoped("<clientCode>")`? *(The spec above supports both cleanly!)*
+2. **Client-Specific Custom Flows (`client_code`) Ownership:** Should a customer's custom JVM Function Process Manager live under a per-customer `INTEGRATION` application (e.g. `acme-integration`) with `clientScoped("acme")`, OR also allow a shared `INTEGRATION` app (e.g. `acme-client-flows`) to publish multiple client-scoped functions each tagged with its own `clientScoped("<clientCode>")`? *(The spec above supports both cleanly!)*
 3. **Declarative Expression Syntax:** For declarative payload mappings and guards (`"${keys.order_id}"`, `"${event.totalCents >= 100000}"`), do you prefer keeping it intentionally minimal (JSONPath extraction + `${...}` template substitution + simple equality/comparison guards, pushing anything richer to a JVM Function) so we never accidentally build a messy scripting language?

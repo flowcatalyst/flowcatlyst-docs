@@ -97,6 +97,7 @@ Nothing here connects to port 15432 or binds port 8080: free ports come from `12
 `FW_TEST_DATABASE_URL` on 15432 is refused.
 
 Other test packages: `usecase/usecasetest` (the repository contract suite and a caller's transaction),
+`httpclient/httpclienttest` (in-memory outbound HTTP fake with `PreventStrayRequests` enabled by default),
 `flowcatalyst/fakeplatform` (the fake platform and signed deliveries), `auth/authtest` (a test OIDC
 provider) and `locks/lockstest` (the lock driver contract suite).
 
@@ -119,6 +120,7 @@ All external test fixtures live in a single plain test-scoped JAR, **`framework-
 | `FakePlatform` | `framework-testing` | an in-process stand-in for the FlowCatalyst platform (token, sync, and job callback endpoints) |
 | `TestOidcProvider`, `E2eLauncher` | `framework-testing` | a test OIDC provider and the Playwright E2E backend launcher |
 | `TestClient`, `TestResponse`, `OpenApiTesting` | `framework-http` | the full Vert.x HTTP pipeline in-process (no socket) and OpenAPI drift checks |
+| `FakeHttpClients` | `framework-http` | in-memory outbound HTTP fake with `preventStrayRequests` enabled by default |
 | `AuthTesting` | `framework-http` | a real session cookie in the configured store (requires `APP_ENV=test`) |
 | `OutboxTesting` | `framework-data` | typed assertions over committed `outbox_messages` rows (`assertEmitted`, `eventsOf`, `auditLogs`) |
 | `ReceiverTesting` | `framework-flowcatalyst` | signed dispatch and scheduled-job deliveries for the receivers, built from your outbox rows |
@@ -146,6 +148,8 @@ test binary, with isolation per test so `#[tokio::test]` cases run in parallel:
   with a unique database name per test.
 - **Redis:** `fw_test::redis().await?` returns a `&'static RedisServer` (from `FW_TEST_REDIS_URL` or a
   `redis:8-alpine` container). Call `server.unique_prefix()` for a per-test key prefix (`fwtest:<pid>:<n>:`).
+- **Outbound HTTP fake:** `fw_httpclient::testing::FakeHttp::new()` provides an in-memory outbound HTTP fake
+  with `prevent_stray_requests` enabled by default and `#[track_caller]` assertions.
 
 </TabItem>
 </LangTabs>
